@@ -33,6 +33,7 @@
     import { solverName } from '$lib/state/solvers.svelte';
     import { jobServices } from '$lib/state/jobServices.svelte';
     import JobState from './JobState.svelte';
+    import StudyView from './StudyView.svelte';
     import { SvelteSet } from 'svelte/reactivity';
 
     let { store }: { store: ProjectStore } = $props();
@@ -399,9 +400,11 @@
                                             )
                                             .join(', ')}
                                     {:else}
-                                        {solverName(job.solver)}{job.parts
-                                            ? ` · split in ${job.parts.length}`
-                                            : ''}
+                                        {solverName(job.solver)}{job.study
+                                            ? ` · study of ${job.parts?.length ?? 0} points`
+                                            : job.parts
+                                              ? ` · split in ${job.parts.length}`
+                                              : ''}
                                     {/if}
                                     {#if jobServices().length > 1}
                                         · {jobServiceName(job)}
@@ -436,6 +439,7 @@
                                     <button
                                         type="button"
                                         class={iconButton}
+                                        hidden={job.study}
                                         title="Rerun the same snapshot"
                                         aria-label="Rerun"
                                         onclick={(event) => {
@@ -472,7 +476,7 @@
             {@const state = job.state}
             {@const outdated = isOutdated(job)}
             {@const setupExists = store.details?.setups.some((s) => s.id === job.setup) ?? false}
-            <section class="grid gap-3 p-5">
+            <section class="grid grid-cols-1 gap-3 p-5">
                 <div class="flex items-center gap-3">
                     <h3 class="font-semibold">{job.setup_name}</h3>
                     <JobState {state} />
@@ -556,7 +560,10 @@
                         {/if}
                     </dd>
                 </dl>
-                {#if !isActive(job)}
+                {#if job.study}
+                    <StudyView {job} {store} />
+                {/if}
+                {#if !isActive(job) && !job.study}
                     <div class="flex gap-2">
                         <button type="button" class="btn btn-secondary" onclick={() => rerun(job)}>
                             <Icon icon={rotate} class="size-3.5" /> Rerun

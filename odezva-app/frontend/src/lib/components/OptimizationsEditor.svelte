@@ -1,0 +1,875 @@
+<script lang="ts">
+    import { goto } from '$app/navigation';
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
+    import type {
+        Algorithm,
+        Drive,
+        Goal,
+        Measure,
+        Operator,
+        OptimizationInfo,
+        OptimizedParameter,
+        Span
+    } from '$lib/generated/editor/models';
+    import { ask } from '$lib/state/dialog.svelte';
+    import type { ProjectStore } from '$lib/state/project.svelte';
+    import { RunRefused, runOptimization } from '$lib/state/jobs.svelte';
+    import { jobServices } from '$lib/state/jobServices.svelte';
+    import { hostsSolver } from '$lib/state/solvers.svelte';
+    import { ui } from '$lib/state/ui.svelte';
+    import { describeTarget } from '$lib/issues';
+    import { select, selectedId } from '$lib/selection';
+    import { freshName } from '$lib/materials';
+    import { constant } from '$lib/geometry';
+    import { frequencyUnits } from '$lib/units';
+    import EntityList from './EntityList.svelte';
+    import TextCell from './TextCell.svelte';
+
+    let { store }: { store: ProjectStore } = $props();
+
+    const details = $derived(store.details!);
+    const optimizations = $derived(details.optimizations);
+    const optimization = $derived(optimizations.find((entry) => entry.id === selectedId()) ?? null);
+    const frequencyUnit = $derived(frequencyUnits[details.units.frequency]);
+    let error = $state<string | null>(null);
+    let busy = $state(false);
+
+    const algorithms: Record<Algorithm, string> = {
+        nelder_mead: 'Nelder–Mead',
+        cma_es: 'CMA-ES'
+    };
+    const drives: Record<Drive, string> = {
+        auto: 'Automatic',
+        assisted: 'Assisted: approve each batch',
+        external: 'External: a script chooses the points'
+    };
+    const operators: Record<Operator, string> = {
+        below: 'below',
+        above: 'above',
+        equal: 'equal to',
+        minimize: 'minimize',
+        maximize: 'maximize'
+    };
+    const measureKinds: Record<Measure['type'], string> = {
+        network: 'Network parameter',
+        far_field: 'Far-field pattern',
+        resonance: 'Resonance',
+        told: 'Told by a script'
+    };
+    const parts = {
+        db: 'dB',
+        magnitude: 'magnitude',
+        phase: 'phase (°)',
+        real: 'real part',
+        imaginary: 'imaginary part'
+    } as const;
+    const patterns = {
+        directivity: 'directivity',
+        gain: 'gain',
+        realized_gain: 'realized gain'
+    } as const;
+    const signalOutputs = ['field_probe', 'voltage', 'current', 'port_signals'];
+
+    const outputsOf = (types: string[]) =>
+        details.outputs.filter((output) => types.includes(output.kind.type));
+
+    /** A parameter's own value, to center its bounds on. */
+    function value(name: string): number {
+        const parameter = details.parameters.find((entry) => entry.name === name);
+        return (parameter && constant(parameter.value)) ?? 1;
+    }
+
+    function bounds(name: string): OptimizedParameter {
+        const middle = value(name);
+        const spread = Math.abs(middle) / 2 || 1;
+        return { parameter: name, min: middle - spread, max: middle + spread, start: middle };
+    }
+
+    function summary(entry: OptimizationInfo): string {
+        const names = entry.parameters.map((varied) => varied.parameter).join(', ');
+        const goals = entry.goals?.length ?? 0;
+        return `${names} · ${goals} ${goals === 1 ? 'goal' : 'goals'} · ${algorithms[entry.algorithm ?? 'nelder_mead']}`;
+    }
+
+    async function run(work: () => Promise<unknown>) {
+        error = null;
+        try {
+            await work();
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    const add = () =>
+        run(async () => {
+            const setup = details.setups[0];
+            const parameter = details.parameters[0];
+            if (!setup || !parameter) {
+                throw new Error('An optimization needs a setup to run and a parameter to vary.');
+            }
+            const created = await edits.optimizations.create(store, {
+                name: freshName('optimization', optimizations),
+                setup: setup.id,
+                parameters: [bounds(parameter.name)],
+                goals: []
+            });
+            await select(store.id, 'optimizations', created);
+        });
+
+    const update = (
+        target: OptimizationInfo,
+        patch: Parameters<typeof edits.optimizations.update>[2]
+    ) => run(() => edits.optimizations.update(store, target.id, patch));
+
+    function setParameter(target: OptimizationInfo, index: number, varied: OptimizedParameter) {
+        const parameters = target.parameters.slice();
+        parameters[index] = varied;
+        return update(target, { parameters });
+    }
+
+    function addParameter(target: OptimizationInfo) {
+        const free = details.parameters.find(
+            (parameter) => !target.parameters.some((varied) => varied.parameter === parameter.name)
+        );
+        if (free) return update(target, { parameters: [...target.parameters, bounds(free.name)] });
+    }
+
+    function setGoal(target: OptimizationInfo, index: number, goal: Goal) {
+        const goals = (target.goals ?? []).slice();
+        goals[index] = goal;
+        return update(target, { goals });
+    }
+
+    /** A fresh measure of `kind`, keeping the band. */
+    function measure(kind: Measure['type'], band?: Span | null): Measure {
+        switch (kind) {
+            case 'network':
+                return { type: 'network', row: 0, column: 0, part: 'db', band };
+            case 'far_field': {
+                const output = outputsOf(['far_field'])[0];
+                return { type: 'far_field', output: output?.id ?? 0, theta: 0, phi: 0, band };
+            }
+            case 'resonance': {
+                const output = outputsOf(signalOutputs)[0];
+                return { type: 'resonance', output: output?.id ?? 0, band };
+            }
+            case 'told':
+                return { type: 'told', name: 'cost' };
+        }
+    }
+
+    function addGoal(target: OptimizationInfo) {
+        const { start, end } = details.frequencies_of_interest;
+        const band = { start: constant(start.value) ?? 0, end: constant(end.value) ?? 1 };
+        const goal: Goal = { measure: measure('network', band), operator: 'below', target: -10 };
+        return update(target, { goals: [...(target.goals ?? []), goal] });
+    }
+
+    async function remove(target: OptimizationInfo) {
+        const answer = await ask(`Delete optimization ‘${target.name}’?`, 'Undo brings it back.', [
+            { label: 'Delete', value: 'delete', tone: 'danger' }
+        ]);
+        if (answer !== 'delete') return;
+        await run(async () => {
+            await edits.optimizations.remove(store, target.id);
+            await select(store.id, 'optimizations', null);
+        });
+    }
+
+    const solver = $derived(
+        optimization
+            ? details.setups.find((s) => s.id === optimization.setup)?.setup.solver
+            : undefined
+    );
+    const services = $derived(
+        jobServices().filter(
+            (service) =>
+                service.connection.status === 'online' &&
+                solver != null &&
+                hostsSolver(service.url, solver)
+        )
+    );
+
+    async function start(target: OptimizationInfo, spread: boolean) {
+        busy = true;
+        error = null;
+        try {
+            const job = await runOptimization(
+                store.id,
+                target.id,
+                spread ? services.map((service) => service.url) : []
+            );
+            ui.bottomTab = 'jobs';
+            await goto(`/projects/${store.id}/jobs?id=${job.id}`, { noScroll: true });
+        } catch (failure) {
+            error =
+                failure instanceof RunRefused && failure.issues.length
+                    ? failure.issues
+                          .map(
+                              (issue) =>
+                                  `${describeTarget(issue.target, store.details)}: ${issue.message}`
+                          )
+                          .join('; ')
+                    : errorMessage(failure);
+        } finally {
+            busy = false;
+        }
+    }
+
+    /** A number input that commits finite values; empty commits `empty`. */
+    const numberField = (
+        value: number | null | undefined,
+        commit: (value: number | null) => void,
+        empty?: null
+    ) => ({
+        value: value ?? '',
+        onchange: (event: Event) => {
+            const text = (event.currentTarget as HTMLInputElement).value.trim();
+            if (text === '' && empty === null) return commit(null);
+            const next = Number(text);
+            if (text !== '' && Number.isFinite(next)) commit(next);
+        }
+    });
+</script>
+
+<div class="flex h-full min-h-0">
+    <EntityList
+        title="Optimizations"
+        items={optimizations}
+        selected={optimization?.id ?? null}
+        select={(id) => select(store.id, 'optimizations', id)}
+        {add}
+        addLabel="New"
+        empty="None yet: an optimization searches parameters' values for the best goals.">
+        {#snippet row(entry)}
+            <div class="truncate">{entry.name}</div>
+            <div class="text-muted truncate text-xs">{summary(entry)}</div>
+        {/snippet}
+    </EntityList>
+
+    <div class="min-w-0 flex-1 overflow-auto">
+        {#if optimization}
+            {@const target = optimization}
+            {@const goals = target.goals ?? []}
+            <div class="grid max-w-5xl gap-5 p-5">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div class="flex min-w-48 flex-1 flex-col gap-1">
+                        <span class="label">Name</span>
+                        <TextCell
+                            boxed
+                            label="Optimization name"
+                            value={target.name}
+                            commit={(name) =>
+                                edits.optimizations.update(store, target.id, {
+                                    name: name.trim()
+                                })} />
+                    </div>
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Setup</span>
+                        <select
+                            class="control"
+                            value={target.setup}
+                            onchange={(event) =>
+                                update(target, { setup: Number(event.currentTarget.value) })}>
+                            {#each details.setups as setup (setup.id)}
+                                <option value={setup.id}>{setup.name}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
+                        Delete
+                    </button>
+                </div>
+
+                <section class="grid gap-2">
+                    <h3 class="eyebrow">Parameters</h3>
+                    <p class="text-muted text-xs">
+                        Each varies between its bounds, from its start (by default their middle).
+                    </p>
+                    {#each target.parameters as varied, index (varied.parameter)}
+                        <div class="flex flex-wrap items-end gap-2">
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Parameter</span>
+                                <select
+                                    class="control w-36"
+                                    value={varied.parameter}
+                                    onchange={(event) =>
+                                        setParameter(target, index, {
+                                            ...varied,
+                                            parameter: event.currentTarget.value
+                                        })}>
+                                    {#each details.parameters as parameter (parameter.id)}
+                                        <option value={parameter.name}>{parameter.name}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Min</span>
+                                <input
+                                    class="control w-24"
+                                    type="number"
+                                    {...numberField(varied.min, (min) =>
+                                        setParameter(target, index, { ...varied, min: min! })
+                                    )} />
+                            </label>
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Max</span>
+                                <input
+                                    class="control w-24"
+                                    type="number"
+                                    {...numberField(varied.max, (max) =>
+                                        setParameter(target, index, { ...varied, max: max! })
+                                    )} />
+                            </label>
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Start</span>
+                                <input
+                                    class="control w-24"
+                                    type="number"
+                                    placeholder="middle"
+                                    {...numberField(
+                                        varied.start,
+                                        (start) =>
+                                            setParameter(target, index, { ...varied, start }),
+                                        null
+                                    )} />
+                            </label>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                disabled={target.parameters.length === 1}
+                                title={target.parameters.length === 1
+                                    ? 'An optimization varies at least one parameter'
+                                    : undefined}
+                                onclick={() =>
+                                    update(target, {
+                                        parameters: target.parameters.filter(
+                                            (_, at) => at !== index
+                                        )
+                                    })}>
+                                Remove
+                            </button>
+                        </div>
+                    {/each}
+                    <div>
+                        <button
+                            type="button"
+                            class="btn btn-sm text-accent"
+                            disabled={target.parameters.length >= details.parameters.length}
+                            onclick={() => addParameter(target)}>
+                            Add a parameter
+                        </button>
+                    </div>
+                </section>
+
+                <section class="grid gap-2">
+                    <h3 class="eyebrow">Goals</h3>
+                    <p class="text-muted text-xs">
+                        A point's cost adds up each goal's weighted squared miss over its band ({frequencyUnit});
+                        the search lowers it. With no goals, a script tells each point's cost.
+                    </p>
+                    {#each goals as goal, index (index)}
+                        {@const m = goal.measure}
+                        <div class="border-line grid gap-2 rounded border p-3">
+                            <div class="flex flex-wrap items-end gap-2">
+                                <label class="flex flex-col gap-1">
+                                    <span class="label">Measure</span>
+                                    <select
+                                        class="control"
+                                        value={m.type}
+                                        onchange={(event) =>
+                                            setGoal(target, index, {
+                                                ...goal,
+                                                measure: measure(
+                                                    event.currentTarget.value as Measure['type'],
+                                                    'band' in m ? m.band : null
+                                                )
+                                            })}>
+                                        {#each Object.entries(measureKinds) as [value, label] (value)}
+                                            <option {value}>{label}</option>
+                                        {/each}
+                                    </select>
+                                </label>
+                                {#if m.type === 'network'}
+                                    <label class="flex flex-col gap-1">
+                                        <span class="label">Matrix</span>
+                                        <select
+                                            class="control"
+                                            value={m.parameters ?? 's'}
+                                            onchange={(event) =>
+                                                setGoal(target, index, {
+                                                    ...goal,
+                                                    measure: {
+                                                        ...m,
+                                                        parameters: event.currentTarget.value as
+                                                            | 's'
+                                                            | 'z'
+                                                            | 'y'
+                                                    }
+                                                })}>
+                                            <option value="s">S</option>
+                                            <option value="z">Z</option>
+                                            <option value="y">Y</option>
+                                        </select>
+                                    </label>
+                                    <label class="flex flex-col gap-1">
+                                        <span class="label">Row, column</span>
+                                        <span class="flex gap-1">
+                                            <input
+                                                class="control w-14"
+                                                type="number"
+                                                min="1"
+                                                aria-label="Row"
+                                                {...numberField(m.row + 1, (row) =>
+                                                    setGoal(target, index, {
+                                                        ...goal,
+                                                        measure: {
+                                                            ...m,
+                                                            row: Math.max(0, row! - 1)
+                                                        }
+                                                    })
+                                                )} />
+                                            <input
+                                                class="control w-14"
+                                                type="number"
+                                                min="1"
+                                                aria-label="Column"
+                                                {...numberField(m.column + 1, (column) =>
+                                                    setGoal(target, index, {
+                                                        ...goal,
+                                                        measure: {
+                                                            ...m,
+                                                            column: Math.max(0, column! - 1)
+                                                        }
+                                                    })
+                                                )} />
+                                        </span>
+                                    </label>
+                                    <label class="flex flex-col gap-1">
+                                        <span class="label">As</span>
+                                        <select
+                                            class="control"
+                                            value={m.distance_from ? 'distance' : (m.part ?? 'db')}
+                                            onchange={(event) => {
+                                                const choice = event.currentTarget.value;
+                                                setGoal(target, index, {
+                                                    ...goal,
+                                                    measure:
+                                                        choice === 'distance'
+                                                            ? {
+                                                                  ...m,
+                                                                  distance_from: { re: 50, im: 0 }
+                                                              }
+                                                            : {
+                                                                  ...m,
+                                                                  distance_from: null,
+                                                                  part: choice as keyof typeof parts
+                                                              }
+                                                });
+                                            }}>
+                                            {#each Object.entries(parts) as [value, label] (value)}
+                                                <option {value}>{label}</option>
+                                            {/each}
+                                            <option value="distance">distance from a value</option>
+                                        </select>
+                                    </label>
+                                    {#if m.distance_from}
+                                        {@const from = m.distance_from}
+                                        <label class="flex flex-col gap-1">
+                                            <span class="label">Re, Im</span>
+                                            <span class="flex gap-1">
+                                                <input
+                                                    class="control w-20"
+                                                    type="number"
+                                                    aria-label="Real part"
+                                                    {...numberField(from.re, (re) =>
+                                                        setGoal(target, index, {
+                                                            ...goal,
+                                                            measure: {
+                                                                ...m,
+                                                                distance_from: { ...from, re: re! }
+                                                            }
+                                                        })
+                                                    )} />
+                                                <input
+                                                    class="control w-20"
+                                                    type="number"
+                                                    aria-label="Imaginary part"
+                                                    {...numberField(from.im, (im) =>
+                                                        setGoal(target, index, {
+                                                            ...goal,
+                                                            measure: {
+                                                                ...m,
+                                                                distance_from: { ...from, im: im! }
+                                                            }
+                                                        })
+                                                    )} />
+                                            </span>
+                                        </label>
+                                    {/if}
+                                    {#if (m.parameters ?? 's') === 's'}
+                                        <label
+                                            class="flex flex-col gap-1"
+                                            title="Refers S to this impedance on every terminal, rather than the ports' own">
+                                            <span class="label">Referred to (Ω)</span>
+                                            <input
+                                                class="control w-20"
+                                                type="number"
+                                                placeholder="ports'"
+                                                {...numberField(
+                                                    m.reference_impedances?.[0],
+                                                    (impedance) =>
+                                                        setGoal(target, index, {
+                                                            ...goal,
+                                                            measure: {
+                                                                ...m,
+                                                                reference_impedances:
+                                                                    impedance == null
+                                                                        ? null
+                                                                        : [impedance]
+                                                            }
+                                                        }),
+                                                    null
+                                                )} />
+                                        </label>
+                                    {/if}
+                                {:else if m.type === 'far_field' || m.type === 'resonance'}
+                                    <label class="flex flex-col gap-1">
+                                        <span class="label">Output</span>
+                                        <select
+                                            class="control w-36"
+                                            value={m.output}
+                                            onchange={(event) =>
+                                                setGoal(target, index, {
+                                                    ...goal,
+                                                    measure: {
+                                                        ...m,
+                                                        output: Number(event.currentTarget.value)
+                                                    }
+                                                })}>
+                                            {#each outputsOf(m.type === 'far_field' ? ['far_field'] : signalOutputs) as output (output.id)}
+                                                <option value={output.id}>{output.name}</option>
+                                            {/each}
+                                        </select>
+                                    </label>
+                                    {#if m.type === 'far_field'}
+                                        <label class="flex flex-col gap-1">
+                                            <span class="label">θ, φ (°)</span>
+                                            <span class="flex gap-1">
+                                                <input
+                                                    class="control w-16"
+                                                    type="number"
+                                                    aria-label="Theta"
+                                                    {...numberField(m.theta, (theta) =>
+                                                        setGoal(target, index, {
+                                                            ...goal,
+                                                            measure: { ...m, theta: theta! }
+                                                        })
+                                                    )} />
+                                                <input
+                                                    class="control w-16"
+                                                    type="number"
+                                                    aria-label="Phi"
+                                                    {...numberField(m.phi, (phi) =>
+                                                        setGoal(target, index, {
+                                                            ...goal,
+                                                            measure: { ...m, phi: phi! }
+                                                        })
+                                                    )} />
+                                            </span>
+                                        </label>
+                                        <label class="flex flex-col gap-1">
+                                            <span class="label">Pattern (dBi)</span>
+                                            <select
+                                                class="control"
+                                                value={m.quantity ?? 'directivity'}
+                                                onchange={(event) =>
+                                                    setGoal(target, index, {
+                                                        ...goal,
+                                                        measure: {
+                                                            ...m,
+                                                            quantity: event.currentTarget
+                                                                .value as keyof typeof patterns
+                                                        }
+                                                    })}>
+                                                {#each Object.entries(patterns) as [value, label] (value)}
+                                                    <option {value}>{label}</option>
+                                                {/each}
+                                            </select>
+                                        </label>
+                                    {:else}
+                                        <label class="flex flex-col gap-1">
+                                            <span class="label">Of the strongest</span>
+                                            <select
+                                                class="control"
+                                                value={m.quantity ?? 'frequency'}
+                                                onchange={(event) =>
+                                                    setGoal(target, index, {
+                                                        ...goal,
+                                                        measure: {
+                                                            ...m,
+                                                            quantity: event.currentTarget.value as
+                                                                | 'frequency'
+                                                                | 'q'
+                                                        }
+                                                    })}>
+                                                <option value="frequency">
+                                                    frequency ({frequencyUnit})
+                                                </option>
+                                                <option value="q">Q</option>
+                                            </select>
+                                        </label>
+                                    {/if}
+                                {:else}
+                                    <label class="flex flex-col gap-1">
+                                        <span class="label">Name</span>
+                                        <input
+                                            class="control w-36 font-mono"
+                                            value={m.name}
+                                            onchange={(event) =>
+                                                setGoal(target, index, {
+                                                    ...goal,
+                                                    measure: {
+                                                        ...m,
+                                                        name: event.currentTarget.value.trim()
+                                                    }
+                                                })} />
+                                    </label>
+                                {/if}
+                            </div>
+                            <div class="flex flex-wrap items-end gap-2">
+                                {#if m.type !== 'told'}
+                                    <label class="flex flex-col gap-1">
+                                        <span class="label">Band ({frequencyUnit})</span>
+                                        <span class="flex gap-1">
+                                            <input
+                                                class="control w-20"
+                                                type="number"
+                                                aria-label="Band start"
+                                                placeholder="all"
+                                                {...numberField(
+                                                    m.band?.start,
+                                                    (start) =>
+                                                        setGoal(target, index, {
+                                                            ...goal,
+                                                            measure: {
+                                                                ...m,
+                                                                band:
+                                                                    start == null
+                                                                        ? null
+                                                                        : {
+                                                                              start,
+                                                                              end: Math.max(
+                                                                                  start,
+                                                                                  m.band?.end ??
+                                                                                      start
+                                                                              )
+                                                                          }
+                                                            }
+                                                        }),
+                                                    null
+                                                )} />
+                                            <input
+                                                class="control w-20"
+                                                type="number"
+                                                aria-label="Band end"
+                                                placeholder="all"
+                                                {...numberField(
+                                                    m.band?.end,
+                                                    (end) =>
+                                                        setGoal(target, index, {
+                                                            ...goal,
+                                                            measure: {
+                                                                ...m,
+                                                                band:
+                                                                    end == null
+                                                                        ? null
+                                                                        : {
+                                                                              start: Math.min(
+                                                                                  end,
+                                                                                  m.band?.start ??
+                                                                                      end
+                                                                              ),
+                                                                              end
+                                                                          }
+                                                            }
+                                                        }),
+                                                    null
+                                                )} />
+                                        </span>
+                                    </label>
+                                {/if}
+                                <label class="flex flex-col gap-1">
+                                    <span class="label">Hold it</span>
+                                    <select
+                                        class="control"
+                                        value={goal.operator}
+                                        onchange={(event) =>
+                                            setGoal(target, index, {
+                                                ...goal,
+                                                operator: event.currentTarget.value as Operator
+                                            })}>
+                                        {#each Object.entries(operators) as [value, label] (value)}
+                                            <option {value}>{label}</option>
+                                        {/each}
+                                    </select>
+                                </label>
+                                {#if goal.operator !== 'minimize' && goal.operator !== 'maximize'}
+                                    <label class="flex flex-col gap-1">
+                                        <span class="label">Target</span>
+                                        <input
+                                            class="control w-24"
+                                            type="number"
+                                            {...numberField(goal.target ?? 0, (value) =>
+                                                setGoal(target, index, { ...goal, target: value! })
+                                            )} />
+                                    </label>
+                                {/if}
+                                <label class="flex flex-col gap-1">
+                                    <span class="label">Weight</span>
+                                    <input
+                                        class="control w-20"
+                                        type="number"
+                                        min="0"
+                                        {...numberField(goal.weight ?? 1, (weight) =>
+                                            setGoal(target, index, { ...goal, weight: weight! })
+                                        )} />
+                                </label>
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    onclick={() =>
+                                        update(target, {
+                                            goals: goals.filter((_, at) => at !== index)
+                                        })}>
+                                    Remove
+                                </button>
+                            </div>
+                        </div>
+                    {/each}
+                    <div>
+                        <button
+                            type="button"
+                            class="btn btn-sm text-accent"
+                            onclick={() => addGoal(target)}>
+                            Add a goal
+                        </button>
+                    </div>
+                </section>
+
+                <section class="grid gap-2">
+                    <h3 class="eyebrow">Search</h3>
+                    <div class="flex flex-wrap items-end gap-3">
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Points chosen</span>
+                            <select
+                                class="control"
+                                value={target.drive ?? 'auto'}
+                                onchange={(event) =>
+                                    update(target, { drive: event.currentTarget.value as Drive })}>
+                                {#each Object.entries(drives) as [value, label] (value)}
+                                    <option {value}>{label}</option>
+                                {/each}
+                            </select>
+                        </label>
+                        {#if (target.drive ?? 'auto') !== 'external'}
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Algorithm</span>
+                                <select
+                                    class="control"
+                                    value={target.algorithm ?? 'nelder_mead'}
+                                    onchange={(event) =>
+                                        update(target, {
+                                            algorithm: event.currentTarget.value as Algorithm
+                                        })}>
+                                    {#each Object.entries(algorithms) as [value, label] (value)}
+                                        <option {value}>{label}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                            {#if target.algorithm === 'cma_es'}
+                                <label
+                                    class="flex flex-col gap-1"
+                                    title="Points run side by side each generation">
+                                    <span class="label">Population</span>
+                                    <input
+                                        class="control w-20"
+                                        type="number"
+                                        min="2"
+                                        placeholder="auto"
+                                        {...numberField(
+                                            target.batch,
+                                            (batch) =>
+                                                update(target, {
+                                                    batch: batch == null ? null : Math.round(batch)
+                                                }),
+                                            null
+                                        )} />
+                                </label>
+                            {/if}
+                            <label
+                                class="flex flex-col gap-1"
+                                title="It stops once its search has shrunk below this fraction of the bounds">
+                                <span class="label">Tolerance</span>
+                                <input
+                                    class="control w-24"
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    {...numberField(target.tolerance ?? 1e-3, (tolerance) =>
+                                        update(target, { tolerance: tolerance! })
+                                    )} />
+                            </label>
+                        {/if}
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Budget (points)</span>
+                            <input
+                                class="control w-24"
+                                type="number"
+                                min="1"
+                                {...numberField(target.budget ?? 100, (budget) =>
+                                    update(target, { budget: Math.round(budget!) })
+                                )} />
+                        </label>
+                    </div>
+                </section>
+
+                {#if error}
+                    <p class="text-danger text-xs">{error}</p>
+                {/if}
+
+                <section class="flex flex-wrap items-center gap-3">
+                    <button
+                        type="button"
+                        class="btn btn-primary"
+                        disabled={busy || services.length === 0}
+                        onclick={() => start(target, false)}>
+                        Start the study
+                    </button>
+                    {#if services.length > 1}
+                        <button
+                            type="button"
+                            class="btn"
+                            disabled={busy}
+                            title="Runs the points on the workers of every connected job service that hosts the setup's solver"
+                            onclick={() => start(target, true)}>
+                            Spread over {services.length} services
+                        </button>
+                    {/if}
+                    {#if services.length === 0}
+                        <span class="text-muted text-xs">
+                            No connected job service runs the setup's solver.
+                        </span>
+                    {/if}
+                </section>
+            </div>
+        {:else}
+            <p class="text-muted p-5">
+                Select an optimization, or create one: it runs a setup at points its algorithm
+                chooses within some parameters' bounds, scores each by its goals, and keeps the
+                best.
+            </p>
+        {/if}
+    </div>
+</div>

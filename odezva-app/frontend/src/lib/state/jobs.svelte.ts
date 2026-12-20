@@ -5,6 +5,7 @@ import type {
     ErrorBody,
     ModelIssue,
     ProjectId,
+    OptimizationId,
     SetupId,
     SweepId
 } from '$lib/generated/editor/models';
@@ -17,6 +18,8 @@ import type {
     Phase,
     Progress,
     SplitBy,
+    Study,
+    StudySpec,
     SweepSpec
 } from '$lib/generated/runtime/models';
 import { forgetJob, jobHome, on, setJobHome } from '$lib/api/services';
@@ -223,6 +226,56 @@ export async function runSweep(
         }
         throw error;
     }
+}
+
+/**
+ * Runs an optimization: takes its study spec from the editor and starts the
+ * study on the least busy job service that hosts its solver, whose workers
+ * run the points; or, with `services`, spreads them over theirs. Throws
+ * `RunRefused` with the issues when the setup cannot run.
+ */
+export async function runOptimization(
+    project: ProjectId,
+    optimization: OptimizationId,
+    services: string[] = []
+): Promise<Job> {
+    try {
+        const spec = ok(await editorApi.studySpec(project, optimization)).data as StudySpec;
+        const home =
+            services.length > 0
+                ? (pickJobService((url) => services.includes(url))?.url ?? services[0])
+                : target(spec.spec as JobSpec);
+        const addresses = services.map((url) =>
+            url === home ? 'here' : new URL(url, window.location.href).origin
+        );
+        const job = ok(await api.startStudy({ study: spec, services: addresses }, on(home))).data;
+        setJobHome(job.id, home);
+        return job;
+    } catch (error) {
+        if (error instanceof ApiError && error.code === 'not_runnable') {
+            const body = error.body as ErrorBody;
+            throw new RunRefused(body.message, body.issues ?? []);
+        }
+        throw error;
+    }
+}
+
+/** A study's record, from its job's service. */
+export async function studyRecord(job: JobId): Promise<Study> {
+    return ok(await api.study(job)).data;
+}
+
+/**
+ * Runs the batch an assisted study proposes, as `points` change it, or as
+ * proposed.
+ */
+export async function approveBatch(job: JobId, points?: Study['proposal']): Promise<Study> {
+    return ok(await api.approve(job, points ? { points } : {})).data;
+}
+
+/** Takes no more points into a study. */
+export async function closeStudy(job: JobId): Promise<Study> {
+    return ok(await api.closeStudy(job)).data;
 }
 
 /**

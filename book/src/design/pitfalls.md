@@ -742,3 +742,12 @@ Goals take `parameters` of the network's `NetworkParameters`, and the
 generated GUI client got two schemas of that name, from two crates'
 derives. The field's schema is written inline instead.
 
+
+## A grid grows to its widest line
+
+The job panel is a CSS grid, whose column is as wide as its widest
+content unless told otherwise. A study's long progress message widened
+it past the panel, and the cost chart, which takes the width it is
+given, kept it wide after the message had gone. The panel's grids have
+one column of `minmax(0, 1fr)` (`grid-cols-1`), so text truncates and
+the chart follows the panel.

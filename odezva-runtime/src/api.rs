@@ -975,8 +975,8 @@ async fn tell(
     post,
     path = "/{job_id}/close",
     params(JobPath),
-    description = "Closes a running study: it takes no more points and finishes once those it \
-        has have run.",
+    description = "Closes a running study: it takes no more points, drops a batch waiting for \
+        approval, and finishes once those it has have run.",
     responses(
         (status = OK, body = Study, description = "The record"),
         (status = BAD_REQUEST, body = ErrorBody, description = "Not a study"),

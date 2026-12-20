@@ -40,7 +40,7 @@ for name, material, start, end in [
     ("slab", glass, "30", "30 + d"),
     ("air 2", 0, "30 + d", "70"),
 ]:
-    post(f"{p}/geometry", {"name": name, "material": material,
+    post(f"{p}/geometry", {"name": name, "kind": "object", "material": material,
                           "shape": {"type": "box", "min": {"z": start}, "max": {"z": end}}})
 
 mode = {"type": "tem", "polarization": {"angle": "0"}}
