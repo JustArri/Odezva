@@ -1,6 +1,9 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
+    import pointer from '@iconify-icons/lucide/mouse-pointer';
+    import power from '@iconify-icons/lucide/power';
+    import powerOff from '@iconify-icons/lucide/power-off';
     import plus from '@iconify-icons/lucide/plus';
     import chevron from '@iconify-icons/lucide/chevron-right';
     import shapes from '@iconify-icons/lucide/shapes';
@@ -475,12 +478,46 @@
     }
 </script>
 
-{#snippet passesClicks(id: number)}
-    {#if ui.clickThrough(store.id).includes(id)}
-        <span class="text-muted shrink-0" title="Clicks in the views pass through it">
-            <Icon icon={pointerBan} class="size-3" />
-        </span>
-    {/if}
+{#snippet rowToggles(id: number, enabled: boolean, placed: boolean)}
+    {@const through = ui.clickThrough(store.id).includes(id)}
+    <span class={['flex shrink-0 items-center', !placed && 'ml-auto']}>
+        <button
+            type="button"
+            class={[
+                'hover:text-fg rounded p-0.5',
+                through
+                    ? 'text-accent'
+                    : 'text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+            ]}
+            title={through
+                ? 'Ignores clicks in the views: click to make it pickable again'
+                : 'Ignore clicks in the views, to pick what lies behind it'}
+            aria-label="Ignores clicks in the views"
+            aria-pressed={through}
+            onclick={(event) => {
+                event.stopPropagation();
+                ui.toggleClickThrough(store.id, id);
+            }}>
+            <Icon icon={through ? pointerBan : pointer} class="size-3.5" />
+        </button>
+        <button
+            type="button"
+            class={[
+                'hover:text-fg rounded p-0.5',
+                enabled
+                    ? 'text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                    : 'text-accent'
+            ]}
+            title={enabled ? 'Disable: leave it out of the model' : 'Enable'}
+            aria-label="Enabled"
+            aria-pressed={enabled}
+            onclick={(event) => {
+                event.stopPropagation();
+                attempt(() => patch(id, { enabled: !enabled }));
+            }}>
+            <Icon icon={enabled ? power : powerOff} class="size-3.5" />
+        </button>
+    </span>
 {/snippet}
 
 {#snippet leftOut(setups: string[])}
@@ -634,6 +671,15 @@
             onchange={(event) =>
                 attempt(() => patch(id, { enabled: event.currentTarget.checked }))} />
         <span>Enabled</span>
+    </label>
+    <label
+        class="flex h-8 items-center gap-2"
+        title="Clicks in the 2D and 3D views pass through it, and all in it, to what lies behind. Kept by this browser; the project does not change.">
+        <input
+            type="checkbox"
+            checked={ui.clickThrough(store.id).includes(id)}
+            onchange={() => ui.toggleClickThrough(store.id, id)} />
+        <span>Ignores clicks in the views</span>
     </label>
 {/snippet}
 
@@ -819,7 +865,7 @@
                         ondragover={(event) => dragOver(event, row)}
                         ondrop={dropOn}
                         class={[
-                            'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
+                            'group relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             chosen ? 'selected-row' : 'hover:bg-row',
                             (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
@@ -841,11 +887,11 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
-                            {@render passesClicks(entry.id)}
                             {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
                             {/if}
+                            {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
                             {label(entry.kind).toLowerCase()} · {material?.name ?? 'no material'} · {entry.kind ===
@@ -867,7 +913,7 @@
                         ondragover={(event) => dragOver(event, row)}
                         ondrop={dropOn}
                         class={[
-                            'relative mx-2 flex cursor-pointer items-center gap-1 rounded-md py-1.5 pr-2.5 transition-colors',
+                            'group relative mx-2 flex cursor-pointer items-center gap-1 rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === group?.id ? 'selected-row' : 'hover:bg-row',
                             isPicked && 'ring-accent ring-dashed ring-1',
                             drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
@@ -911,11 +957,11 @@
                         {/if}
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                         {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
-                        {@render passesClicks(entry.id)}
                         {@render tagChips(entry.tags ?? [])}
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? row.size : 'disabled'}
                         </span>
+                        {@render rowToggles(entry.id, entry.enabled, true)}
                         {@render dropLine(row)}
                     </li>
                 {:else}
@@ -931,7 +977,7 @@
                         ondragover={(event) => dragOver(event, row)}
                         ondrop={dropOn}
                         class={[
-                            'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
+                            'group relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === object?.id ? 'selected-row' : 'hover:bg-row',
                             isPicked && 'ring-accent ring-dashed ring-1',
                             (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
@@ -951,11 +997,11 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
-                            {@render passesClicks(entry.id)}
                             {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
                             {/if}
+                            {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
                             {operand ? 'operand' : (material?.name ?? 'no material')} · {bounds(

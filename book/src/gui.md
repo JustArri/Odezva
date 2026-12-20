@@ -78,8 +78,15 @@
 - Escape cancels a drag. The mouse wheel zooms; Shift+wheel, a middle-button
   drag, or a drag on the axis or empty space pans. The view stays where you
   put it until *Reset view* frames the domain again.
-- A **disabled** object (the Enabled box in its form) is not drawn; the
-  object list marks it "disabled".
+- A **disabled** object (the Enabled box in its form, or the power button
+  on its row in the geometry list) is not drawn; the list marks it
+  "disabled".
+- A node that **ignores clicks** (the box below Enabled, or the pointer
+  button beside the power button on its row) lets clicks in the 2D and 3D
+  views pass through it, and all in it, to what lies behind: for a box of
+  background or a radome around the parts to pick. Both buttons show on a
+  row under the pointer, and stay shown while set. The browser remembers
+  ignored clicks per project; the project does not change.
 
 ## The 3D workspace
 
@@ -100,12 +107,6 @@ and blue z, each lettered at its tip.
   keeping the distance and the direction.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
-- *Clicks pass through* (the crossed-out pointer, in the Geometry section,
-  with a node selected) lets clicks in the 2D and 3D views pass through
-  the selected node, and all in it, to what lies behind: for a box of
-  background or a radome around the parts to pick. Pick it again in the
-  geometry list, where such nodes carry the same mark, to turn it off.
-  The browser remembers it per project; the project does not change.
 - **Mesh:** the grid-lines button (in the Geometry section only, and off
   on every load, as meshing a large model takes time) draws the mesh a setup's mesher makes
   of the updated model on one plane, normal to x, y or z (yz, xz or xy,

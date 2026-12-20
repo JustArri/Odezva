@@ -14,7 +14,6 @@
     import scan from '@iconify-icons/lucide/scan';
     import locate from '@iconify-icons/lucide/locate-fixed';
     import eye from '@iconify-icons/lucide/eye';
-    import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
     import { ui } from '$lib/state/ui.svelte';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
@@ -1230,20 +1229,6 @@
                 disabled={!details.setups.length}
                 onclick={meshes.toggle}>
                 <Icon icon={gridLinesIcon} class="size-3.5" />
-            </button>
-        {/if}
-        {#if section === 'geometry' && selectedNode != null}
-            {@const through = ui.clickThrough(store.id).includes(selectedNode)}
-            <button
-                type="button"
-                class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', through && 'text-accent']}
-                title={through
-                    ? 'Clicks pass through the selection: on. Turn off to pick it in the view again'
-                    : 'Let clicks pass through the selection, to pick what lies behind it'}
-                aria-label="Clicks pass through the selection"
-                aria-pressed={through}
-                onclick={() => ui.toggleClickThrough(store.id, selectedNode!)}>
-                <Icon icon={pointerBan} class="size-3.5" />
             </button>
         {/if}
     </div>

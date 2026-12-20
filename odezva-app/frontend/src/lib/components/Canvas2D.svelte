@@ -8,7 +8,6 @@
     import { page } from '$app/state';
     import { untrack } from 'svelte';
     import Icon from '@iconify/svelte';
-    import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
     import scan from '@iconify-icons/lucide/scan';
@@ -109,7 +108,6 @@
             ? (holdersOf(details).find((holder) => holder.id === selectedGroup()) ?? null)
             : null
     );
-    const selectedNodeId = $derived((selectedObject ?? selectedGroupInfo)?.id ?? null);
     /** Whether clicks pass through a node: it or a group around it was set so. */
     const passes = (id: number) =>
         ui.clickThrough(store.id).some((node) => isWithin(details, id, node));
@@ -1764,20 +1762,6 @@
                 disabled={!details.setups.length}
                 onclick={meshes.toggle}>
                 <Icon icon={gridLinesIcon} class="size-3.5" />
-            </button>
-        {/if}
-        {#if selectedNodeId != null}
-            {@const through = ui.clickThrough(store.id).includes(selectedNodeId)}
-            <button
-                type="button"
-                class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', through && 'text-accent']}
-                title={through
-                    ? 'Clicks pass through the selection: on. Turn off to pick it in the view again'
-                    : 'Let clicks pass through the selection, to pick what lies behind it'}
-                aria-label="Clicks pass through the selection"
-                aria-pressed={through}
-                onclick={() => ui.toggleClickThrough(store.id, selectedNodeId!)}>
-                <Icon icon={pointerBan} class="size-3.5" />
             </button>
         {/if}
         {#if selectedObject || selectedGroupInfo}
