@@ -19,7 +19,7 @@ setup { solver, settings?, excitations?, simultaneous?, diagnostics?, disabled? 
 | `excitations` | The excitations to run, by id; absent or `null` means all of them the setup does not leave out. An empty list is `invalid_reference`. |
 | `simultaneous` | Drives to solve [together](#solving-excitations-together) in one run, instead of one run per terminal |
 | `diagnostics` | The solver's [diagnostics](#diagnostics) to produce, by id; none when absent |
-| `disabled` | What the setup [leaves out](#leaving-entities-out) of its model: `geometry` (node ids), `elements`, `excitations`, `outputs`, lists of ids |
+| `disabled` | What the setup [leaves out](#leaving-entities-out) of its model: `geometry` (node ids), `elements`, `excitations`, `outputs`, lists of ids, and geometry `tags` |
 
 ## Settings belong to the solver
 
@@ -117,6 +117,12 @@ tuning screw, with and without a matching element.
   the list; replacing the whole geometry empties every `geometry` list.
 - A setup can only remove: what the project disables with `enabled: false`
   is gone from every setup, and listing it again changes nothing.
+- `tags` leaves out geometry [tags](geometry.md#tags): the nodes of each
+  and what is in them, and on boards the layers and nets that `layer:`
+  and `net:` tags name, as if the board's `leave_out` listed them.
+  `disabled: { tags: ["radome", "net:GND"] }` runs without the radome and
+  the ground net. A tag that nothing carries leaves nothing out, as tags
+  exist only while used; the GUI shows it as "on nothing now".
 
 **Leaving out is not the same as not running.** `excitations` chooses
 which excitations are driven; an excitation that is not driven is still in
@@ -193,9 +199,10 @@ with a **Remove** button.
 amplitude, a delay and a phase, **Add drive**, and the reference
 signal; once a drive has a phase, the phase frequency too.
 
-**Leave out** lists the geometry tree, the elements, the excitations and
-the outputs as checkboxes, with a count of what the setup leaves out in its
-header. Ticking a group shows its contents as left out with it; ticking an
+**Leave out** lists the geometry's tags, the geometry tree, the elements,
+the excitations and the outputs as checkboxes, with a count of what the
+setup leaves out in its header. Ticking a group shows its contents as left
+out with it, and ticking a tag its nodes ("with radome"); ticking an
 excitation also takes it off the excitations run or driven. The geometry
 tree marks what some setup leaves out ("off in 2 setups").
 

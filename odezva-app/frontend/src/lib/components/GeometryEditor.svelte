@@ -65,6 +65,8 @@
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
     import { setupsLeavingOut } from '$lib/leaveOut';
+    import { loadTags, tagsOf } from '$lib/tags.svelte';
+    import { isOfTag, parseTags } from '$lib/tags';
     import {
         conductorMaterial,
         conductorSummary,
@@ -122,6 +124,15 @@
     );
 
     $effect(() => loadBoards(details));
+    $effect(() => loadTags(details));
+
+    const tags = $derived(tagsOf(details));
+    /** The tag whose nodes the tree shows, the others dimmed. */
+    let shownTag = $state<string | null>(null);
+    const shown = $derived(tags.find((info) => info.tag === shownTag) ?? null);
+    const dimmed = (id: number) => shown != null && !isOfTag(details, shown, id);
+    const switchTag = (tag: string, enabled: boolean) =>
+        attempt(() => edits.setTagEnabled(store, tag, enabled));
     /** What the last import or re-import left out, and why. */
     let boardNotes = $state<string[]>([]);
 
@@ -451,6 +462,28 @@
     {/if}
 {/snippet}
 
+{#snippet tagChips(tags: string[])}
+    {#each tags as tag (tag)}
+        <span class="bg-row text-muted shrink-0 rounded px-1 text-[0.65rem]" title="Tag">
+            {tag}
+        </span>
+    {/each}
+{/snippet}
+
+{#snippet tagsField(id: number, tags: string[])}
+    <div class="grid gap-1">
+        <TextCell
+            boxed
+            label="Tags"
+            placeholder="none; separate with commas"
+            value={tags.join(', ')}
+            commit={(text) => patch(id, { tags: parseTags(text) })} />
+        <span class="text-faint text-xs">
+            Tags group nodes across the tree; a group's tags cover what is in it.
+        </span>
+    </div>
+{/snippet}
+
 {#snippet dropLine(row: Row)}
     {#if drop?.row === row && drop.place !== 'into'}
         <!-- Indented to the depth the entry lands at. -->
@@ -644,6 +677,39 @@
                 </button>
             {/if}
         </div>
+        {#if tags.length}
+            <div
+                class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
+                <label class="flex min-w-0 items-center gap-1">
+                    <span>Tag</span>
+                    <select
+                        class="control h-6 min-w-0 py-0 text-xs"
+                        value={shownTag ?? ''}
+                        onchange={(event) => (shownTag = event.currentTarget.value || null)}>
+                        <option value="">(all nodes)</option>
+                        {#each tags as info (info.tag)}
+                            <option value={info.tag}>{info.tag}</option>
+                        {/each}
+                    </select>
+                </label>
+                {#if shown}
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm text-accent ml-auto"
+                        title="Enable the nodes that carry ‘{shown.tag}’, and keep its layer or net on boards"
+                        onclick={() => switchTag(shown.tag, true)}>
+                        Enable
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm text-accent"
+                        title="Disable the nodes that carry ‘{shown.tag}’, and leave its layer or net out of boards"
+                        onclick={() => switchTag(shown.tag, false)}>
+                        Disable
+                    </button>
+                {/if}
+            </div>
+        {/if}
         {#if booleans}
             <div
                 class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
@@ -722,7 +788,7 @@
                         class={[
                             'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             chosen ? 'selected-row' : 'hover:bg-row',
-                            isDragged(row) && 'opacity-40'
+                            (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
                         onclick={(event) => choose(event, row)}
@@ -742,6 +808,7 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                            {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
                             {/if}
@@ -770,7 +837,7 @@
                             entry.id === group?.id ? 'selected-row' : 'hover:bg-row',
                             isPicked && 'ring-accent ring-dashed ring-1',
                             drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
-                            isDragged(row) && 'opacity-40'
+                            (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
                         style:padding-left="{0.25 + row.depth}rem"
                         onclick={(event) => choose(event, row)}
@@ -810,6 +877,7 @@
                         {/if}
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                         {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                        {@render tagChips(entry.tags ?? [])}
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? row.size : 'disabled'}
                         </span>
@@ -831,7 +899,7 @@
                             'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === object?.id ? 'selected-row' : 'hover:bg-row',
                             isPicked && 'ring-accent ring-dashed ring-1',
-                            isDragged(row) && 'opacity-40'
+                            (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
                         onclick={(event) => choose(event, row)}
@@ -848,6 +916,7 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                            {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
                             {/if}
@@ -904,6 +973,7 @@
                         )}
                     {/if}
                     {@render enabledBox(target.id, target.enabled)}
+                    {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"
                         class="btn btn-danger"
@@ -1002,6 +1072,7 @@
                         )}
                     {/if}
                     {@render enabledBox(target.id, target.enabled)}
+                    {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"
                         class="btn btn-danger"
@@ -1341,6 +1412,7 @@
                         )}
                     {/if}
                     {@render enabledBox(target.id, target.enabled)}
+                    {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"
                         class="btn btn-danger"
@@ -1434,6 +1506,7 @@
                         attempt(() => patch(target.id, { parent: id }))
                     )}
                     {@render enabledBox(target.id, target.enabled)}
+                    {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"
                         class="btn btn-danger"

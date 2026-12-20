@@ -1904,7 +1904,8 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 return Vec::new();
             }
         };
-        let pieces = crate::data::board::pieces(&board, leave_out);
+        let leave_out = leave_out.with_tags(&self.left_out.tags);
+        let pieces = crate::data::board::pieces(&board, &leave_out);
         let value = |value: Real| ExpressionValue::Value { value };
         let shape = |shape: Shape<Real>| Box::new(shape.map(&mut |_, v| value(v)));
         let mut objects = Vec::new();
@@ -2335,15 +2336,21 @@ pub(crate) fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabl
         ids.dedup();
         ids
     }
+    let tagged: Vec<NodeId> = disabled
+        .tags
+        .iter()
+        .flat_map(|tag| nodes.tagged(tag))
+        .collect();
     let geometry: Vec<NodeId> = sorted(
         nodes
             .ids()
             .into_iter()
             .filter(|&id| {
-                nodes
-                    .ancestors(Some(id))
-                    .iter()
-                    .any(|id| disabled.geometry.contains(id))
+                tagged.contains(&id)
+                    || nodes
+                        .ancestors(Some(id))
+                        .iter()
+                        .any(|id| disabled.geometry.contains(id))
             })
             .collect(),
     );
@@ -2394,6 +2401,8 @@ pub(crate) fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabl
             .filter(|&id| definition.outputs.get(id).is_some())
             .collect(),
         ),
+        // Kept for boards, whose content carries tags of its own.
+        tags: sorted(disabled.tags.clone()),
     }
 }
 

@@ -85,6 +85,12 @@ pub struct Disabled {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputId>,
+
+    /// Geometry tags: the nodes of each, and what is in them, and the
+    /// content of boards that carries it (`layer:F.Cu`, `net:GND`). A tag
+    /// that nothing has leaves nothing out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// One entity a setup can leave out.
@@ -432,6 +438,10 @@ impl<F> SolverSetup<F> {
             return Err(ProjectError::InvalidSetup(format!(
                 "'{id}' is not a diagnostic id: use lowercase letters, digits and underscores"
             )));
+        }
+        for tag in &self.disabled.tags {
+            crate::data::node::check_tag(tag)
+                .map_err(|error| ProjectError::InvalidSetup(format!("disabled.tags: {error}")))?;
         }
         let entities = self.disabled.entities();
         match (1..entities.len()).find(|&i| entities[..i].contains(&entities[i])) {

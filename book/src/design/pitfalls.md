@@ -628,3 +628,13 @@ whose only answer was binary. One response with both content types,
 `content((Array = "application/json"), (Vec<u8> = "application/x-npy"))`,
 says what they do.
 
+## A tag that missed what was in its group
+
+The GUI's `isInside(details, node, group)` walks the chain of groups
+from `node` up, so it starts from a group: given an object's own id, it
+found no group and answered no. A setup leaving out a group's tag showed
+the group as left out and its object as kept. Leave-out by group always
+passed the object's `parent`; by tag, the first version passed the
+object. `within` in `tags.ts` checks the node itself and then starts
+from its parent, and the test puts an object, not a group, in the
+tagged group.

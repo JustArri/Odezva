@@ -563,6 +563,28 @@ page has the details.
   where they lie. *Built* as `GET /geometry/{node}/anchors`: the origin and every
   feature, where they are now, and which are flat faces.
 
+## Tags
+
+Decided on 2026-12-20. A group gathers nodes in one place of the tree;
+a tag gathers them across it, for what a variant switches together: a
+radome, every feed, a board's ground net.
+
+- **Free strings on nodes**, nothing declared: a tag exists while a node
+  carries it. Only geometry nodes carry them; elements, excitations and
+  outputs are switched one by one.
+- **A group's tag covers what is in it**, as disabling a group does.
+- **Board content carries tags with nothing stored**: `layer:` and
+  `net:` and the names in its file. A board is one node, and its layers
+  and nets are not nodes, so these tags reach its `leave_out` instead:
+  a setup that leaves out `net:GND` builds the board as if `leave_out`
+  listed GND, and disabling the tag adds GND to it.
+- **What uses them:** a setup's `disabled.tags`, expanded where the
+  model resolves what a setup leaves out; enabling or disabling a tag,
+  which sets `enabled` on the nodes that carry it (what is in them
+  follows; a child disabled on its own stays so); and listing by tag.
+- The GUI fetches the boards' tags from the editor, again only when a
+  board's file changes; the nodes' own come with the project.
+
 ## In the GUI
 
 - The geometry list becomes a tree with the node kinds' icons; dragging

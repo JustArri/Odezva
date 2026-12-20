@@ -238,6 +238,37 @@ stays stable and scripts address any node directly.
   what it holds) unless the request says `?with_contents=true`. The GUI
   deletes the contents with it, as one undoable step.
 
+## Tags
+
+A node's `tags` group it with others across the tree, where a group
+gathers them in one place: `["radome"]`, `["feed", "metal"]`.
+
+```json
+{ "name": "radome", "kind": "group", "tags": ["radome"], "children": [ … ] }
+```
+
+- A tag is free text: 1 to 64 characters, no space at either end and no
+  control characters; a node lists each once. Nothing declares a tag: it
+  exists while some node carries it. `tags` in a patch replaces them all.
+- A tag on a group or boolean covers what is in it.
+- A [board](#kicad-boards)'s content carries tags without being given
+  any: `layer:` and each layer's name (`layer:F.Cu`, `layer:dielectric
+  1`), `net:` and each net's (`net:GND`).
+- `GET …/geometry/tags` lists each tag with the nodes that carry it and
+  the boards whose content does; `GET …/geometry?tag=radome` lists the
+  nodes of a tag, what is in them, and those boards.
+- `POST …/geometry/tags/enabled` with `{ "tag": "radome", "enabled":
+  false }` disables the nodes that carry it, and what is in them follows;
+  on a board a `layer:` or `net:` tag goes into, or comes out of, its
+  `leave_out`. It answers the nodes it changed.
+- A [setup](setups.md#leaving-entities-out) leaves a tag out of its model
+  alone with `disabled: { tags: ["radome"] }`.
+
+In the GUI, a node's **Tags** field takes them separated by commas, and
+the tree shows them beside its name. The **Tag** picker above the tree
+dims every node but those of a tag, with **Enable** and **Disable** for
+them, each one undoable step.
+
 ## Booleans
 
 ```json
@@ -388,7 +419,9 @@ POST /api/projects/{id}/geometry/boards
   given, each at its layer's height with the stackup's copper thickness.
   Plated holes are copper rods between their layers.
 - `leave_out` takes layers (copper or dielectric) and nets out of the
-  model. The GUI shows the stackup and the nets with a box each.
+  model. The GUI shows the stackup and the nets with a box each. Its
+  content's [tags](#tags), `layer:…` and `net:…`, reach the same lists
+  from a tag's **Disable** or a setup.
 - **Pads anchor** points: `{ "anchor": { "node": "rf", "at": "J1.1" } }`
   is the center of pad 1 of J1 on its topmost copper, and `J1.1@B.Cu`
   the same point on another copper layer, so a port from a pad to the
