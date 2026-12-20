@@ -1,4 +1,6 @@
 <script lang="ts">
+    import Icon from '@iconify/svelte';
+    import trash from '@iconify-icons/lucide/trash-2';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import { formPane, workspaceCanvas } from '$lib/state/workspace';
     import * as edits from '$lib/edits';
@@ -813,13 +815,14 @@
                                 {/if}
                                 <button
                                     type="button"
-                                    class="btn btn-secondary"
+                                    aria-label="Remove mode"
+                                    class="text-danger hover:bg-danger-soft rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
                                     disabled={kind.modes.length === 1}
                                     title={kind.modes.length === 1
                                         ? 'A port needs at least one mode'
                                         : undefined}
                                     onclick={() => removeMode(target, index)}>
-                                    Remove
+                                    <Icon icon={trash} class="size-4" />
                                 </button>
                             </div>
                             {#if kind.type === 'waveguide_port' && (flat || solid)}

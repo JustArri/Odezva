@@ -1,4 +1,6 @@
 <script lang="ts">
+    import Icon from '@iconify/svelte';
+    import trash from '@iconify-icons/lucide/trash-2';
     import { goto } from '$app/navigation';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
@@ -387,7 +389,8 @@
                             </span>
                             <button
                                 type="button"
-                                class="btn btn-sm"
+                                aria-label="Remove parameter"
+                                class="text-danger hover:bg-danger-soft rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
                                 disabled={target.parameters.length === 1}
                                 title={target.parameters.length === 1
                                     ? 'A sweep sweeps at least one parameter'
@@ -397,7 +400,7 @@
                                         target,
                                         target.parameters.filter((_, at) => at !== index)
                                     )}>
-                                Remove
+                                <Icon icon={trash} class="size-4" />
                             </button>
                         </div>
                     {/each}
