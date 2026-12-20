@@ -238,18 +238,16 @@ impl Solver for Fdtd3dGpu {
         info.description = "The 3D FDTD with its fields stepped on a GPU in single precision, \
             through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \
             precision. Materials may vary in space and time, be dispersive or nonlinear; \
-            perfect conductors with conformal walls, plane waves, waveguide ports, probes and \
+            perfect conductors with conformal walls, lossy metals, plane waves, waveguide and \
+            discrete ports, sources, lumped elements and Touchstone blocks, probes and \
             monitors."
             .into();
-        // It steps in single precision on the GPU.
+        // It steps in single precision on the GPU, and its elements'
+        // steps are linear: diodes and circuits stay on the CPU.
         info.settings.retain(|setting| setting.key != "precision");
         let capabilities = &mut info.capabilities;
-        capabilities.lossy_metal = false;
-        capabilities.touchstone_blocks = false;
         capabilities.circuits = false;
-        capabilities.lumped_elements = false;
         capabilities.diodes = false;
-        capabilities.excitations = vec![ExcitationType::PlaneWave, ExcitationType::WaveguidePort];
         info
     }
 
@@ -1829,15 +1827,38 @@ impl<'a> Problem<'a> {
                         .into(),
                 ));
             }
-            Some(_) if edge_run.is_some() => {
-                return Err(failed(
-                    "elements, discrete ports and sources are not stepped on the GPU yet; run \
-                     the setup with the 3D FDTD"
-                        .into(),
-                ));
-            }
             Some(opened) => {
                 let opened = opened.as_ref().map_err(|error| failed(error.clone()))?;
+                // The sheets' maps at the first step, which hold for every
+                // step where their values do not vary.
+                let lumped = match &edge_run {
+                    None => gpu::Lumped {
+                        sheets: Vec::new(),
+                        first: Vec::new(),
+                        varies: Vec::new(),
+                    },
+                    Some(edges) => {
+                        let first = edges
+                            .planner(input)
+                            .and_then(|mut planner| planner.affine(dt, dt, &[]))
+                            .map_err(failed)?
+                            .into_iter()
+                            .collect::<Option<Vec<_>>>()
+                            .ok_or_else(|| {
+                                failed(
+                                    "diodes and circuits are not stepped on the GPU yet; run \
+                                     the setup with the 3D FDTD"
+                                        .into(),
+                                )
+                            })?;
+                        let elements = &self.edges.elements;
+                        gpu::Lumped {
+                            sheets: edges.gpu_sheets(size),
+                            varies: (0..first.len()).map(|k| elements.varies(k)).collect(),
+                            first,
+                        }
+                    }
+                };
                 let gpu = gpu::Gpu::new(
                     opened,
                     space,
@@ -1847,6 +1868,7 @@ impl<'a> Problem<'a> {
                     &slots,
                     mesh,
                     &general,
+                    &lumped,
                 )
                 .map_err(failed)?;
                 tracing::info!("stepping on the GPU {}", gpu.adapter);
@@ -1860,9 +1882,16 @@ impl<'a> Problem<'a> {
         // Starts a batch at `start`, with the sources' drives through it
         // and what the recording reads after each step.
         let materials = &self.materials;
+        let wall_losses = mesh.wall_losses();
+        // On a GPU, the elements' steps planned ahead, batch by batch.
+        let mut planner = match (&gpu, &edge_run) {
+            (Some(_), Some(edges)) => Some(edges.planner(input).map_err(failed)?),
+            _ => None,
+        };
         let launch = |gpu: &mut gpu::Gpu,
                       drivers: &mut [Driver],
                       general: &mut General,
+                      planner: &mut Option<odezva_fdtd::elements::Run>,
                       run: &recording::TimeRun,
                       start: usize,
                       next_check: usize|
@@ -1905,6 +1934,24 @@ impl<'a> Problem<'a> {
                     general.values(true, &mut drives);
                     drives.extend(magnetic);
                 }
+                if let Some(planner) = planner {
+                    // The sheets' sources before and after the step, as
+                    // the CPU's step takes them.
+                    let mut drive = Vec::new();
+                    for driver in drivers.iter_mut() {
+                        if let Launch::Sheet(sheet, _) = driver.launch {
+                            let before = driver.at(time - dt).map_err(failed)?;
+                            let after = driver.at(time).map_err(failed)?;
+                            drive.push((
+                                sheet,
+                                planner.source(sheet, before),
+                                planner.source(sheet, after),
+                            ));
+                        }
+                    }
+                    let affines = planner.affine(dt, time, &drive).map_err(failed)?;
+                    gpu.sheet_drives(&affines, &mut drives);
+                }
             }
             let energy: Vec<bool> = (start..start + count)
                 .map(|m| m % ENERGY_INTERVAL == 0 || m + 1 == start + count)
@@ -1935,7 +1982,15 @@ impl<'a> Problem<'a> {
             if let Some(gpu) = &mut gpu {
                 if !gpu.holds(n) {
                     if !gpu.pending() {
-                        launch(gpu, &mut drivers, &mut general, &run, n, next_check)?;
+                        launch(
+                            gpu,
+                            &mut drivers,
+                            &mut general,
+                            &mut planner,
+                            &run,
+                            n,
+                            next_check,
+                        )?;
                     }
                     // The next batch is queued before this one is waited
                     // for, so that the GPU steps on while this one is read
@@ -1943,7 +1998,15 @@ impl<'a> Problem<'a> {
                     // stop the run.
                     let start = gpu.next_start();
                     if start < steps && (extrapolation.is_none() || next_check > start) {
-                        launch(gpu, &mut drivers, &mut general, &run, start, next_check)?;
+                        launch(
+                            gpu,
+                            &mut drivers,
+                            &mut general,
+                            &mut planner,
+                            &run,
+                            start,
+                            next_check,
+                        )?;
                     }
                     gpu.collect().map_err(failed)?;
                 }
@@ -1953,7 +2016,34 @@ impl<'a> Problem<'a> {
                 for port in &mut launched {
                     port.aux.step_h();
                 }
+                // The sheets' E before the step is what the last replay
+                // left, before the gathered values replace it.
+                if let Some(edges) = &mut edge_run {
+                    edges.keep(&fields);
+                }
                 gpu.refresh(n, fields.doubles_mut());
+                for (pair, &k) in gpu.surface_losses(n).chunks(2).zip(&wall_losses) {
+                    wall_state.middle[k] = pair[0] as f64;
+                    wall_state.field[k] = pair[1] as f64;
+                }
+                // The elements' engine replays the GPU's step from the E
+                // the update left, for their books and the recording.
+                if let Some(edges) = &edge_run {
+                    edges.set_free(&mut fields, gpu.sheet_free(n));
+                }
+                if edge_run.is_some() {
+                    let after = values(&mut drivers, time, false).map_err(failed)?;
+                    let before = sheet_values(&edge_run, &drivers, &now);
+                    let later = sheet_values(&edge_run, &drivers, &after);
+                    let drive: Vec<_> = before
+                        .into_iter()
+                        .zip(later)
+                        .filter_map(|(before, later)| Some((before?.0, before?.1, later?.1)))
+                        .collect();
+                    if let Some(edges) = &mut edge_run {
+                        edges.step(dt, &mut fields, time, &drive).map_err(failed)?;
+                    }
+                }
             } else {
                 general
                     .half_step(space, &self.materials, time - dt / 2.0)

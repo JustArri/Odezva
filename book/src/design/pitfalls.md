@@ -690,3 +690,19 @@ divides each such cell again, so the smallest cell shrank at every level:
 0.006 mm under 0.014 mm steps, and the time step with it. A fixpoint now
 becomes a line with the cell's other lines spread evenly on its two
 sides, as the smallest is largest, and not at all below half the step.
+
+## A replayed element that kept the GPU's E
+
+On a GPU, the elements' engine replays each step on the CPU from the E
+the GPU gathers, and needs the sheet's E before the step, which it keeps
+from the fields. Kept after the step's gathered values were put in the
+fields, it would take the GPU's E after the step wherever a probe reads
+a device's edge, and its books would drift from the GPU's. The sheets'
+E is kept before the gathered values go in, where the fields still hold
+what the last replay left.
+
+## `varying` is a WGSL keyword
+
+A shader parameter named `varying` failed the GPU's pipeline at
+creation, for every 3D GPU run, not only those with elements: WGSL
+reserves many words it does not use yet. The parameter is `moving`.

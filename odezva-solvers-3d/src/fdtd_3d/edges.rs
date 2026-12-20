@@ -21,6 +21,14 @@ use super::{
 use crate::{data::model::Model, jobs::solver::SolverInput};
 use odezva_fdtd::elements::{Elements, Run, Totals};
 
+/// A sheet as a GPU steps it: its E's place among the fields, the weight
+/// g of its sheet's E and its coupling cb.
+pub(super) struct GpuSheet {
+    pub place: usize,
+    pub g: f64,
+    pub cb: f64,
+}
+
 /// A device's edge: the component and array index of its E, its weight g
 /// and coupling h.
 #[derive(Debug, Clone)]
@@ -276,7 +284,36 @@ pub(super) struct EdgeRun<'a> {
     before: Vec<f64>,
 }
 
-impl EdgeRun<'_> {
+impl<'a> EdgeRun<'a> {
+    /// A run of the same elements that only plans their steps, for a GPU:
+    /// see [`Run::affine`].
+    pub fn planner(&self, input: &SolverInput) -> Result<Run<'a>, String> {
+        self.edges.elements.run(input, self.edges.signs()?)
+    }
+
+    /// The sheets as a GPU steps them, in a grid of `size` points.
+    pub fn gpu_sheets(&self, size: usize) -> Vec<GpuSheet> {
+        self.edges
+            .list
+            .iter()
+            .zip(&self.cb)
+            .map(|(edge, &cb)| GpuSheet {
+                place: edge.component.index() * size + edge.index,
+                g: edge.g,
+                cb,
+            })
+            .collect()
+    }
+
+    /// Puts each sheet's E as a GPU's update left it, its sheet's `free`,
+    /// on its edge, for [`EdgeRun::step`] to take.
+    pub fn set_free(&self, fields: &mut Fields, free: &[f32]) {
+        for (edge, &value) in self.edges.list.iter().zip(free) {
+            let now = fields.at(edge.component, edge.index);
+            fields.add_at(edge.component, edge.index, value as f64 / edge.g - now);
+        }
+    }
+
     /// Each sheet's E.
     pub fn sheets(&self, fields: &Fields) -> Vec<f64> {
         self.edges

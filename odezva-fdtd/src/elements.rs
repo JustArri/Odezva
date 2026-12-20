@@ -277,6 +277,45 @@ impl Elements {
         !self.expressions.is_empty()
     }
 
+    /// Whether sheet `index`'s own values vary in time, so that its
+    /// [`Affine`] step changes from step to step beyond its drive.
+    pub fn varies(&self, index: usize) -> bool {
+        match &self.list[index].kind {
+            Kind::Rlc {
+                resistance,
+                inductance,
+                capacitance,
+                ..
+            } => [resistance, inductance, capacitance]
+                .into_iter()
+                .flatten()
+                .any(Property::is_varying),
+            Kind::Diode(sheet) => sheet.parameters.iter().flatten().any(Property::is_varying),
+            Kind::Circuit(_) => true,
+            Kind::Source(_) | Kind::Surface(_) | Kind::Block(_) => false,
+        }
+    }
+
+    /// The length of a linear sheet's state in its [`Affine`] step: E
+    /// before the step, then its own; `None` for a diode or a circuit,
+    /// whose step is not linear.
+    pub fn affine_size(&self, index: usize) -> Option<usize> {
+        match &self.list[index].kind {
+            Kind::Rlc {
+                topology: Topology::Parallel,
+                ..
+            } => Some(2),
+            Kind::Rlc {
+                topology: Topology::Series,
+                ..
+            } => Some(3),
+            Kind::Source(_) => Some(1),
+            Kind::Surface(branches) => Some(1 + branches.len()),
+            Kind::Block(sheet) => Some(1 + 2 * sheet.poles.len()),
+            Kind::Diode(_) | Kind::Circuit(_) => None,
+        }
+    }
+
     pub fn new(input: &SolverInput, model: &Model) -> Result<Self, String> {
         let units = input.project.units();
         let definitions = input.project.definition().elements();
@@ -751,6 +790,61 @@ struct CircuitRun {
     values: circuit::Values,
 }
 
+/// A linear sheet's step as an affine map, for a solver that steps the
+/// fields where the engine cannot run, as on a GPU. With the sheet's state
+/// x (E before the step first, see [`Elements::affine_size`]) and E as the
+/// update left it, `free`:
+///
+/// ```text
+/// E⁺ = (free − cb β) / (1 + cb α),  β = c · x + drive    (or E⁺ = drive, pinned)
+/// x⁺ = A x + a E⁺
+/// ```
+///
+/// `drive` is what the step's sources add; the rest changes only where
+/// the sheet's values vary in time. [`Run::step`] stays the engine: its
+/// books are what the solver reports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Affine {
+    pub alpha: f64,
+    pub c: Vec<f64>,
+    pub drive: f64,
+    /// E⁺ is `drive`, the update's own E aside: a voltage source.
+    pub pinned: bool,
+    /// Row-major, size × size.
+    pub a: Vec<f64>,
+    pub a_e: Vec<f64>,
+}
+
+impl Affine {
+    fn new(size: usize) -> Self {
+        let mut a_e = vec![0.0; size];
+        a_e[0] = 1.0;
+        Self {
+            alpha: 0.0,
+            c: vec![0.0; size],
+            drive: 0.0,
+            pinned: false,
+            a: vec![0.0; size * size],
+            a_e,
+        }
+    }
+
+    /// E⁺ and the next state from state `x` and `free`, for coupling `cb`.
+    pub fn apply(&self, x: &[f64], free: f64, cb: f64) -> (f64, Vec<f64>) {
+        let n = x.len();
+        let beta: f64 = self.c.iter().zip(x).map(|(c, x)| c * x).sum::<f64>() + self.drive;
+        let e1 = if self.pinned {
+            self.drive
+        } else {
+            (free - cb * beta) / (1.0 + cb * self.alpha)
+        };
+        let next = (0..n)
+            .map(|i| (0..n).map(|j| self.a[i * n + j] * x[j]).sum::<f64>() + self.a_e[i] * e1)
+            .collect();
+        (e1, next)
+    }
+}
+
 /// The elements during one run.
 pub struct Run<'a> {
     elements: &'a Elements,
@@ -1051,6 +1145,139 @@ impl Run<'_> {
         }
         self.values = next;
         Ok(())
+    }
+
+    /// Each sheet's step from the last whole step to `time` as an affine
+    /// map, `None` for one that is not linear, with `drive` as
+    /// [`Run::step`] takes it; the values move on to `time` as a step's do,
+    /// the states stay. Called for every step in order, by a run kept for
+    /// it, it plans the steps the engine then takes.
+    pub fn affine(
+        &mut self,
+        dt: f64,
+        time: f64,
+        drive: &[(usize, f64, f64)],
+    ) -> Result<Vec<Option<Affine>>, String> {
+        let next = self.evaluate(time)?;
+        let mut affines = Vec::with_capacity(self.elements.list.len());
+        for (index, (element, (old, new))) in self
+            .elements
+            .list
+            .iter()
+            .zip(self.values.iter().zip(&next))
+            .enumerate()
+        {
+            let Some(size) = self.elements.affine_size(index) else {
+                affines.push(None);
+                continue;
+            };
+            let driven = drive
+                .iter()
+                .find(|(sheet, ..)| *sheet == index)
+                .map(|&(_, v0, v1)| (v0, v1));
+            let mut m = Affine::new(size);
+            match &element.kind {
+                Kind::Rlc {
+                    topology: Topology::Parallel,
+                    ..
+                } => {
+                    // x = (E, Φ), as in `step`.
+                    let (g0, gamma0, c0) = old.rlc().parallel();
+                    let (g1, gamma1, c1) = new.rlc().parallel();
+                    m.alpha = g1 / 2.0 + c1 / dt + gamma1 * dt / 4.0;
+                    m.c[0] = g0 / 2.0 - c0 / dt + gamma1 * dt / 4.0;
+                    m.c[1] = (gamma1 + gamma0) / 2.0;
+                    m.drive = driven.map_or(0.0, |(v0, v1)| -(v0 + v1) / 2.0 * g1);
+                    // Φ⁺ = Φ + Δt (E⁺ + E)/2.
+                    m.a[2] = dt / 2.0;
+                    m.a[3] = 1.0;
+                    m.a_e[1] = dt / 2.0;
+                }
+                Kind::Rlc {
+                    topology: Topology::Series,
+                    ..
+                } => {
+                    // x = (E, I, q), as in `step`.
+                    let (old, new) = (old.rlc(), new.rlc());
+                    let (r0, _, s0) = old.series();
+                    let (r1, l1, s1) = new.series();
+                    let l0 = old.inductance.unwrap_or(0.0);
+                    let k = l1 + dt * r1 / 2.0 + dt * dt * s1 / 4.0;
+                    // a = Σ w x, with I⁺ = (a + Δt E⁺/2)/k.
+                    let w = [
+                        dt / 2.0,
+                        l0 - dt * r0 / 2.0 - dt * dt * s1 / 4.0,
+                        -dt * s1 / 2.0 - dt * s0 / 2.0,
+                    ];
+                    m.alpha = dt / (4.0 * k);
+                    m.c = vec![w[0] / (2.0 * k), w[1] / (2.0 * k) + 0.5, w[2] / (2.0 * k)];
+                    for j in 0..3 {
+                        m.a[3 + j] = w[j] / k;
+                        // q⁺ = q + Δt (I⁺ + I)/2.
+                        m.a[6 + j] = dt / 2.0 * w[j] / k;
+                    }
+                    m.a[6 + 1] += dt / 2.0;
+                    m.a[6 + 2] += 1.0;
+                    m.a_e[1] = dt / (2.0 * k);
+                    m.a_e[2] = dt / 2.0 * dt / (2.0 * k);
+                }
+                Kind::Surface(branches) => {
+                    // x = (E, I₁ … I_B): each branch a series R–L.
+                    let n = size;
+                    for (b, branch) in branches.iter().enumerate() {
+                        let k = branch.inductance + dt * branch.resistance / 2.0;
+                        let w_e = dt / 2.0;
+                        let w_i = branch.inductance - dt * branch.resistance / 2.0;
+                        m.alpha += dt / (4.0 * k);
+                        m.c[0] += w_e / (2.0 * k);
+                        m.c[1 + b] += w_i / (2.0 * k) + 0.5;
+                        m.a[(1 + b) * n] = w_e / k;
+                        m.a[(1 + b) * n + 1 + b] = w_i / k;
+                        m.a_e[1 + b] = dt / (2.0 * k);
+                    }
+                }
+                Kind::Block(sheet) => {
+                    // x = (E, Re i₁, Im i₁, …).
+                    let n = size;
+                    let (g, c) = (sheet.conductance, sheet.capacitance);
+                    m.alpha = g / 2.0 + c / dt;
+                    m.c[0] = g / 2.0 - c / dt;
+                    for (p, &(pole, residue, weight)) in sheet.poles.iter().enumerate() {
+                        let (a, b) = BlockSheet::coefficients(pole, residue, dt);
+                        let (re, im) = (1 + 2 * p, 2 + 2 * p);
+                        m.alpha += weight * b.re / 2.0;
+                        // Re ((a + 1) i + b E) / 2, weighted.
+                        m.c[0] += weight * b.re / 2.0;
+                        m.c[re] += weight * (a.re + 1.0) / 2.0;
+                        m.c[im] -= weight * a.im / 2.0;
+                        // i⁺ = a i + b (E⁺ + E).
+                        m.a[re * n] = b.re;
+                        m.a[re * n + re] = a.re;
+                        m.a[re * n + im] = -a.im;
+                        m.a[im * n] = b.im;
+                        m.a[im * n + re] = a.im;
+                        m.a[im * n + im] = a.re;
+                        m.a_e[re] = b.re;
+                        m.a_e[im] = b.im;
+                    }
+                }
+                Kind::Source(sheet) => {
+                    let sign = self.signs[index];
+                    if sign != 0.0 && sheet.voltage {
+                        m.pinned = true;
+                        m.drive = sign * driven.map_or(0.0, |(_, v1)| v1);
+                    } else if sign != 0.0
+                        && let Some((i0, i1)) = driven
+                    {
+                        m.drive = -sign * (i0 + i1) / 2.0;
+                    }
+                }
+                Kind::Diode(_) | Kind::Circuit(_) => unreachable!("not linear"),
+            }
+            affines.push(Some(m));
+        }
+        self.values = next;
+        Ok(affines)
     }
 
     /// The energy each element holds now, J/m².
@@ -1375,4 +1602,160 @@ pub struct Totals {
     pub stored: f64,
     /// What their time-varying values gave the elements, and so the field.
     pub modulation: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet(kind: Kind) -> Lumped {
+        Lumped {
+            owner: Owner::Surface(MaterialId(0)),
+            name: "sheet".into(),
+            position: [0.0; 3],
+            end: None,
+            node: 0,
+            kind,
+        }
+    }
+
+    fn rlc(topology: Topology) -> Kind {
+        Kind::Rlc {
+            topology,
+            resistance: Some(Property::Constant(30.0)),
+            inductance: Some(Property::Constant(2e-9)),
+            capacitance: Some(Property::Constant(1e-12)),
+        }
+    }
+
+    /// A sheet's state as its affine step counts it.
+    fn state_of(run: &Run, index: usize, e0: f64) -> Vec<f64> {
+        let state = &run.states[index];
+        let mut x = vec![e0];
+        match &run.elements.list[index].kind {
+            Kind::Rlc {
+                topology: Topology::Parallel,
+                ..
+            } => x.push(state.flux),
+            Kind::Rlc {
+                topology: Topology::Series,
+                ..
+            } => x.extend([state.current, state.charge]),
+            Kind::Surface(_) => x.extend(&run.branches[index]),
+            Kind::Block(_) => x.extend(run.poles[index].iter().flat_map(|i| [i.re, i.im])),
+            _ => {}
+        }
+        x
+    }
+
+    #[test]
+    fn affine_steps_are_the_engines() {
+        let elements = Elements {
+            list: vec![
+                sheet(rlc(Topology::Parallel)),
+                sheet(rlc(Topology::Series)),
+                sheet(Kind::Surface(vec![
+                    Branch {
+                        resistance: 2.0,
+                        inductance: 1e-9,
+                    },
+                    Branch {
+                        resistance: 7.0,
+                        inductance: 3e-10,
+                    },
+                ])),
+                sheet(Kind::Block(Box::new(BlockSheet {
+                    conductance: 0.01,
+                    capacitance: 2e-13,
+                    poles: vec![
+                        (Complex::new(-1e9, 0.0), Complex::new(3e7, 0.0), 1.0),
+                        (Complex::new(-2e8, 5e9), Complex::new(4e6, -1e6), 2.0),
+                    ],
+                }))),
+                sheet(Kind::Source(SourceSheet {
+                    voltage: false,
+                    angle: 0.0,
+                    pitch: 1.0,
+                    amplitude: 1.0,
+                })),
+                sheet(Kind::Source(SourceSheet {
+                    voltage: true,
+                    angle: 0.0,
+                    pitch: 1.0,
+                    amplitude: 1.0,
+                })),
+            ],
+            expressions: Vec::new(),
+            time_scale: 1.0,
+        };
+        let count = elements.list.len();
+        let mut run = Run {
+            elements: &elements,
+            runtime: None,
+            branches: vec![vec![], vec![], vec![0.3, -0.2], vec![], vec![], vec![]],
+            poles: vec![
+                vec![],
+                vec![],
+                vec![],
+                vec![Complex::new(0.1, 0.0), Complex::new(-0.4, 0.25)],
+                vec![],
+                vec![],
+            ],
+            circuits: (0..count).map(|_| None).collect(),
+            signs: vec![1.0; count],
+            operating: vec![0.0; count],
+            values: Vec::new(),
+            states: vec![State::default(); count],
+        };
+        run.values = run.evaluate(0.0).unwrap();
+        // Old values other than the new, as where they vary in time.
+        for index in [0, 1] {
+            run.values[index] = Values::Rlc(RlcValues {
+                resistance: Some(45.0),
+                inductance: Some(1.5e-9),
+                capacitance: Some(1.4e-12),
+            });
+        }
+        run.states[0].flux = 2e-12;
+        run.states[1].current = 0.05;
+        run.states[1].charge = 3e-13;
+        let dt = 1e-12;
+        let cb = [0.7, 1.3, 0.4, 0.9, 1.1, 0.5];
+        let before = [0.2, -0.5, 1.1, 0.35, -0.8, 0.6];
+        let free = [1.0, 0.4, -0.3, 0.75, 0.2, -1.2];
+        let drive = [(0, 0.3, 0.45), (4, 0.2, -0.1), (5, 0.6, 0.9)];
+        let states: Vec<Vec<f64>> = (0..count).map(|k| state_of(&run, k, before[k])).collect();
+        let mut planner = Run {
+            elements: &elements,
+            runtime: None,
+            branches: Vec::new(),
+            poles: Vec::new(),
+            circuits: Vec::new(),
+            signs: run.signs.clone(),
+            operating: Vec::new(),
+            values: run.values.clone(),
+            states: Vec::new(),
+        };
+        let affines = planner.affine(dt, dt, &drive).unwrap();
+        let mut e = free;
+        run.step(dt, &cb, &mut e, &before, dt, &drive).unwrap();
+        for k in 0..count {
+            let (e1, next) = affines[k]
+                .as_ref()
+                .unwrap()
+                .apply(&states[k], free[k], cb[k]);
+            let wanted = state_of(&run, k, e[k]);
+            assert!(
+                (e1 - e[k]).abs() <= 1e-12 * e[k].abs().max(1.0),
+                "sheet {k}: E {e1} for {}",
+                e[k]
+            );
+            for (got, want) in next.iter().zip(&wanted) {
+                assert!(
+                    (got - want).abs() <= 1e-9 * want.abs().max(1e-12),
+                    "sheet {k}: state {next:?} for {wanted:?}"
+                );
+            }
+        }
+    }
 }

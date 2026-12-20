@@ -4415,3 +4415,234 @@ fn a_gpu_is_chosen_by_its_index_or_name() {
             .contains("no GPU 99")
     );
 }
+
+/// The strip line's run on the CPU and on the GPU.
+fn strip_both(project: &mut Project) -> (Results<Array>, Results<Array>) {
+    let setup = |id: &str| {
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "30")
+            .with("pml_cells", "24")
+            .with("frequency_points", "11")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-80")
+            .with_choice("time_limit", "set")
+            .with("max_time", "200")
+    };
+    let cpu = run_on(project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+    let gpu = run_on(project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    (cpu, gpu)
+}
+
+/// The largest difference between two runs' energy balances, over the
+/// peak incident power.
+fn balances_differ(cpu: &Results<Array>, gpu: &Results<Array>) -> f64 {
+    let (a, b) = (balance_of(cpu), balance_of(gpu));
+    let peak = real(&a.incident.data)
+        .iter()
+        .fold(0.0f64, |m, &x| m.max(x.abs()));
+    let mut worst: f64 = 0.0;
+    let mut tables = vec![
+        (&a.ports, &b.ports),
+        (&a.materials, &b.materials),
+        (&a.residual, &b.residual),
+    ];
+    if let (Some(x), Some(y)) = (&a.elements, &b.elements) {
+        tables.push((x, y));
+    }
+    for (x, y) in tables {
+        for (x, y) in real(&x.data).iter().zip(real(&y.data)) {
+            worst = worst.max((x - y).abs() / peak);
+        }
+    }
+    worst
+}
+
+#[test]
+fn elements_and_discrete_ports_run_on_the_gpu_as_on_the_cpu() {
+    use crate::data::element::{Circuit, Topology};
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let mut project = strip_line();
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "feed".into(),
+            signal: None,
+            kind: ExcitationKind::DiscretePort {
+                position: point("0", "0", "20"),
+                end: Some(point("1", "0", "20")),
+                modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
+                    polarization: Polarization { angle: "0".into() },
+                }],
+                impedance: Some("50".into()),
+            },
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    across(
+        &mut project,
+        "tank",
+        Circuit::Rlc {
+            topology: Topology::Parallel,
+            resistance: Some("200".into()),
+            inductance: Some("5".into()),
+            capacitance: Some("0.5".into()),
+        },
+    );
+    // A series branch whose resistance varies in time: its map changes
+    // every step.
+    project
+        .create_element(crate::data::element::ElementInput {
+            placing: Default::default(),
+            name: "branch".into(),
+            position: point("0", "0", "40"),
+            end: Some(point("1", "0", "40")),
+            circuit: Circuit::Rlc {
+                topology: Topology::Series,
+                resistance: Some("100 + 50 * sin(6 * $t)".into()),
+                inductance: Some("2".into()),
+                capacitance: Some("1".into()),
+            },
+        })
+        .unwrap();
+    let (cpu, gpu) = strip_both(&mut project);
+    let ((_, n, a), (_, _, b)) = (s_matrix(&cpu), s_matrix(&gpu));
+    assert_eq!(n, 1);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let balance = balances_differ(&cpu, &gpu);
+    eprintln!("S11 off by up to {worst:.2e}, the balance by {balance:.2e}");
+    assert!(worst < 1e-3, "S11 on the GPU is off by up to {worst}");
+    assert!(
+        balance < 1e-3,
+        "the balance on the GPU is off by up to {balance}"
+    );
+}
+
+#[test]
+fn sources_run_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    for voltage in [true, false] {
+        let mut project = strip_line();
+        let (position, end) = (point("0", "0", "30"), Some(point("1", "0", "30")));
+        let polarization = Polarization { angle: "0".into() };
+        let kind = if voltage {
+            ExcitationKind::VoltageSource {
+                position,
+                end,
+                polarization,
+                pitch: "1".into(),
+                voltage: "2".into(),
+            }
+        } else {
+            ExcitationKind::CurrentSource {
+                position,
+                end,
+                polarization,
+                pitch: "1".into(),
+                current: "0.01".into(),
+            }
+        };
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: "drive".into(),
+                signal: None,
+                kind,
+            })
+            .unwrap();
+        probe(&mut project, Component::X, ("0.5", "0", "15"));
+        probe(&mut project, Component::X, ("0.5", "0", "45"));
+        let (cpu, gpu) = strip_both(&mut project);
+        for index in 0..2 {
+            let (_, _, a) = signal(&cpu, index);
+            let (_, _, b) = signal(&gpu, index);
+            let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let worst = a
+                .iter()
+                .zip(&b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            eprintln!(
+                "voltage {voltage}, probe {index}: off by {:.2e}",
+                worst / peak
+            );
+            assert!(peak > 0.0);
+            assert!(
+                worst < 1e-4 * peak,
+                "voltage {voltage}, probe {index}: off by {} of {peak}",
+                worst / peak
+            );
+        }
+    }
+}
+
+#[test]
+fn lossy_metal_runs_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    // A lossy plate across a periodic cell and a sphere of the same metal,
+    // whose cut faces take conformal walls.
+    let mut project = project(("8", "8", "60"), Boundary::Periodic, Boundary::Open);
+    let metal = lossy_metal(&mut project, "100");
+    project
+        .create_object(ObjectInput::new(
+            "plate",
+            metal,
+            cuboid(("0", "0", "45"), ("8", "8", "50")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "sphere",
+            metal,
+            Shape::Sphere {
+                center: point("4", "4", "30"),
+                radius: "2.6".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    probe(&mut project, Component::X, ("2", "3", "15"));
+    energy_balance(&mut project);
+    let setup = |id: &str| {
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60")
+    };
+    let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+    let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    let (_, _, a) = signal(&cpu, 0);
+    let (_, _, b) = signal(&gpu, 0);
+    let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    let balance = balances_differ(&cpu, &gpu);
+    eprintln!(
+        "the probe off by {:.2e}, the balance by {balance:.2e}",
+        worst / peak
+    );
+    assert!(worst < 1e-4 * peak, "the probe is off by {}", worst / peak);
+    assert!(
+        balance < 1e-3,
+        "the balance on the GPU is off by up to {balance}"
+    );
+}

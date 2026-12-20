@@ -9,12 +9,15 @@ the GPU, spectra and energies are summed in f64 on the CPU. Its results
 agree with the 3D FDTD's to between 10⁻⁷ and 10⁻⁵ of their largest
 values ([design](../design/fdtd-3d.md#on-a-gpu)).
 
-It takes all that the 3D FDTD takes but lossy metal, elements, discrete
-ports and sources, and Bloch-periodic runs: materials averaged
+It takes all that the 3D FDTD takes but diodes, circuits and
+Bloch-periodic runs: materials averaged
 where they meet, that may vary in space and time, be dispersive or
-nonlinear; perfect conductors with conformal walls, every boundary with
+nonlinear; perfect conductors with conformal walls and lossy metals,
+every boundary with
 a convolutional PML on open faces, plane waves at any angle, waveguide
-ports with port signals, probes, field monitors at frequencies and at
+ports with port signals, discrete ports, voltage and current sources,
+lumped elements whose values may vary in time, Touchstone blocks of up
+to 15 poles, probes, field monitors at frequencies and at
 times, extrapolated stops, and the energy balance, but for what
 dispersive materials absorb,
 whose polarizations stay on the GPU. It needs
@@ -50,6 +53,19 @@ does, so work that touches nothing in common shares one: the plane
 waves' and ports' 1D grids step in workgroups of the field update past
 the grid's, the energy and the gathered values are taken in one, and the
 general points' fields are kept for E and H at once.
+
+Elements, discrete ports and sources step on the GPU too, after E's
+update, each as the linear map the elements' engine plans for its step:
+the CPU plans a batch's steps while the GPU steps the one before, and
+sends each sheet's drive per step, and its whole map where its values
+vary in time. The GPU gathers each sheet's E as the update left it, and
+the engine replays the step from it on the CPU, in double precision, so
+the elements' books, the ports' waves and the energy balance are the
+3D FDTD's own. Diodes and circuits solve each step by Newton's method,
+which the GPU does not; a setup with one runs on the 3D FDTD. A lossy
+metal's walls add their surface impedance's memory in the walls' kernel,
+and a kernel after H's corrections steps the impedance's currents and
+keeps what the energy balance reads.
 
 Points in materials that vary in time, are dispersive or are nonlinear
 step on the GPU too, after the fixed update, as on the CPU. Their values
