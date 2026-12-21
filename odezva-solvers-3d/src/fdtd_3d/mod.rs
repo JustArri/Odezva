@@ -2462,7 +2462,12 @@ impl<'a> Problem<'a> {
         let time_unit = input.project.units().time;
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
         let stepping = std::time::Instant::now();
+        // Where a GPU run's time goes: preparing batches, waiting for
+        // them, and the CPU's own work each step.
+        let (mut preparing, mut waiting) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut stepped = 0;
         for n in 0..steps {
+            stepped = n + 1;
             let time = (n + 1) as f64 * dt;
             if n % 64 == 0 {
                 context.check()?;
@@ -2474,6 +2479,7 @@ impl<'a> Problem<'a> {
                     let solved = edge_run
                         .as_ref()
                         .map_or(Vec::new(), |edges| edges.sheets(&fields));
+                    let started = std::time::Instant::now();
                     if !gpu.pending() {
                         let (batch, mut drives) = match prepared.take() {
                             Some(next) => next,
@@ -2518,7 +2524,10 @@ impl<'a> Problem<'a> {
                             gpu.send(next.0, &next.1);
                         }
                     }
+                    let collecting = std::time::Instant::now();
+                    preparing += collecting - started;
                     gpu.collect().map_err(failed)?;
+                    waiting += collecting.elapsed();
                 }
                 for wave in &mut incident {
                     wave.aux.step_h();
@@ -2765,7 +2774,24 @@ impl<'a> Problem<'a> {
                 });
             }
         }
-        tracing::info!("stepped in {:.2} s", stepping.elapsed().as_secs_f64());
+        let elapsed = stepping.elapsed();
+        if gpu.is_some() {
+            let own = elapsed.saturating_sub(preparing + waiting);
+            tracing::info!(
+                "stepped {stepped} steps in {:.2} s, {:.0} M cell updates/s: \
+                 preparing batches {:.2} s, waiting for the GPU {:.2} s, the CPU's steps {:.2} s",
+                elapsed.as_secs_f64(),
+                (stepped * space.layout.size()) as f64 / elapsed.as_secs_f64() / 1e6,
+                preparing.as_secs_f64(),
+                waiting.as_secs_f64(),
+                own.as_secs_f64(),
+            );
+        } else {
+            tracing::info!("stepped in {:.2} s", elapsed.as_secs_f64());
+        }
+        if let Some(report) = gpu.as_ref().and_then(gpu::Gpu::profile_report) {
+            tracing::info!("{report}");
+        }
         if extrapolated {
             for warning in run.extrapolate(signal_end) {
                 warnings.push(format!("{run_name}: {warning}"));

@@ -896,3 +896,13 @@ Undoing a change to an array's cells, or to **Copy excitations**, did
 nothing, and undoing an array's deletion brought it back with every
 copy there. The GUI turns a node back into a request field by field,
 and those fields came after it was written. Copy nodes now send both.
+
+## Four workers on one GPU
+
+An RFID tag optimization on a job service with four workers on one RTX
+3090 scored a point every 93 s, while one run alone steps in 29 s. Its
+3D runs each fill the GPU, and four contexts sharing it switch between
+each other: together they made 1.1 billion updates a second against 3.1
+for one run alone. Timing a run alone, then two at once, showed it (67 s
+for two). A 3D job should have a GPU to itself; several workers on one
+GPU suit small 2D runs only.

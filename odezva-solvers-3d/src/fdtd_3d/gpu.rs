@@ -160,6 +160,62 @@ pub(super) struct Opened {
     name: String,
 }
 
+/// Whether `ODEZVA_GPU_PROFILE` asks for each kernel's time on the GPU,
+/// logged when the run ends.
+fn profiling() -> bool {
+    std::env::var_os("ODEZVA_GPU_PROFILE").is_some()
+}
+
+/// Timestamps around every dispatch of one batch in [`Profile::EVERY`],
+/// summed per kernel.
+struct Profile {
+    queries: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    read: wgpu::Buffer,
+    period: f64,
+    batches: usize,
+    /// Per kernel, its nanoseconds and dispatches.
+    totals: Vec<(&'static str, f64, usize)>,
+    steps: usize,
+}
+
+impl Profile {
+    const EVERY: usize = 50;
+    const QUERIES: u32 = 4096;
+
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+        let wanted =
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+        if !profiling() || !device.features().contains(wanted) {
+            return None;
+        }
+        let size = 8 * Self::QUERIES as u64;
+        Some(Self {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: None,
+                ty: wgpu::QueryType::Timestamp,
+                count: Self::QUERIES,
+            }),
+            resolved: device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            read: device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            period: queue.get_timestamp_period() as f64,
+            batches: 0,
+            totals: Vec::new(),
+            steps: 0,
+        })
+    }
+}
+
 /// Opens the GPU the solver steps on, the one `choice` names if any.
 pub(super) fn open(choice: Option<&str>) -> Result<Opened, String> {
     let instance =
@@ -168,7 +224,12 @@ pub(super) fn open(choice: Option<&str>) -> Result<Opened, String> {
     let name = adapter.get_info().name;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("fdtd_3d_gpu"),
-        required_features: wgpu::Features::empty(),
+        required_features: if profiling() {
+            adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES)
+        } else {
+            wgpu::Features::empty()
+        },
         required_limits: adapter.limits(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::Performance,
@@ -220,6 +281,9 @@ struct Set {
 
 /// A batch encoded, its drives not yet written.
 pub(super) struct Prepared {
+    /// The kernels timed, in order, after a first stamp; empty if none.
+    stamps: Vec<&'static str>,
+    steps: usize,
     commands: wgpu::CommandBuffer,
     first: usize,
     reads: Vec<Vec<u32>>,
@@ -323,6 +387,7 @@ pub(super) struct Gpu {
     every_step: Vec<u32>,
     pending: VecDeque<Pending>,
     current: Option<Current>,
+    profile: Option<Profile>,
 }
 
 impl Gpu {
@@ -1148,8 +1213,6 @@ impl Gpu {
             record: pipeline("record"),
         };
         Ok(Self {
-            device,
-            queue,
             adapter: name,
             s,
             targets: (jh, je),
@@ -1181,6 +1244,9 @@ impl Gpu {
             taps,
             every_step,
             pending: VecDeque::new(),
+            profile: Profile::new(&device, &queue),
+            device,
+            queue,
             current: None,
         })
     }
@@ -1318,6 +1384,11 @@ impl Gpu {
                 .write_buffer(&buffers.gather_index, 0, bytemuck::cast_slice(&indices));
         }
 
+        let timed = self.profile.as_mut().is_some_and(|profile| {
+            profile.batches += 1;
+            profile.batches % Profile::EVERY == 2 && steps == BATCH
+        });
+        let mut stamps: Vec<&'static str> = Vec::new();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1337,6 +1408,16 @@ impl Gpu {
             let linear = |count: usize| count.div_ceil(64) as u32;
             let p = &self.pipelines;
             let (jh, je) = self.targets;
+            let queries = timed.then(|| self.profile.as_ref().map(|profile| &profile.queries));
+            let mut stamp = |pass: &mut wgpu::ComputePass<'_>, label: &'static str| {
+                if let Some(Some(queries)) = queries
+                    && (stamps.len() as u32) < Profile::QUERIES
+                {
+                    pass.write_timestamp(queries, stamps.len() as u32);
+                    stamps.push(label);
+                }
+            };
+            stamp(&mut pass, "start");
             for k in 0..steps {
                 // Each field set takes its range of the buffers and its
                 // entry of the steps' uniforms.
@@ -1353,32 +1434,40 @@ impl Gpu {
                     if let Some((pipeline, count)) = &p.solved_e {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "solved_e");
                     }
                     if let Some((pipeline, count)) = &p.keep {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "keep");
                     }
                     pass.set_pipeline(&p.update_h);
                     pass.dispatch_workgroups(grid[0], grid[1], z_h);
+                    stamp(&mut pass, "update_h");
                     if let Some((pipeline, count)) = &p.walls_h {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "walls_h");
                     }
                     if let Some(pipeline) = &p.correct_h {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(jh), 1, 1);
+                        stamp(&mut pass, "correct_h");
                     }
                     if let Some((pipeline, count)) = &p.surfaces_h {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "surfaces_h");
                     }
                     if let Some((pipeline, count)) = &p.general_h {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "general_h");
                     }
                     for (pipeline, count) in &p.copies_h {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "copies_h");
                     }
                 }
                 // The wraps read and write both sets, the real part as `f`.
@@ -1386,32 +1475,39 @@ impl Gpu {
                     bind(&mut pass, 0);
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
+                    stamp(&mut pass, "wraps_h");
                 }
                 for part in 0..parts {
                     bind(&mut pass, part);
                     pass.set_pipeline(&p.update_e);
                     pass.dispatch_workgroups(grid[0], grid[1], z_e);
+                    stamp(&mut pass, "update_e");
                     if let Some(pipeline) = &p.correct_e {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(je), 1, 1);
+                        stamp(&mut pass, "correct_e");
                     }
                     if let Some((pipeline, count)) = &p.general_e {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "general_e");
                     }
                     for (pipeline, count) in &p.copies_e {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "copies_e");
                     }
                     if let Some((pipeline, count)) = &p.sheets_e {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "sheets_e");
                     }
                 }
                 for (pipeline, count) in &p.wraps_e {
                     bind(&mut pass, 0);
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
+                    stamp(&mut pass, "wraps_e");
                 }
                 for part in 0..parts {
                     let entry = k * parts + part;
@@ -1424,9 +1520,15 @@ impl Gpu {
                         bind(&mut pass, part);
                         pass.set_pipeline(&p.record);
                         pass.dispatch_workgroups(groups as u32, 1, 1);
+                        stamp(&mut pass, "record");
                     }
                 }
             }
+        }
+        if let (Some(profile), false) = (&self.profile, stamps.is_empty()) {
+            let count = stamps.len() as u32;
+            encoder.resolve_query_set(&profile.queries, 0..count, &profile.resolved, 0);
+            encoder.copy_buffer_to_buffer(&profile.resolved, 0, &profile.read, 0, 8 * count as u64);
         }
         let gathered = 4 * indices.len() as u64;
         let partials = 4 * (slot * self.groups) as u64;
@@ -1443,6 +1545,8 @@ impl Gpu {
             );
         }
         Ok(Prepared {
+            stamps,
+            steps,
             commands: encoder.finish(),
             first,
             reads,
@@ -1465,6 +1569,9 @@ impl Gpu {
             );
         }
         let index = self.queue.submit([batch.commands]);
+        if !batch.stamps.is_empty() {
+            self.read_stamps(&batch.stamps, batch.steps, &index);
+        }
         self.pending.push_back(Pending {
             first: batch.first,
             reads: batch.reads,
@@ -1475,6 +1582,64 @@ impl Gpu {
             gathered: batch.gathered,
             partials: batch.partials,
         });
+    }
+
+    /// Waits for a timed batch and adds its kernels' times to the profile.
+    fn read_stamps(
+        &mut self,
+        stamps: &[&'static str],
+        steps: usize,
+        index: &wgpu::SubmissionIndex,
+    ) {
+        let Some(profile) = &mut self.profile else {
+            return;
+        };
+        let slice = profile.read.slice(0..8 * stamps.len() as u64);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let waited = self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(index.clone()),
+            timeout: None,
+        });
+        if waited.is_err() {
+            return;
+        }
+        let times: Vec<u64> = match slice.get_mapped_range() {
+            Ok(view) => bytemuck::cast_slice::<u8, u64>(&view).to_vec(),
+            Err(_) => return,
+        };
+        profile.read.unmap();
+        for (pair, label) in times.windows(2).zip(&stamps[1..]) {
+            let ns = pair[1].saturating_sub(pair[0]) as f64 * profile.period;
+            match profile.totals.iter_mut().find(|(name, ..)| name == label) {
+                Some(total) => {
+                    total.1 += ns;
+                    total.2 += 1;
+                }
+                None => profile.totals.push((label, ns, 1)),
+            }
+        }
+        profile.steps += steps;
+    }
+
+    /// Each timed kernel's GPU time per step, if the run was profiled.
+    pub fn profile_report(&self) -> Option<String> {
+        let profile = self.profile.as_ref().filter(|profile| profile.steps > 0)?;
+        let all: f64 = profile.totals.iter().map(|(_, ns, _)| ns).sum();
+        let per_step = |ns: f64| ns / profile.steps as f64 / 1e3;
+        let mut text = format!(
+            "GPU time per step over {} timed steps: {:.1} µs",
+            profile.steps,
+            per_step(all)
+        );
+        for (label, ns, count) in &profile.totals {
+            text += &format!(
+                "\n  {label}: {:.1} µs ({:.0} %), {} dispatches per step",
+                per_step(*ns),
+                100.0 * ns / all,
+                count / profile.steps.max(1)
+            );
+        }
+        Some(text)
     }
 
     /// Puts each diode's and circuit's sheet E as the CPU solved it,

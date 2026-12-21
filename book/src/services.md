@@ -105,7 +105,10 @@ odezva-runtime --gpus 0,0,1 --workers 3
   number at or past their count is a name: `3090` finds an RTX 3090.
 - Workers take the list in turn; `--workers` defaults to its length.
 - Jobs run on whichever worker is free, so two jobs at once step on two
-  GPUs. One job's runs spread over them as a
+  GPUs. Several workers may name the same GPU, which helps small
+  2D runs that leave it idle between dispatches; a 3D run of some
+  hundred thousand cells fills a GPU alone, and runs that share it are
+  slower in all ([speed](solvers/fdtd-3d-gpu.md#speed)). One job's runs spread over them as a
   [split job](jobs.md#split-jobs): `POST /api/jobs/split`.
 - The job service sets `ODEZVA_GPU` for the solver program of each job;
   a program run by hand takes it too. CPU solvers ignore it.
