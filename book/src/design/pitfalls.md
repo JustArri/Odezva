@@ -862,3 +862,9 @@ points, which takes the queue's. Two studies at once could each hold
 one lock and wait for the other. Opening a study now takes the studies'
 lock first and releases it before taking the queue's, so the two
 locks are always taken in the same order.
+
+## Clicks on a chart never arrived
+
+A click handler on a chart's container saw nothing: uPlot handles
+clicks on its overlay and stops them there. Handlers of clicks on a
+chart listen in the capture phase.

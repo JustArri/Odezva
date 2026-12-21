@@ -8,6 +8,8 @@
         dash?: boolean;
         /** Markers only, no line: values given at a few x, `NaN` elsewhere. */
         markers?: boolean;
+        /** A guide, such as a goal's target, not data: placed markers do not read it. */
+        guide?: boolean;
     }
 
     export interface PlotBand {
@@ -43,7 +45,8 @@
         bands = [],
         backdrop = null,
         height = 240,
-        logX = false
+        logX = false,
+        markers = $bindable([])
     }: {
         x: ArrayLike<number>;
         series: PlotSeries[];
@@ -59,7 +62,97 @@
         height?: number;
         /** A logarithmic x axis; every x must be above 0. */
         logX?: boolean;
+        /** Placed markers' x, which shift+click adds; each reads every curve there. */
+        markers?: number[];
     } = $props();
+
+    /** Series `index`'s value at `at`, interpolated between samples; NaN outside. */
+    function valueAt(index: number, at: number): number {
+        const values = series[index].values;
+        let next = 0;
+        while (next < x.length && x[next] < at) next++;
+        if (next < x.length && x[next] === at) return values[next];
+        if (next === 0 || next === x.length) return NaN;
+        const [x0, x1, v0, v1] = [x[next - 1], x[next], values[next - 1], values[next]];
+        return v0 + ((v1 - v0) * (at - x0)) / (x1 - x0);
+    }
+
+    /** The sample nearest `at`. */
+    function snapped(at: number): number {
+        let best = 0;
+        for (let i = 1; i < x.length; i++) {
+            if (Math.abs(x[i] - at) < Math.abs(x[best] - at)) best = i;
+        }
+        return x[best];
+    }
+
+    /** The x of series `index`'s smallest or largest value in the shown x range. */
+    function extreme(index: number, largest: boolean): number | null {
+        const [lo, hi] = plot
+            ? [plot.scales.x.min ?? -Infinity, plot.scales.x.max ?? Infinity]
+            : [-Infinity, Infinity];
+        let found: number | null = null;
+        let best = largest ? -Infinity : Infinity;
+        const values = series[index].values;
+        for (let i = 0; i < x.length; i++) {
+            const value = values[i];
+            if (x[i] < lo || x[i] > hi || !Number.isFinite(value)) continue;
+            if (largest ? value > best : value < best) {
+                best = value;
+                found = x[i];
+            }
+        }
+        return found;
+    }
+
+    // The curve each marker's Min and Max search on.
+    let tracked = $state<number[]>([]);
+    const curves = $derived(
+        series.map((s, index) => ({ s, index })).filter(({ s }) => !s.markers && !s.guide)
+    );
+
+    function setMarker(index: number, at: number) {
+        markers = markers.map((m, i) => (i === index ? at : m));
+    }
+
+    function onClick(event: MouseEvent) {
+        if (!event.shiftKey || !plot) return;
+        const area = plot.over.getBoundingClientRect();
+        const left = event.clientX - area.left;
+        if (
+            left < 0 ||
+            left > area.width ||
+            event.clientY < area.top ||
+            event.clientY > area.bottom
+        )
+            return;
+        markers = [...markers, snapped(plot.posToVal(left, 'x'))];
+    }
+
+    function drawMarkers(u: uPlot) {
+        if (!markers.length) return;
+        const { ctx } = u;
+        const { top, height: plotHeight, left, width } = u.bbox;
+        const theme = colors();
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left, top, width, plotHeight);
+        ctx.clip();
+        ctx.strokeStyle = theme.fg;
+        ctx.fillStyle = theme.fg;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 3]);
+        ctx.font = `${10 * devicePixelRatio}px system-ui, sans-serif`;
+        markers.forEach((at, i) => {
+            const position = u.valToPos(at, 'x', true);
+            ctx.beginPath();
+            ctx.moveTo(position, top);
+            ctx.lineTo(position, top + plotHeight);
+            ctx.stroke();
+            ctx.fillText(`M${i + 1}`, position + 3 * devicePixelRatio, top + 11 * devicePixelRatio);
+        });
+        ctx.restore();
+    }
 
     let container: HTMLDivElement;
     let plot: uPlot | null = null;
@@ -174,7 +267,7 @@
                             value == null ? '—' : formatValue(value)
                     }))
                 ],
-                hooks: { drawClear: [drawBands] }
+                hooks: { drawClear: [drawBands], draw: [drawMarkers] }
             };
             plot = new uPlot(options, data, container);
             return () => {
@@ -234,6 +327,19 @@
         untrack(() => plot?.setData(next, true));
     });
 
+    // Shift+click places a marker; the table below reads the curves there.
+    // Captured, since uPlot stops clicks at its overlay.
+    $effect(() => {
+        container.addEventListener('click', onClick, { capture: true });
+        return () => container.removeEventListener('click', onClick, { capture: true });
+    });
+
+    $effect(() => {
+        void markers.length;
+        void markers.map((m) => m);
+        untrack(() => plot?.redraw(false));
+    });
+
     $effect(() => {
         const observer = new ResizeObserver(() => {
             plot?.setSize({ width: container.clientWidth, height });
@@ -243,7 +349,92 @@
     });
 </script>
 
-<div class="plot w-full" bind:this={container} role="img" aria-label="{yLabel} over {xLabel}"></div>
+<div
+    class="plot w-full"
+    bind:this={container}
+    role="img"
+    aria-label="{yLabel} over {xLabel}"
+    title="Shift+click places a marker">
+</div>
+{#if markers.length}
+    <div class="overflow-x-auto">
+        <table class="text-xs tabular-nums">
+            <thead class="text-muted">
+                <tr>
+                    <th class="px-1 text-left font-normal">Marker</th>
+                    <th class="px-1 text-left font-normal">{xLabel}</th>
+                    {#each curves as { s, index } (index)}
+                        <th class="px-1 text-right font-normal">{s.label}</th>
+                    {/each}
+                    <th class="px-1 text-left font-normal">Search</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {#each markers as at, m (m)}
+                    {@const track = tracked[m] ?? curves[0]?.index ?? 0}
+                    <tr>
+                        <td class="px-1">M{m + 1}</td>
+                        <td class="px-1">
+                            <input
+                                class="control w-24 py-0.5 text-xs"
+                                aria-label="Marker {m + 1} position"
+                                value={formatValue(at)}
+                                onchange={(event) => {
+                                    const next = Number(event.currentTarget.value);
+                                    if (Number.isFinite(next)) setMarker(m, next);
+                                }} />
+                        </td>
+                        {#each curves as { index } (index)}
+                            <td class="px-1 text-right">{formatValue(valueAt(index, at))}</td>
+                        {/each}
+                        <td class="px-1 whitespace-nowrap">
+                            <select
+                                class="control w-auto py-0.5 text-xs"
+                                aria-label="Curve marker {m + 1} searches on"
+                                value={track}
+                                onchange={(event) => {
+                                    const next = tracked.slice();
+                                    next[m] = Number(event.currentTarget.value);
+                                    tracked = next;
+                                }}>
+                                {#each curves as { s, index } (index)}
+                                    <option value={index}>{s.label}</option>
+                                {/each}
+                            </select>
+                            {#each [false, true] as largest (largest)}
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    title="Move M{m + 1} to the curve's {largest
+                                        ? 'largest'
+                                        : 'smallest'} value in the shown range"
+                                    onclick={() => {
+                                        const found = extreme(track, largest);
+                                        if (found != null) setMarker(m, found);
+                                    }}>
+                                    {largest ? 'Max' : 'Min'}
+                                </button>
+                            {/each}
+                        </td>
+                        <td>
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                aria-label="Remove marker {m + 1}"
+                                onclick={() => {
+                                    markers = markers.filter((_, i) => i !== m);
+                                    tracked = tracked.filter((_, i) => i !== m);
+                                }}>
+                                ✕
+                            </button>
+                        </td>
+                    </tr>
+                {/each}
+            </tbody>
+        </table>
+    </div>
+{/if}
 
 <style>
     .plot :global(.u-legend) {

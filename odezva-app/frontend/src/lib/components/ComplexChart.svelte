@@ -87,6 +87,9 @@
 
     /** Off until asked for, then on for every chart. */
     const showGoals = $derived(ui.cardOpen('goal-marks', true));
+    // Placed markers, kept across views.
+    let markers = $state<number[]>([]);
+
     const goalSeries = $derived<PlotSeries[]>(
         showGoals
             ? goals
@@ -96,7 +99,13 @@
                           f >= (goal.start ?? -Infinity) && f <= (goal.end ?? Infinity);
                       const values = Array.from(x, (f) => (inside(f) ? goal.target : Number.NaN));
                       if (values.filter((value) => !Number.isNaN(value)).length >= 2) {
-                          return { label: goal.label, color: GOAL_COLOR, dash: true, values };
+                          return {
+                              label: goal.label,
+                              color: GOAL_COLOR,
+                              dash: true,
+                              guide: true,
+                              values
+                          };
                       }
                       // Narrower than the samples, such as one frequency: a
                       // marker at the nearest.
@@ -109,6 +118,7 @@
                           label: goal.label,
                           color: GOAL_COLOR,
                           markers: true,
+                          guide: true,
                           values: Array.from(x, (_, index) =>
                               index === nearest ? goal.target : Number.NaN
                           )
@@ -340,7 +350,8 @@
             {yLabel}
             {bands}
             xRange={ranges?.x ?? null}
-            yRange={ranges?.y ?? null} />
+            yRange={ranges?.y ?? null}
+            bind:markers />
         {#if (view === 'vswr' || view === 'impedance') && reflections.length < curves.length}
             <p class="text-muted text-xs">
                 {viewLabels[view]} is shown for the reflections only.
