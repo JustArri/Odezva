@@ -70,6 +70,7 @@
 - [Z and Y matrices, and renormalizing S](design/network-parameters.md)
 - [Touchstone export](design/touchstone.md)
 - [Touchstone blocks](design/touchstone-blocks.md)
+- [Matching networks](design/matching-networks.md)
 - [Circuits](design/circuits.md)
 - [Sparse transforms](design/sparse-transforms.md)
 - [Meshers](design/meshers.md)
