@@ -257,6 +257,20 @@
                     ? ` of at most ${study.budget}`
                     : ''}
             </dd>
+            {#if job.state.type === 'running'}
+                <dt class="text-muted">Scored</dt>
+                <dd>{study.evaluations.filter((e) => e.state.type === 'done').length}</dd>
+                <dt class="text-muted">Running</dt>
+                <dd>
+                    {study.evaluations.filter((e) =>
+                        ['queued', 'running', 'waiting'].includes(e.state.type)
+                    ).length}
+                </dd>
+                {#if best}
+                    <dt class="text-muted">Best cost</dt>
+                    <dd>{formatValue(best.cost ?? Number.NaN)} (point {study.best! + 1})</dd>
+                {/if}
+            {/if}
             {#if stopReason}
                 <dt class="text-muted">Stopped</dt>
                 <dd>{stopReason}</dd>

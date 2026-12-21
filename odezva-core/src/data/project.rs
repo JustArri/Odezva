@@ -7676,6 +7676,16 @@ mod tests {
             assert_eq!(at(&mut project, 1.05, 0.95), bridged, "{kind:?}");
             assert_eq!(at(&mut project, 0.95, 0.95), corner, "{kind:?}");
             assert_eq!(at(&mut project, 0.5, 0.5), Some(pixel), "{kind:?}");
+            // The fixed mesh holds the box's faces at every inner face,
+            // whichever cells meet there.
+            let planes = &project.update_model().mask_planes;
+            let expected = [0.0, 0.9e-3, 1e-3, 1.1e-3, 2e-3];
+            for (along, axis) in [(&planes.x, "x"), (&planes.z, "z")] {
+                assert_eq!(along.len(), expected.len(), "{kind:?} {axis}: {along:?}");
+                for (got, want) in along.iter().zip(expected) {
+                    assert!((got - want).abs() < 1e-12, "{kind:?} {axis}: {along:?}");
+                }
+            }
         }
     }
 

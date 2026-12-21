@@ -1608,6 +1608,7 @@
                         {unit}
                         dimension={details.domain.dimension}
                         masks={details.masks.map((mask) => mask.name)}
+                        {store}
                         commit={(fields) => patch(target.id, fields)} />
                 {:else if target.kind === 'boolean'}
                     <p class="text-muted text-xs">

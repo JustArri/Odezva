@@ -1756,24 +1756,7 @@ fn mask_planes(definition: &ProjectDefinition, left_out: &Disabled) -> MaskPlane
     }
     let model = Model::build_unmasked(0, &full, left_out);
     let dimension = definition.domain.dimension();
-    let inside = |id: NodeId| {
-        nodes
-            .ancestors(Some(id))
-            .iter()
-            .any(|outer| masked.contains(outer))
-    };
-    let mut planes = MaskPlanes::default();
-    let mut add = |bounds: crate::data::geometry::Bounds| {
-        for (axis, list) in [
-            (Axis::X, &mut planes.x),
-            (Axis::Y, &mut planes.y),
-            (Axis::Z, &mut planes.z),
-        ] {
-            if let Some(span) = bounds.along(axis) {
-                list.extend([span.start, span.end]);
-            }
-        }
-    };
+    let length = definition.units.si_factor(Quantity::Length);
     fn leaves(outline: &Outline) -> Vec<&Outline> {
         match outline {
             Outline::Boolean { operands, .. } => operands.iter().flat_map(leaves).collect(),
@@ -1781,16 +1764,66 @@ fn mask_planes(definition: &ProjectDefinition, left_out: &Disabled) -> MaskPlane
             _ => vec![outline],
         }
     }
-    for object in model.geometry.iter().filter(|object| inside(object.id)) {
-        if let Some(outline) = object.outline(dimension) {
-            for leaf in leaves(&outline) {
-                add(leaf.bounds());
+    let mut planes = MaskPlanes::default();
+    for &array in &masked {
+        let inside = |id: NodeId| nodes.ancestors(Some(id)).contains(&array);
+        let mut own = MaskPlanes::default();
+        let mut add = |bounds: crate::data::geometry::Bounds| {
+            for (axis, list) in [
+                (Axis::X, &mut own.x),
+                (Axis::Y, &mut own.y),
+                (Axis::Z, &mut own.z),
+            ] {
+                if let Some(span) = bounds.along(axis) {
+                    list.extend([span.start, span.end]);
+                }
+            }
+        };
+        for object in model.geometry.iter().filter(|object| inside(object.id)) {
+            if let Some(outline) = object.outline(dimension) {
+                for leaf in leaves(&outline) {
+                    add(leaf.bounds());
+                }
             }
         }
-    }
-    for sheet in model.sheets.iter().filter(|sheet| inside(sheet.id)) {
-        if let Some(outline) = sheet.outline(dimension) {
-            add(outline.bounds());
+        for sheet in model.sheets.iter().filter(|sheet| inside(sheet.id)) {
+            if let Some(outline) = sheet.outline(dimension) {
+                add(outline.bounds());
+            }
+        }
+        // Copies meeting only at a corner are joined or separated by a box
+        // `width` across, centered on a face inside the lattice: any inner
+        // face may hold one, so its box's faces are planes too.
+        let width = match nodes.get(array).map(|node| node.kind()) {
+            Some(NodeKind::Array {
+                cells: Some(cells), ..
+            }) => cells.corners.as_ref().and_then(|corners| {
+                corners
+                    .width
+                    .value(&crate::data::copies::CORNER_WIDTH, &definition.expressions)
+                    .scaled(length)
+                    .constant()
+                    .filter(|width| *width > 0.0)
+            }),
+            _ => None,
+        };
+        for (list, out) in [
+            (&own.x, &mut planes.x),
+            (&own.y, &mut planes.y),
+            (&own.z, &mut planes.z),
+        ] {
+            out.extend(list.iter().copied());
+            let Some(width) = width else { continue };
+            let finite = list.iter().copied().filter(|value| value.is_finite());
+            let (low, high) = finite.fold((Real::INFINITY, Real::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+            let margin = 1e-9 * (high - low).abs().max(1e-12);
+            for &face in list {
+                if face > low + margin && face < high - margin {
+                    out.extend([face - width / 2.0, face + width / 2.0]);
+                }
+            }
         }
     }
     for list in [&mut planes.x, &mut planes.y, &mut planes.z] {
