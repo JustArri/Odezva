@@ -4,6 +4,8 @@
     import boxIcon from '@iconify-icons/lucide/box';
     import squareIcon from '@iconify-icons/lucide/square';
     import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
+    import eye from '@iconify-icons/lucide/eye';
+    import eyeOff from '@iconify-icons/lucide/eye-off';
     import pointer from '@iconify-icons/lucide/mouse-pointer';
     import power from '@iconify-icons/lucide/power';
     import powerOff from '@iconify-icons/lucide/power-off';
@@ -537,7 +539,27 @@
 
 {#snippet rowToggles(id: number, enabled: boolean, placed: boolean)}
     {@const through = ui.clickThrough(store.id).includes(id)}
+    {@const hidden = ui.hidden(store.id).includes(id)}
     <span class={['flex shrink-0 items-center', !placed && 'ml-auto']}>
+        <button
+            type="button"
+            class={[
+                'hover:text-fg rounded p-0.5',
+                hidden
+                    ? 'text-accent'
+                    : 'text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+            ]}
+            title={hidden
+                ? 'Hidden in the views, still in the model: click to show it'
+                : 'Hide in the views; it stays in the model'}
+            aria-label="Hidden in the views"
+            aria-pressed={hidden}
+            onclick={(event) => {
+                event.stopPropagation();
+                ui.toggleHidden(store.id, id);
+            }}>
+            <Icon icon={hidden ? eyeOff : eye} class="size-3.5" />
+        </button>
         <button
             type="button"
             class={[

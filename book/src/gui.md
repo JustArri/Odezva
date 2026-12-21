@@ -112,6 +112,11 @@ and blue z, each lettered at its tip.
   under the pointer, nearest first, each followed by the groups, mirrors,
   arrays, booleans and other nodes that hold it, opens to pick from
   (Escape closes it).
+- **Hide** (the eye on a row of the geometry tree, shown on hover)
+  leaves a node, and all it holds, out of the 2D and 3D views, so what
+  lies behind or inside it shows; it stays in the model, and the eye
+  stays lit while it is hidden. Which nodes are hidden is kept per
+  project in this browser, not in the project.
 - *Focus* (the crosshair), or **F**, turns the view about the selection:
   it moves the point the view turns about to the selection's middle,
   keeping the distance and the direction. An operand, drawn only as part

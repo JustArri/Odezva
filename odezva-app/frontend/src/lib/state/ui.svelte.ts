@@ -43,6 +43,8 @@ interface Layout {
     meshViews: Record<string, MeshSetting>;
     /** Per project, the geometry nodes the views' clicks pass through. */
     clickThrough: Record<string, number[]>;
+    /** Per project, the geometry nodes the views leave out. */
+    hidden: Record<string, number[]>;
     /** Side cards folded closed, by name. */
     foldedCards: Record<string, boolean>;
     /** Whether a field view shows its panel of controls. */
@@ -129,6 +131,7 @@ const defaults: Layout = {
     canvasGrids: {},
     meshViews: {},
     clickThrough: {},
+    hidden: {},
     foldedCards: {},
     viewPanel: true
 };
@@ -151,6 +154,9 @@ function stored(): Layout {
         }
         if (!layout.clickThrough || typeof layout.clickThrough !== 'object') {
             layout.clickThrough = {};
+        }
+        if (!layout.hidden || typeof layout.hidden !== 'object') {
+            layout.hidden = {};
         }
         if (!layout.foldedCards || typeof layout.foldedCards !== 'object') {
             layout.foldedCards = {};
@@ -422,6 +428,17 @@ export const ui = {
         const next = nodes.includes(node) ? nodes.filter((id) => id !== node) : [...nodes, node];
         if (next.length) state.clickThrough[projectId] = next;
         else delete state.clickThrough[projectId];
+        remember();
+    },
+    /** The geometry nodes a project's views leave out. */
+    hidden(projectId: string): number[] {
+        return state.hidden[projectId] ?? [];
+    },
+    toggleHidden(projectId: string, node: number) {
+        const nodes = state.hidden[projectId] ?? [];
+        const next = nodes.includes(node) ? nodes.filter((id) => id !== node) : [...nodes, node];
+        if (next.length) state.hidden[projectId] = next;
+        else delete state.hidden[projectId];
         remember();
     },
     meshSetting(projectId: string): MeshSetting {
