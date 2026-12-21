@@ -124,6 +124,13 @@ batches on the CPU, waiting for the GPU and on the CPU's own steps. With
 GPU timestamps (where the GPU has them inside passes) and logs each
 kernel's time per step.
 
+The kernels are compiled without wgpu's checks of every index into a
+buffer, which it otherwise adds where the driver does not check them
+itself: every index the kernels form is in range by construction. On a small RFID tag (465 k cells) that took the
+GPU's step from 177 to 141 µs, with the same results to the bit, and an
+18-point study of it from 170 to 142 s. With `ODEZVA_GPU_CHECKED` set, a
+run keeps the checks, to rule out an index out of range.
+
 A flexible-PCB RFID tag (661 k cells, 127 745 steps, a 0.15 ps step set
 by its 50 µm film), alone on the RTX 3090, steps in 29 s at 3.1 billion
 updates a second, the GPU busy the whole time. Of its 227 µs a step, the

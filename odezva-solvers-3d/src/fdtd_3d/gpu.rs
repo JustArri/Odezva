@@ -160,6 +160,25 @@ pub(super) struct Opened {
     name: String,
 }
 
+/// Our shader, compiled without wgpu's checks of every index into a
+/// buffer, which took a fifth of the 3D update's time: every index the
+/// kernels form is in range by construction, as a run with the checks,
+/// `ODEZVA_GPU_CHECKED` set, shows when one is suspected.
+fn shader_module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderModule {
+    let descriptor = wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    };
+    if std::env::var_os("ODEZVA_GPU_CHECKED").is_some() {
+        return device.create_shader_module(descriptor);
+    }
+    // SAFETY: the kernels index only within their buffers, and their
+    // loops are bounded.
+    unsafe {
+        device.create_shader_module_trusted(descriptor, wgpu::ShaderRuntimeChecks::unchecked())
+    }
+}
+
 /// Whether `ODEZVA_GPU_PROFILE` asks for each kernel's time on the GPU,
 /// logged when the run ends.
 fn profiling() -> bool {
@@ -1028,10 +1047,7 @@ impl Gpu {
             dt,
             narrow,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fdtd_3d"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
+        let module = shader_module(&device, "fdtd_3d", source);
 
         let entry = |binding: u32, kind: wgpu::BufferBindingType, dynamic: bool| {
             wgpu::BindGroupLayoutEntry {
