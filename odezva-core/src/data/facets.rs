@@ -144,18 +144,20 @@ impl Outline {
             // The boolean's facets the bevels leave, and the bevels'.
             let point = |at: [Real; 3]| Point::new(Some(at[0]), Some(at[1]), Some(at[2]));
             let d = step * SIDE_STEP;
-            let mut facets: Vec<Facet> = inner
-                .facets(step)
-                .into_iter()
-                .filter(|facet| {
+            // A facet is kept where the beveled solid is on one side of it
+            // only; one the bevel's edge crosses is cut there, so the face
+            // ends on the bevel instead of in whole triangles, with holes
+            // between them and the bevel.
+            let mut facets: Vec<Facet> = Vec::new();
+            for facet in inner.facets(step) {
+                let keeps = |at: [Real; 3]| {
                     let off = |sign: Real| {
-                        point(std::array::from_fn(|i| {
-                            facet.at[i] + sign * d * facet.normal[i]
-                        }))
+                        point(std::array::from_fn(|i| at[i] + sign * d * facet.normal[i]))
                     };
                     self.contains(&off(-1.0)) != self.contains(&off(1.0))
-                })
-                .collect();
+                };
+                facets.extend(clip_facet(&facet, &keeps));
+            }
             for cut in cuts {
                 facets.extend(cut.facets(inner, step));
             }
@@ -185,6 +187,75 @@ impl Outline {
             .filter(|facet| facet.area() > 0.0)
             .collect()
     }
+}
+
+/// The part of `facet` where `keeps` holds, as up to two facets: whole
+/// when every corner keeps, none when none does (its middle neither), and
+/// otherwise cut where `keeps` turns along its sides, found by bisection.
+/// A piece's `at` is its centroid moved as the whole facet's is off its
+/// centroid, to stay near the true surface.
+fn clip_facet(facet: &Facet, keeps: &dyn Fn([Real; 3]) -> bool) -> Vec<Facet> {
+    let c = facet.corners;
+    let kept = c.map(keeps);
+    match kept.iter().filter(|&&k| k).count() {
+        3 => return vec![*facet],
+        0 => {
+            let middle = std::array::from_fn(|i| (c[0][i] + c[1][i] + c[2][i]) / 3.0);
+            return if keeps(middle) {
+                vec![*facet]
+            } else {
+                Vec::new()
+            };
+        }
+        _ => {}
+    }
+    let lerp = |a: [Real; 3], b: [Real; 3], t: Real| -> [Real; 3] {
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+    };
+    // Where `keeps` turns from a's value between a and b.
+    let crossing = |a: [Real; 3], b: [Real; 3]| -> [Real; 3] {
+        let start = keeps(a);
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..24 {
+            let mid = 0.5 * (low + high);
+            if keeps(lerp(a, b, mid)) == start {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        lerp(a, b, 0.5 * (low + high))
+    };
+    // The polygon of the kept part, corners in the facet's order.
+    let mut polygon: Vec<[Real; 3]> = Vec::with_capacity(4);
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        if kept[i] {
+            polygon.push(c[i]);
+        }
+        if kept[i] != kept[j] {
+            polygon.push(crossing(c[i], c[j]));
+        }
+    }
+    let centroid = |p: &[[Real; 3]; 3]| -> [Real; 3] {
+        std::array::from_fn(|i| (p[0][i] + p[1][i] + p[2][i]) / 3.0)
+    };
+    let sag: [Real; 3] = {
+        let whole = centroid(&c);
+        std::array::from_fn(|i| facet.at[i] - whole[i])
+    };
+    (1..polygon.len().saturating_sub(1))
+        .map(|k| {
+            let corners = [polygon[0], polygon[k], polygon[k + 1]];
+            let middle = centroid(&corners);
+            Facet {
+                corners,
+                at: std::array::from_fn(|i| middle[i] + sag[i]),
+                ..*facet
+            }
+        })
+        .filter(|piece| piece.area() > 0.0)
+        .collect()
 }
 
 /// A normal under a map whose inverse is `inverse`: by the inverse's

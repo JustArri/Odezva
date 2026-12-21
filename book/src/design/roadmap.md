@@ -336,6 +336,10 @@ Left from the [conversion results](conversion.md):
   element factor × array factor or by the array scanning method
   ([design](arrays.md)).
 - **Adaptive mesh refinement** and convergence curves.
+- **Help from the book** (asked 2026-12-21): the GUI's explanation
+  texts, the paragraphs under form sections and long tooltips, become
+  links into this book, which the GUI serves and shows itself, so that
+  each thing is explained once and stays current.
 - **GPU acceleration** for 2D and 3D: done. Proposed as one solver program per
   kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
   ([design](acceleration.md)); `fdtd_2d_gpu` is built

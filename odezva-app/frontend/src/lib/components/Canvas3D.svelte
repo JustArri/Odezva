@@ -29,7 +29,7 @@
         type Box3,
         type Vec3
     } from '$lib/solids';
-    import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
+    import { featureEdges, geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
     import { conductorMaterial, nodeMaps, shownConductors } from '$lib/conductors';
     import { boardView, loadBoards } from '$lib/boards.svelte';
     import { isBoard } from '$lib/boards';
@@ -313,7 +313,7 @@
                     })
                 );
                 const edges = new THREE.LineSegments(
-                    new THREE.EdgesGeometry(geometry, 25),
+                    surface ? featureEdges(geometry, 25) : new THREE.EdgesGeometry(geometry, 25),
                     new THREE.LineBasicMaterial({
                         color: isSelected ? accent : fg,
                         transparent: !isSelected,
