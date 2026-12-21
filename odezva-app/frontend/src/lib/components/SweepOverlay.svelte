@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { pointLabel } from '$lib/units';
     import type { Job, OutputResultArrayRef, ResultsArrayRef } from '$lib/generated/runtime/models';
     import { errorMessage } from '$lib/api/fetch';
     import type { NpyArray } from '$lib/api/npy';
@@ -35,8 +36,7 @@
             )
             .sort((a, b) => a.point! - b.point!)
     );
-    const label = (point: number) =>
-        (points[point] ?? []).map((value) => `${value.parameter} = ${value.value}`).join(', ');
+    const label = (point: number) => pointLabel(points[point] ?? []);
 
     const terminals = $derived(result.data.type === 's_matrix' ? result.data.terminals : []);
     let row = $state(0);
