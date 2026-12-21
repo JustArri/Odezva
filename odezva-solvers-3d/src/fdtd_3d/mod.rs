@@ -825,8 +825,8 @@ fn settings() -> Vec<SettingSpec> {
             "subgrid_steps",
             "Subgrid time steps",
             &[
-                ("shared", "Shared: both at the fine box's"),
                 ("local", "Local: the coarse grid at its own"),
+                ("shared", "Shared: both at the fine box's"),
             ],
         )
         .grouped("Subgridding")
@@ -834,8 +834,8 @@ fn settings() -> Vec<SettingSpec> {
             "Local steps the coarse grid several of the fine box's steps at once, as its larger \
              cells allow, solving a small system on the box's surface each time and adding the \
              box's response to it, so that the energy is kept; the box then reaches a few more \
-             of its cells past the model. It pays only where the coarse grid's steps cost far \
-             more than the box's response near its surface.",
+             of its cells past the model. It pays most where the coarse grid is large; on a \
+             small one, shared steps can be faster.",
         ),
         SettingSpec::integer("pml_cells", "PML cells", 12)
             .min(4.0, true)

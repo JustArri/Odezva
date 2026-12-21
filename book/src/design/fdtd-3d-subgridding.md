@@ -276,7 +276,7 @@ loaded cavity with the box refined by 3:
 The lowest resonance is 11.0849 GHz, against 11.0907 fully fine and
 11.0760 with both grids at the fine step.
 
-**What it would cost in the solver** (estimated before it was built; see below for what it did cost). q₀ needs the fine box run from its
+**What it would cost in the solver** (estimated before it was built; see the next section for what it did cost). q₀ needs the fine box run from its
 current state before eⁿ⁺¹ is known. Only a shell about p fine cells deep
 reaches the surface's pull within a coarse step, so a trial run of that
 shell suffices; the shell must hold only the background (the margin's
@@ -291,7 +291,7 @@ dispatches save, so it would gain little there.
 
 ## Phase 4 in the CPU solver
 
-Built as the `subgrid_steps` setting, `shared` by default, `local` on
+Built as the `subgrid_steps` setting, `local` by default, `shared` on
 request; the GPU steps both grids together. Per coarse step:
 
 1. Before the fine box's first substep: the coarse grid's H and E steps
@@ -317,14 +317,14 @@ cells past the model, so that the response's shell holds only the
 background. p is as many fine steps as fit the coarse grid's own limit,
 `ratio` at most.
 
-Measured on 32 threads:
+Measured on 32 threads. The first build:
 
 | Case | Shared | Local | p | S₁₁ vs fully fine |
 |---|---|---|---|---|
 | Fed dipole, ratio 3 (coarse 237 k, fine 7 k points) | 2.3 s | 2.9 s | 2 | 0.0005 → 0.0004 |
 | RFID tag, slow point, ratio 4 (coarse 113 k; fine 74 k shared, 80 k local) | 42.5 s | 50 s | 4 | within 0.001 |
 
-On the tag the coarse grid's steps fell from about 24 s to 7.4 s. The
+On the tag the coarse grid's steps fell from about 24 s to 7.4 s, but the
 local steps' own work took more:
 - 17 s for the response's shell updates;
 - 4.1 s for the solves (6 iterations each, 9 956 of them);
@@ -332,18 +332,32 @@ local steps' own work took more:
 - 2 s to drain the response into the fields;
 - 1.2 s for the right-hand sides.
 
-The box is flat, so a shell a few cells deep is most of it. Its shell
-updates are short row segments, each costing more per point than a full
-row: one took 190 µs against a full update's 150. On the dipole, each
-coarse step's fixed costs (thread dispatches, the solve) outweigh the
-coarse grid's halved steps.
+The shell was handed to the threads as equal counts of row pieces. Rows
+next to the box's faces run whole while the rest are short stretches, so
+a few threads did most of the work. Each update also listed its rows
+anew. Now each substep's shell is listed once, when the system is built
+(`fields::Shell`), and cut into four pieces per thread of equal work,
+each row counted as its points plus 16 to start. The solve runs on the
+pool too, two passes over the rows per iteration, once the surface has
+more than 256 edges.
 
-**Verdict.** Stable and accurate, but not faster where it was tried. At
-best, with the shell's work in proportion to its points, a threaded
-solve and fewer probes, the tag would take some 36 to 39 s against 42.5,
-for this much machinery. It would pay where the coarse grid's steps
-dwarf the box's response near its surface: a small, chunky box deep in
-a large domain, with p large.
+After both, and on larger domains (the ignored test
+`local_steps_speed`; stepping and setup, not the fully fine run):
+
+| Case | Fully fine | Shared | Local | p | S₁₁ vs fully fine, shared / local |
+|---|---|---|---|---|---|
+| Fed dipole, 160 × 160 × 200 mm, ratio 3 | | 2.2 s | 2.5 s | 2 | 0.0005 / 0.0004 |
+| RFID tag, slow point, ratio 4 | 71.5 s | 43.2 s | 41.7 s | 4 | within 0.001 |
+| Dipole, 400 mm cube of air, ratio 4 | 13.3 s | 10.4 s | 7.2 s | 2 | 0.0005 / 0.0003 |
+| Dipole in a 40 mm cube of ε 6, 400 mm of air, ratio 4 | 28.1 s | 18.3 s | 13.7 s | 3 | 0.0005 / 0.0009 |
+| The same, ratio 5 | 27.9 s | 18.6 s | 14.6 s | 3 | 0.0005 / 0.0008 |
+| The same, 600 mm of air, ratio 5 | 83.0 s | 57.2 s | 28.4 s | 3 | 0.0005 / 0.0008 |
+
+p stays at 3 at ratio 5: the coarse grid's own smallest cells, graded
+down towards the box, set its limit. Local steps pay as the coarse grid
+grows against the box, and lose only on small domains, where each
+coarse step's fixed costs (dispatches, the solve) outweigh what they
+save. So `local` is the default.
 
 ## Choices
 

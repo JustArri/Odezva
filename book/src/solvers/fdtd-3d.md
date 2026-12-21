@@ -41,7 +41,7 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
 | `subgrid_ratio` | Subgridding | 0 to 5: up to how many fine cells a coarse cell groups per axis around the model's fine box; 0 or 1 off | 0 |
 | `subgrid_margin` | Subgridding | 0 to 10: how far the fine box reaches past the model, in the background's cells | 2 |
-| `subgrid_steps` | Subgridding | `shared`: both grids at the fine box's step; `local`: the coarse grid at its own, with a solve on the box's surface each step that keeps the energy ([design](../design/fdtd-3d-subgridding.md#phase-4-in-the-cpu-solver)); slower on the models tried | `shared` |
+| `subgrid_steps` | Subgridding | `shared`: both grids at the fine box's step; `local`: the coarse grid at its own, with a solve on the box's surface each step that keeps the energy ([design](../design/fdtd-3d-subgridding.md#phase-4-in-the-cpu-solver)); about twice as fast in a large domain, a little slower in a small one | `local` |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
 | `level_db` | Stop | negative dB: the energy decay that stops a run | −40 |
 | `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop once the spectra, completed from the modes their signals ring with, settle | `off` |
