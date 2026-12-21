@@ -47,10 +47,14 @@ level, with a warning in the job's results.
 
 After the last drive ends, the run checks each signal that matters: each
 port mode's outgoing wave, each source's voltage and current, and each
-probe. It checks first 200 samples of the fit's rate (25 periods of the
-highest frequency) after the drives end, then each time a quarter of the
-time since they ended has passed, so a long run checks only a few dozen
-times.
+probe. It checks first 3 periods of the highest frequency after the
+drives end, then each time a quarter of the time since they ended has
+passed (and at least 3 periods later), so a long run checks only a few
+dozen times. It stops only when two checks agree, so the first one can
+come early: it used to wait 25 periods, which in a narrow band, such as
+an RFID tag's 0.7–1.1 GHz, is 23 ns, longer than the tag rang down to
+−40 dB; extrapolation never got a second check. With 3 periods the tag
+stops at 24 ns instead of 33 ns, its S changed by under 2·10⁻³.
 
 Checks cost: each fits up to 2000 samples with a prediction of order 60,
 some 10 ms per signal. They may take at most a tenth of the run's

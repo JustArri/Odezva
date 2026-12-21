@@ -2544,11 +2544,13 @@ impl<'a> Problem<'a> {
         let mut energy_db = f64::NEG_INFINITY;
         let mut last_energy = 0.0;
         let mut decayed = false;
-        // The spectra are first checked 25 periods of the highest frequency
+        // The spectra are first checked a few periods of the highest frequency
         // after the drives end, then after a quarter of the time since they
         // ended, with the checks kept to `check_share` of the run's
         // arithmetic at some 60 operations per point and step.
-        let check_every = ((25.0 / self.max_frequency) / dt).ceil().max(1.0) as usize;
+        let check_every = ((recording::CHECK_PERIODS / self.max_frequency) / dt)
+            .ceil()
+            .max(1.0) as usize;
         let step_work = 60.0 * space.layout.size() as f64;
         let drives_end = (signal_end / dt).ceil() as usize;
         let mut next_check = drives_end + check_every;

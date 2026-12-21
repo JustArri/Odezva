@@ -1644,14 +1644,15 @@ impl<'a> Problem<'a> {
         let steps = ((end_time / dt).ceil() as usize).min(MAX_STEPS);
         let mut peak_energy: f64 = 0.0;
         let mut energy_db = f64::NEG_INFINITY;
-        // The spectra are first checked 25 periods of the highest
-        // frequency after the drives end, about 200 samples at the fit's
-        // rate; then after a quarter of the time since they ended, so a
+        // The spectra are first checked a few periods of the highest
+        // frequency after the drives end; then after a quarter of the time since they ended, so a
         // long run checks only a few dozen times. Checks are kept to
         // `check_share` of the run's arithmetic, at some 30 operations per
         // cell and step: in 1D, whose steps are cheap, only long runs on
         // fine meshes check at all.
-        let check_every = ((25.0 / self.max_frequency) / dt).ceil().max(1.0) as usize;
+        let check_every = ((recording::CHECK_PERIODS / self.max_frequency) / dt)
+            .ceil()
+            .max(1.0) as usize;
         let step_work = 30.0 * (nodes + cells) as f64;
         let drives_end = (signal_end / dt).ceil() as usize;
         let mut next_check = drives_end + check_every;

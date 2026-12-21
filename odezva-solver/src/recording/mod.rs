@@ -41,6 +41,7 @@ use crate::{
     },
 };
 use balance::{Books, FrequencyBalance, TimeBalance};
+pub use extrapolation::CHECK_PERIODS;
 pub use far::{FarPowers, Huygens, HuygensTerm, Mirror};
 pub use outputs::Needs;
 use outputs::{FrequencyOutput, TimeOutput};

@@ -24,6 +24,11 @@ pub fn decayed(signal: &Recorded, after: f64) -> bool {
     peak == 0.0 || now * now <= DECAYED * peak * peak
 }
 
+/// How many periods of a run's highest frequency after its drives end the
+/// spectra are first checked, and at least between checks. Short: two
+/// checks must agree, and later ones are a quarter of the ringing apart.
+pub const CHECK_PERIODS: f64 = 3.0;
+
 /// The arithmetic one check takes per signal, roughly: the QR of the fit's
 /// matrix, and as much again for the roots and amplitudes.
 pub const CHECK_WORK: f64 = 4.0 * MAX_SAMPLES as f64 * (MAX_ORDER * MAX_ORDER) as f64;
