@@ -305,7 +305,7 @@ What Odezva would need, in order:
 
 ## Next: a grid with a parameterized mask
 
-Asked for on 2026-12-21. A cell is drawn once, copied into a grid (an
+Asked for on 2026-12-21; proposed in [grid masks](grid-masks.md). A cell is drawn once, copied into a grid (an
 array node, as for arrays today), and a **mask** decides which copies
 exist. The mask is a parameter, so a sweep or an optimization turns
 cells on and off. This is the pixel geometry above, built from the

@@ -82,6 +82,7 @@
 - [Optimization](design/optimization.md)
 - [Verified optimization](design/verified-optimization.md)
 - [Optimization goals and algorithms](design/optimization-goals.md)
+- [Grid masks](design/grid-masks.md)
 - [Acceleration](design/acceleration.md)
 - [2D projects](design/project-2d.md)
 - [3D projects](design/project-3d.md)
