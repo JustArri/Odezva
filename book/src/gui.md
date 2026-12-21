@@ -511,7 +511,7 @@ real and imaginary parts until another view is chosen):
 |---|---|
 | Magnitude (dB), Magnitude (linear) | 20·log₁₀\|x\|, or \|x\| |
 | Phase, Phase (unwrapped) | ∠x in degrees, wrapped to ±180° or continuous |
-| Real part, Imaginary part, Real and imaginary | Re x, Im x |
+| Real part, Imaginary part, Complex | Re x, Im x; Complex draws both |
 | Group delay | −dφ/dω, in the project's time unit |
 | Polar | x in the complex plane, with rings of constant \|x\| |
 | VSWR | (1 + \|S\|)/(1 − \|S\|), for reflections Sᵢᵢ |

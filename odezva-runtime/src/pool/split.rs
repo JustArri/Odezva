@@ -1491,6 +1491,49 @@ mod tests {
         );
     }
 
+    /// A search whose budget cannot hold its first batch is refused, not
+    /// closed at once without a point.
+    #[test]
+    fn a_budget_below_the_first_batch_is_refused() {
+        use crate::jobs::{optimize::Algorithm, study::Search};
+        use odezva_core::data::optimization::OptimizedParameter;
+        let fixture = start(test_solver(0), 1);
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let search = |algorithm| Search {
+            algorithm,
+            parameters: vec![OptimizedParameter {
+                parameter: "length".into(),
+                min: 50.0,
+                max: 150.0,
+                start: None,
+            }],
+            batch: Some(6),
+            tolerance: 0.01,
+            assisted: false,
+            seed: 0,
+        };
+        let refused = study_spec(
+            &project,
+            Vec::new(),
+            Some(5),
+            Some(search(Algorithm::CmaEs)),
+        );
+        let error = fixture
+            .manager
+            .study(&refused, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("first batch of 6"), "{error}");
+        // Nelder–Mead's first batch is its simplex: two points for one parameter.
+        let taken = study_spec(
+            &project,
+            Vec::new(),
+            Some(2),
+            Some(search(Algorithm::NelderMead)),
+        );
+        fixture.manager.study(&taken, &[]).unwrap();
+    }
+
     /// A study keeps a mesh fixed only on a solver that can.
     #[test]
     fn a_fixed_mesh_needs_a_solver_that_keeps_mesh_lines() {

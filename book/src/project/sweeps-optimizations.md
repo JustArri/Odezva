@@ -73,7 +73,11 @@ record). A study stops at its `budget` of
 points, when its search has shrunk below the `tolerance` (a fraction
 of the bounds), when closed, or when a point meets every goal: with
 goals that all hold a target (`below`, `above`, `equal`), a cost of 0
-cannot be bettered, so it takes no more points (`met` in the record). The study's
+cannot be bettered, so it takes no more points (`met` in the record). A
+budget below the search's first batch (Nelder–Mead's simplex, one point
+more than its parameters, or CMA-ES's population) is refused (`400`),
+and the GUI warns beside it; a later batch that no longer fits ends the
+search. The study's
 record keeps every point with its values, goal values and cost, and
 the best. In the GUI the Jobs section shows it: each point's cost with
 the best so far (and its verified cost, when it verifies), the cost

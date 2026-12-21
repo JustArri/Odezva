@@ -155,6 +155,17 @@ impl JobManager {
         if budget == Some(0) {
             return Err(failed("a budget of 0 points runs nothing".into()));
         }
+        if let (Some(search), Some(budget)) = (&request.search, budget) {
+            let first = search
+                .algorithm
+                .first_batch(search.parameters.len(), search.batch);
+            if budget < first {
+                return Err(failed(format!(
+                    "a budget of {budget} points cannot run the search's first batch of \
+                     {first}; raise the budget to at least {first}"
+                )));
+            }
+        }
         let verify = match &request.verify {
             None => None,
             Some(verify) => {

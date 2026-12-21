@@ -29,7 +29,7 @@ export const viewLabels: Record<ComplexView, string> = {
     unwrapped: 'Phase (unwrapped)',
     re: 'Real part',
     im: 'Imaginary part',
-    reim: 'Real and imaginary',
+    reim: 'Complex',
     group_delay: 'Group delay',
     vswr: 'VSWR',
     impedance: 'Impedance',
