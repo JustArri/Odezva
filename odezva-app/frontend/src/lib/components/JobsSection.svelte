@@ -34,6 +34,8 @@
     import { formatAgo, formatDateTime, formatDuration, now } from '$lib/time.svelte';
     import { solverName } from '$lib/state/solvers.svelte';
     import { jobServices } from '$lib/state/jobServices.svelte';
+    import { ui } from '$lib/state/ui.svelte';
+    import PaneResizer from './PaneResizer.svelte';
     import JobState from './JobState.svelte';
     import AdaptationView from './AdaptationView.svelte';
     import StudyView from './StudyView.svelte';
@@ -172,6 +174,21 @@
 
     const sourceOf = (job: Job) =>
         job.combination ? jobs.find((other) => other.id === job.combination?.source) : undefined;
+
+    /**
+     * Each output and terminal once: a sweep's or a study's results hold
+     * one per point.
+     */
+    function perOutput(outputs: ResultsArrayRef['outputs']) {
+        const seen = new Map<string, { result: (typeof outputs)[number]; points: number }>();
+        for (const result of outputs) {
+            const key = JSON.stringify([result.output, result.terminal ?? null]);
+            const entry = seen.get(key);
+            if (entry) entry.points++;
+            else seen.set(key, { result, points: 1 });
+        }
+        return [...seen.values()];
+    }
 
     const dataNames = {
         time_signal: 'time signal and spectrum',
@@ -489,8 +506,10 @@
         {/if}
     </div>
 
+    <PaneResizer pane="form" />
     <aside
-        class="border-line w-[clamp(18rem,38%,28rem)] shrink-0 overflow-auto border-l"
+        class="border-line shrink-0 overflow-auto border-l"
+        style:width="{ui.formWidth}px"
         aria-label="Job details">
         {#if selectedJob}
             {@const job = selectedJob}
@@ -500,7 +519,7 @@
             <section class="grid grid-cols-1 gap-3 p-5">
                 <div class="flex items-center gap-3">
                     <h3 class="font-semibold">{job.setup_name}</h3>
-                    <JobState {state} />
+                    <JobState {state} badge />
                 </div>
                 <span class="text-faint font-mono text-xs break-all">{job.id}</span>
                 {#if state.type === 'running'}
@@ -690,13 +709,17 @@
                     <div class="grid gap-1">
                         <h4 class="eyebrow">Results</h4>
                         <ul class="text-xs">
-                            {#each results.outputs as result, index (index)}
+                            {#each perOutput(results.outputs) as { result, points }, index (index)}
                                 <li>
                                     <span class="font-medium">{result.name}</span>
                                     {#if result.terminal != null}<span class="text-muted">
                                             · {terminalLabel(store.details, result.terminal)}
                                         </span>{/if}
-                                    <span class="text-faint">· {dataNames[result.data.type]}</span>
+                                    <span class="text-faint">
+                                        · {dataNames[result.data.type]}{points > 1
+                                            ? `, at ${points} points`
+                                            : ''}
+                                    </span>
                                 </li>
                             {/each}
                         </ul>

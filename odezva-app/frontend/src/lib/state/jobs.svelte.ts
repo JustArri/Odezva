@@ -104,7 +104,10 @@ export function partLabels(list: Job[]): Map<JobId, string> {
         let count = 0;
         job.parts.forEach((part, index) => {
             if (!job.study) {
-                labels.set(part.job, `${part.values ? 'Point' : 'Part'} ${index + 1}`);
+                labels.set(
+                    part.job,
+                    `${job.adapt ? 'Pass' : part.values ? 'Point' : 'Part'} ${index + 1}`
+                );
                 return;
             }
             const key = JSON.stringify(part.values ?? []);

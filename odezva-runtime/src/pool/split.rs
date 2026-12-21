@@ -1551,6 +1551,10 @@ mod tests {
         let results = manager.store().results(job.id).unwrap();
         assert_eq!(results.points.len(), 3);
         assert_eq!(job.parts.as_ref().map(Vec::len), Some(3));
+        // A pass is outdated only as the project is.
+        for pass in &record.passes {
+            assert_eq!(manager.job(pass.job).unwrap().fingerprint, job.fingerprint);
+        }
 
         // A loose tolerance settles at the fewest passes.
         let (job, record) = run(10.0, 5);

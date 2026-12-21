@@ -1,5 +1,5 @@
 <script lang="ts" module>
-    import type { ComplexSeries } from '$lib/complexViews';
+    import type { ComplexSeries, ComplexView } from '$lib/complexViews';
 
     export interface ComplexCurve {
         label: string;
@@ -10,12 +10,22 @@
         reference?: number;
         dash?: boolean;
     }
+
+    /** An optimization goal's target, drawn over its band in its view. */
+    export interface GoalMark {
+        label: string;
+        view: ComplexView;
+        /** Display frequency units; absent, every frequency. */
+        start?: number;
+        end?: number;
+        target: number;
+    }
 </script>
 
 <script lang="ts">
     import type { Snippet } from 'svelte';
     import type { NpyArray } from '$lib/api/npy';
-    import { impedance, isPlane, realView, viewLabels, type ComplexView } from '$lib/complexViews';
+    import { impedance, isPlane, realView, viewLabels } from '$lib/complexViews';
     import { scaled } from '$lib/results';
     import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
@@ -36,6 +46,7 @@
         timeUnit,
         band = null,
         xLabel = null,
+        goals = [],
         controls
     }: {
         title: string;
@@ -57,6 +68,8 @@
         /** The project's frequencies of interest, in display units. */
         band?: { start: number; end: number } | null;
         xLabel?: string | null;
+        /** Optimization goals that can be shown over the curves. */
+        goals?: GoalMark[];
         /** More controls for the header, such as which curves to show. */
         controls?: Snippet;
     } = $props();
@@ -69,7 +82,41 @@
     const x = $derived(scaled(frequencies, frequencyScale));
     const reflections = $derived(curves.filter((curve) => curve.reflection));
 
-    const series = $derived.by((): PlotSeries[] => {
+    const GOAL_COLOR = 'rgb(230 140 30)';
+
+    /** Off until asked for, then on for every chart. */
+    const showGoals = $derived(ui.cardOpen('goal-marks', true));
+    const goalSeries = $derived<PlotSeries[]>(
+        showGoals
+            ? goals
+                  .filter((goal) => goal.view === view)
+                  .map((goal): PlotSeries => {
+                      const inside = (f: number) =>
+                          f >= (goal.start ?? -Infinity) && f <= (goal.end ?? Infinity);
+                      const values = Array.from(x, (f) => (inside(f) ? goal.target : Number.NaN));
+                      if (values.filter((value) => !Number.isNaN(value)).length >= 2) {
+                          return { label: goal.label, color: GOAL_COLOR, dash: true, values };
+                      }
+                      // Narrower than the samples, such as one frequency: a
+                      // marker at the nearest.
+                      const at = ((goal.start ?? 0) + (goal.end ?? goal.start ?? 0)) / 2;
+                      let nearest = 0;
+                      for (let index = 1; index < x.length; index++) {
+                          if (Math.abs(x[index] - at) < Math.abs(x[nearest] - at)) nearest = index;
+                      }
+                      return {
+                          label: goal.label,
+                          color: GOAL_COLOR,
+                          markers: true,
+                          values: Array.from(x, (_, index) =>
+                              index === nearest ? goal.target : Number.NaN
+                          )
+                      };
+                  })
+            : []
+    );
+
+    const curveSeries = $derived.by((): PlotSeries[] => {
         switch (view) {
             case 'polar':
             case 'smith':
@@ -109,6 +156,8 @@
                 }));
         }
     });
+
+    const series = $derived([...curveSeries, ...goalSeries]);
 
     const yLabel = $derived.by(() => {
         const plain = unit || '1';
@@ -214,6 +263,19 @@
         <h4 class="eyebrow">{title}</h4>
         {@render controls?.()}
         <div class="ml-auto flex items-center gap-3">
+            {#if goals.length && !isPlane(view)}
+                <label
+                    class="text-muted flex items-center gap-1.5"
+                    title="Draw the optimization goals on this view as dashed targets over their bands">
+                    <input
+                        type="checkbox"
+                        class="accent-(--c-accent)"
+                        checked={showGoals}
+                        onchange={(event) =>
+                            ui.setCardOpen('goal-marks', event.currentTarget.checked)} />
+                    Goals
+                </label>
+            {/if}
             {#if scalable}
                 <label
                     class="text-muted flex items-center gap-1.5"
