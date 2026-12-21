@@ -500,3 +500,56 @@ export function treeGeometry(tree: SolidTree): THREE.BufferGeometry {
     for (const brush of brushes) brush.geometry.dispose();
     return geometry;
 }
+
+/**
+ * The edges where two faces of a closed surface meet at more than `angle`
+ * degrees, its vertices joined by position. Unlike three's EdgesGeometry it
+ * leaves out edges of one face only: on a closed surface those are cracks
+ * where a strip's vertices miss the next face's (T-junctions), not edges.
+ */
+export function featureEdges(geometry: THREE.BufferGeometry, angle: number): THREE.BufferGeometry {
+    const position = geometry.getAttribute('position');
+    const index = geometry.getIndex();
+    const count = index ? index.count : position.count;
+    const at = (i: number) => (index ? index.getX(i) : i);
+    const ids = new Map<string, number>();
+    const points: THREE.Vector3[] = [];
+    const id = (vertex: number) => {
+        const point = new THREE.Vector3().fromBufferAttribute(position, vertex);
+        const key = `${point.x.toFixed(6)},${point.y.toFixed(6)},${point.z.toFixed(6)}`;
+        let found = ids.get(key);
+        if (found == null) {
+            found = points.length;
+            ids.set(key, found);
+            points.push(point);
+        }
+        return found;
+    };
+    const normals: THREE.Vector3[] = [];
+    const faces = new Map<string, { a: number; b: number; faces: number[] }>();
+    const triangle = new THREE.Triangle();
+    for (let i = 0; i + 2 < count; i += 3) {
+        const corners = [id(at(i)), id(at(i + 1)), id(at(i + 2))];
+        if (new Set(corners).size < 3) continue;
+        const face = normals.length;
+        triangle.set(points[corners[0]], points[corners[1]], points[corners[2]]);
+        normals.push(triangle.getNormal(new THREE.Vector3()));
+        for (let e = 0; e < 3; e++) {
+            const [a, b] = [corners[e], corners[(e + 1) % 3]].sort((x, y) => x - y);
+            const key = `${a}_${b}`;
+            const entry = faces.get(key);
+            if (entry) entry.faces.push(face);
+            else faces.set(key, { a, b, faces: [face] });
+        }
+    }
+    const threshold = Math.cos((angle * Math.PI) / 180);
+    const lines: number[] = [];
+    for (const { a, b, faces: around } of faces.values()) {
+        if (around.length !== 2) continue;
+        if (normals[around[0]].dot(normals[around[1]]) > threshold) continue;
+        lines.push(...points[a].toArray(), ...points[b].toArray());
+    }
+    const edges = new THREE.BufferGeometry();
+    edges.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+    return edges;
+}

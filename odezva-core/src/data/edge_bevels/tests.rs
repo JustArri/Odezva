@@ -82,6 +82,36 @@ fn a_fillet_fills_the_hollow_corner_where_a_rod_stands_on_a_plate() {
 }
 
 #[test]
+fn a_faces_facets_end_on_the_fillet_without_gaps() {
+    let (plate, rod) = (plate(), rod());
+    let inner = outline(Operation::Union, &[&plate, &rod]);
+    let cut = EdgeCut::new(&inner, face(&plate, "z_max"), face(&rod, "side"), true, 0.5).unwrap();
+    let outline = beveled(inner, cut);
+    let top: Vec<[[Real; 3]; 3]> = outline
+        .facets(0.2)
+        .iter()
+        .filter(|facet| facet.corners.iter().all(|c| (c[2] - 1.0).abs() < 1e-9))
+        .map(|facet| facet.corners)
+        .collect();
+    let covers = |t: &[[Real; 3]; 3], x: Real, y: Real| {
+        let side =
+            |a: [Real; 3], b: [Real; 3]| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+        let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+        s.iter().all(|&v| v >= -1e-12) || s.iter().all(|&v| v <= 1e-12)
+    };
+    // The plate's top reaches the fillet's foot, of radius 1.5, all round:
+    // whole triangles kept or dropped along it would leave gaps there.
+    for k in 0..90 {
+        let angle = std::f64::consts::TAU * k as Real / 90.0;
+        let (x, y) = (5.0 + 1.52 * angle.cos(), 5.0 + 1.52 * angle.sin());
+        assert!(
+            top.iter().any(|t| covers(t, x, y)),
+            "a gap in the top at {angle:.3} rad"
+        );
+    }
+}
+
+#[test]
 fn a_fillet_rounds_the_rim_of_a_hole_through_a_plate() {
     let (plate, rod) = (plate(), rod());
     let inner = outline(Operation::Subtract, &[&plate, &rod]);

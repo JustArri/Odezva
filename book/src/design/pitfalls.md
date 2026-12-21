@@ -814,3 +814,17 @@ The beveled booleans' surfaces (900 000 numbers) were kept in a deep
 `$state`, which wraps every element in a proxy: each scene rebuild read
 them through it and froze the page for 5 s. Fetched geometry and meshes
 now sit in `$state.raw`, replaced whole on change.
+
+## Holes where a bevel meets a face
+
+A beveled boolean's surface was its operands' face triangles, kept or
+dropped whole by whether the bevel cuts their middle away, plus the
+bevel's strip. Along the strip's edge on a face, whole triangles left a
+sawtooth of holes, which the 3D view showed as jagged outlines (three's
+`EdgesGeometry` outlines every edge with one triangle) and, up close, as
+gaps. A face triangle the bevel crosses is now cut where the inside test
+turns along its sides, found by bisection, so the face ends on the
+bevel's tangent line. The view also outlines only edges between two faces
+at an angle, since the cut and the strip still meet without shared
+vertices. A test checks that a plate's top reaches a fillet's foot all
+round.
