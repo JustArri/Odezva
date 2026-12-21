@@ -110,6 +110,16 @@ and blue z, each lettered at its tip.
   it moves the point the view turns about to the selection's middle,
   keeping the distance and the direction. An operand, drawn only as part
   of its boolean, is focused by its own box.
+- *Orthographic* (the box) switches between perspective and orthographic
+  projection, keeping what the view shows at the point it turns about;
+  in orthographic projection the wheel zooms without moving the view.
+- The **view cube** in the bottom right corner turns with the view, in
+  the view's projection, with the axes (red x, green y, blue z, lettered
+  at their tips) from its corner at −x, −y, −z. A
+  click on a face's middle looks at that face (top, bottom, front −y,
+  back, left −x, right), on one of its edges along that edge's diagonal,
+  and on a corner from that corner, an isometric view: each keeps the
+  distance and the point the view turns about.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
 - **Mesh:** the grid-lines button (in the Geometry section only, and off

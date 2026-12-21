@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 const names = ['x', 'y', 'z'] as const;
 // The axes' own colors, lightened a little so the letters read on dark and light backgrounds.
-const colors = ['#ff5a5a', '#45d145', '#5b8cff'];
+export const axisColors = ['#ff5a5a', '#45d145', '#5b8cff'];
 
 /**
  * Axes of `length` from the origin, red x, green y and blue z, with their letters at the
@@ -14,7 +14,7 @@ export function labeledAxes(length: number): THREE.Group {
     names.forEach((name, axis) => {
         const label = new THREE.Sprite(
             new THREE.SpriteMaterial({
-                map: letter(name, colors[axis]),
+                map: letter(name, axisColors[axis]),
                 sizeAttenuation: false,
                 depthTest: false,
                 transparent: true

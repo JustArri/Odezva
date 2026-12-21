@@ -1,6 +1,10 @@
 <script lang="ts" module>
-    /** Each project's camera, kept while sections change. */
-    const views = new Map<string, { position: number[]; target: number[] }>();
+    /** Each project's camera, kept while sections change: orthographic
+     * ones with the half height they show. */
+    const views = new Map<
+        string,
+        { position: number[]; target: number[]; orthographic?: boolean; half?: number }
+    >();
 </script>
 
 <script lang="ts">
@@ -14,6 +18,8 @@
     import scan from '@iconify-icons/lucide/scan';
     import locate from '@iconify-icons/lucide/locate-fixed';
     import eye from '@iconify-icons/lucide/eye';
+    import boxIcon from '@iconify-icons/lucide/box';
+    import ViewCube from './ViewCube.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
@@ -97,7 +103,15 @@
     let placed = untrack(() => views.has(store.id));
 
     let renderer: THREE.WebGLRenderer | null = null;
-    let camera: THREE.PerspectiveCamera | null = null;
+    const FOV = 35;
+    const TAN_HALF = Math.tan((FOV * Math.PI) / 360);
+    let perspective: THREE.PerspectiveCamera | null = null;
+    let parallel: THREE.OrthographicCamera | null = null;
+    /** The one in use. */
+    let camera: THREE.PerspectiveCamera | THREE.OrthographicCamera | null = null;
+    let orthographic = $state(untrack(() => views.get(store.id)?.orthographic ?? false));
+    /** World to view rotation, for the view cube. */
+    let turn = $state<number[]>(new THREE.Matrix4().elements);
     let controls: OrbitControls | null = null;
     const scene = new THREE.Scene();
     let content = new THREE.Group();
@@ -113,6 +127,8 @@
 
     const render = () => {
         if (!renderer || !camera) return;
+        camera.updateMatrixWorld();
+        turn = camera.matrixWorldInverse.clone().setPosition(0, 0, 0).elements;
         const planes = slice();
         // The cells shown are those on the kept side, which turns with the camera.
         const side = planes.length
@@ -1020,19 +1036,89 @@
             ...([0, 1, 2].map((i) => (box.min[i] + box.max[i]) / 2) as Vec3)
         );
         const radius = 0.5 * Math.hypot(...[0, 1, 2].map((i) => box.max[i] - box.min[i])) || 10;
-        const fov = (camera.fov * Math.PI) / 180;
-        const fitting = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * camera.aspect));
+        const aspect = width > 0 && height > 0 ? width / height : 1;
+        const fov = (FOV * Math.PI) / 180;
+        const fitting = Math.min(fov, 2 * Math.atan(TAN_HALF * aspect));
         const distance = (radius / Math.sin(fitting / 2)) * 1.05;
         const direction = new THREE.Vector3(1, -1.6, 0.9).normalize();
         camera.position.copy(center).addScaledVector(direction, distance);
-        camera.near = distance / 1000;
-        camera.far = distance * 100;
-        camera.updateProjectionMatrix();
+        place(distance, radius * 1.05 * Math.max(1, 1 / aspect));
         controls.target.copy(center);
         controls.update();
         views.delete(store.id);
         placed = false;
         render();
+    }
+
+    /** Sets both cameras' depth range for `distance` from the target, and
+     * the orthographic one's `half` height. */
+    function place(distance: number, half: number) {
+        if (!perspective || !parallel || !camera) return;
+        perspective.near = distance / 1000;
+        perspective.far = distance * 100;
+        parallel.near = -distance * 100;
+        parallel.far = distance * 100;
+        const aspect = width > 0 && height > 0 ? width / height : 1;
+        parallel.top = half;
+        parallel.bottom = -half;
+        parallel.left = -half * aspect;
+        parallel.right = half * aspect;
+        parallel.zoom = 1;
+        perspective.updateProjectionMatrix();
+        parallel.updateProjectionMatrix();
+    }
+
+    /** Half the height the view shows at the target. */
+    function shownHalf(): number {
+        if (!camera || !controls) return 1;
+        if (camera instanceof THREE.OrthographicCamera) return camera.top / camera.zoom;
+        return camera.position.distanceTo(controls.target) * TAN_HALF;
+    }
+
+    /** Switches between perspective and orthographic projection, keeping
+     * what the view shows at the target. */
+    function project(ortho: boolean) {
+        if (!perspective || !parallel || !camera || !controls) return;
+        const half = shownHalf();
+        const direction = camera.position.clone().sub(controls.target).normalize();
+        const next = ortho ? parallel : perspective;
+        const distance = half / TAN_HALF;
+        next.position.copy(controls.target).addScaledVector(direction, distance);
+        camera = next;
+        place(distance, half);
+        controls.object = next;
+        controls.update();
+        orthographic = ortho;
+        placed = true;
+        remember();
+        render();
+    }
+
+    let turning = 0;
+    /** Turns the view to look along `-direction` at the target, keeping its
+     * distance and size. */
+    function look(direction: THREE.Vector3) {
+        if (!camera || !controls) return;
+        const target = controls.target.clone();
+        const distance = camera.position.distanceTo(target);
+        const from = camera.position.clone().sub(target).normalize();
+        // Straight down or up, the front stays below.
+        const to = direction.clone().normalize();
+        if (Math.abs(to.z) > 0.9999) to.set(0, -1e-4, Math.sign(to.z)).normalize();
+        const start = performance.now();
+        const id = ++turning;
+        const frame = (now: number) => {
+            if (id !== turning || !camera || !controls) return;
+            const t = Math.min(1, (now - start) / 250);
+            const ease = t * (2 - t);
+            const along = from.clone().lerp(to, ease);
+            if (along.lengthSq() < 1e-8) along.copy(to);
+            camera.position.copy(target).addScaledVector(along.normalize(), distance);
+            controls.update();
+            if (t < 1) requestAnimationFrame(frame);
+        };
+        placed = true;
+        requestAnimationFrame(frame);
     }
 
     /** Turns the view about the selected node or group, keeping how far
@@ -1083,7 +1169,9 @@
         if (!camera || !controls || !placed) return;
         views.set(store.id, {
             position: camera.position.toArray(),
-            target: controls.target.toArray()
+            target: controls.target.toArray(),
+            orthographic,
+            half: shownHalf()
         });
     }
 
@@ -1091,8 +1179,11 @@
         renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setPixelRatio(window.devicePixelRatio);
         host.appendChild(renderer.domElement);
-        camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1e6);
-        camera.up.set(0, 0, 1);
+        perspective = new THREE.PerspectiveCamera(FOV, 1, 0.01, 1e6);
+        perspective.up.set(0, 0, 1);
+        parallel = new THREE.OrthographicCamera(-1, 1, 1, -1, -1e6, 1e6);
+        parallel.up.set(0, 0, 1);
+        camera = untrack(() => orthographic) ? parallel : perspective;
         controls = new OrbitControls(camera, renderer.domElement);
         controls.zoomToCursor = true;
         controls.addEventListener('start', () => (placed = true));
@@ -1106,9 +1197,7 @@
             camera.position.fromArray(saved.position);
             controls.target.fromArray(saved.target);
             const distance = camera.position.distanceTo(controls.target);
-            camera.near = distance / 1000;
-            camera.far = distance * 100;
-            camera.updateProjectionMatrix();
+            place(distance, saved.half ?? distance * TAN_HALF);
             controls.update();
         } else fit();
         build();
@@ -1124,8 +1213,15 @@
     function resize() {
         if (!renderer || !camera || width <= 0 || height <= 0) return;
         renderer.setSize(width, height);
-        camera.aspect = width / height;
-        camera.updateProjectionMatrix();
+        if (perspective) {
+            perspective.aspect = width / height;
+            perspective.updateProjectionMatrix();
+        }
+        if (parallel) {
+            parallel.left = parallel.bottom * (width / height);
+            parallel.right = parallel.top * (width / height);
+            parallel.updateProjectionMatrix();
+        }
         if (placed) render();
         else fit();
     }
@@ -1336,6 +1432,15 @@
         </button>
         <button
             type="button"
+            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', orthographic && 'text-accent']}
+            title="Orthographic projection: {orthographic ? 'on' : 'off, perspective'}"
+            aria-label="Orthographic projection"
+            aria-pressed={orthographic}
+            onclick={() => project(!orthographic)}>
+            <Icon icon={boxIcon} class="size-3.5" />
+        </button>
+        <button
+            type="button"
             class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', seeThrough && 'text-accent']}
             title="See through solids: {seeThrough ? 'on' : 'off'}"
             aria-label="See through solids"
@@ -1363,6 +1468,8 @@
             </button>
         {/if}
     </div>
+
+    <ViewCube {turn} {orthographic} onlook={(direction) => look(new THREE.Vector3(...direction))} />
 
     {#if meshes.setting.show && meshes.setupId != null}
         <MeshPicker
