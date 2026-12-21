@@ -43,7 +43,9 @@ goals. A goal holds a measure against a target:
   imaginary part, `accepted` power (1 − |x|²), or the distance from a
   complex value. S may be referred to other real impedances
   (`reference_impedances`), or as power waves to complex ones
-  (`load_impedances`), such as a chip's;
+  (`load_impedances`), such as a chip's. Without either, S is referred
+  to each port's [load](excitations.md#a-ports-load) at each frequency,
+  for ports with one;
 - **far field:** directivity, gain or realized gain in one direction,
   in dBi;
 - **resonance:** the strongest resonance's frequency or Q;
@@ -238,6 +240,11 @@ and −11.9 dB. CMA-ES, given 240 points, found nearly the same design
 83 % and 94 % of the power in the two bands. Reaching −15 dB in both
 would take another degree of freedom, such as a meander or a wider
 conductor.
+
+Instead of a chip impedance per goal, the port can carry the chip as
+its [load](excitations.md#a-ports-load): the goals then need no
+`load_impedances`, a band of any width follows the chip's impedance
+across it, and the S-parameters chart shows the match to the chip.
 
 Use `below` with a target for goals that must all be met. The first
 attempt used `minimize` on both dB values instead. Their sum rewards

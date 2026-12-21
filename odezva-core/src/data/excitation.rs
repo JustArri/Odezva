@@ -17,7 +17,7 @@ use crate::{
         anchors::{Placing, PlacingPatch, Spot},
         collection::{Collection, Entity, entity_id},
         domain::{Dimension, Face},
-        element::{PITCH, check_end},
+        element::{Circuit, PITCH, check_end},
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
@@ -30,6 +30,7 @@ use crate::{
         ExpressionId,
         engine::{ChangeSet, Engine, VariableDependencies},
     },
+    jobs::results::Complex,
 };
 use serde::{Deserialize, Serialize};
 
@@ -171,6 +172,71 @@ pub struct Span<F> {
     pub end: F,
 }
 
+/// The device a discrete port feeds, such as a chip: an RLC circuit or a
+/// Touchstone block. The run drives through the port's impedance; results
+/// and goals refer S to the load as power waves, which for a linear
+/// structure is what driving through the load would give.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortLoad<F> {
+    pub circuit: Circuit<F>,
+}
+
+impl<F> PortLoad<F> {
+    /// Its impedance at `omega` (rad/s), from values in SI: `None` for a
+    /// circuit that is neither RLC nor a Touchstone block, or whose block
+    /// cannot be fitted.
+    pub fn impedance(&self, omega: f64, value: impl Fn(&F) -> Option<f64>) -> Option<Complex> {
+        circuit_impedance(&self.circuit, omega, value)
+    }
+}
+
+/// A one-port circuit's impedance at `omega` (rad/s), values in SI.
+pub fn circuit_impedance<F>(
+    circuit: &Circuit<F>,
+    omega: f64,
+    value: impl Fn(&F) -> Option<f64>,
+) -> Option<Complex> {
+    use crate::data::element::Topology;
+    let jw = Complex::new(0.0, omega);
+    match circuit {
+        Circuit::Rlc {
+            topology,
+            resistance,
+            inductance,
+            capacitance,
+        } => {
+            let r = resistance.as_ref().map(&value);
+            let l = inductance.as_ref().map(&value);
+            let c = capacitance.as_ref().map(&value);
+            let parts = [r, l, c];
+            if parts.iter().any(|part| matches!(part, Some(None))) {
+                return None;
+            }
+            let [r, l, c] = parts.map(Option::flatten);
+            match topology {
+                Topology::Series => Some(
+                    Complex::new(r.unwrap_or(0.0), 0.0)
+                        + l.map_or(Complex::ZERO, |l| jw * l)
+                        + c.map_or(Complex::ZERO, |c| Complex::new(1.0, 0.0) / (jw * c)),
+                ),
+                Topology::Parallel => {
+                    let y = r.map_or(Complex::ZERO, |r| Complex::new(1.0 / r, 0.0))
+                        + l.map_or(Complex::ZERO, |l| Complex::new(1.0, 0.0) / (jw * l))
+                        + c.map_or(Complex::ZERO, |c| jw * c);
+                    Some(Complex::new(1.0, 0.0) / y)
+                }
+            }
+        }
+        Circuit::Touchstone(block) => {
+            let y = block.fit().ok()?.at(omega / std::f64::consts::TAU);
+            Some(Complex::new(1.0, 0.0) / y)
+        }
+        Circuit::Diode(_) | Circuit::Netlist(_) => None,
+    }
+}
+
 /// How an excitation drives the fields. `F` is the field type: sources in
 /// requests, fields in saved projects, values in the model.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -233,6 +299,11 @@ pub enum ExcitationKind<F> {
         modes: Vec<Mode<F>>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         impedance: Option<F>,
+        /// The device the port feeds, such as a chip, whose impedance
+        /// changes with frequency: results and goals refer S to it as
+        /// power waves.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        load: Option<PortLoad<F>>,
     },
     /// An ideal voltage source at `position`, strictly inside the domain,
     /// driving `voltage` (V) at the signal's peak along `polarization`.
@@ -432,6 +503,7 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 end,
                 modes,
                 impedance,
+                load,
             } => {
                 let mut fields = position.prefixed_fields("position.");
                 fields.extend(end_fields(end));
@@ -441,6 +513,16 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                         .iter()
                         .map(|value| ("impedance".to_owned(), &IMPEDANCE, value)),
                 );
+                if let Some(load) = load {
+                    fields.extend(
+                        load.circuit
+                            .fields()
+                            .into_iter()
+                            .map(|(path, spec, value)| {
+                                (format!("load.circuit.{path}"), spec, value)
+                            }),
+                    );
+                }
                 fields
             }
             ExcitationKind::VoltageSource {
@@ -546,11 +628,15 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 end,
                 modes,
                 impedance,
+                load,
             } => ExcitationKind::DiscretePort {
                 position: position.map(f),
                 end: end.map(|end| end.map(f)),
                 modes: map_modes(modes, f),
                 impedance: impedance.map(|value| f(&IMPEDANCE, value)),
+                load: load.map(|load| PortLoad {
+                    circuit: load.circuit.map(f),
+                }),
             },
             ExcitationKind::VoltageSource {
                 position,
@@ -1100,6 +1186,7 @@ impl ExcitationKind<String> {
                 current: None,
             }],
             impedance: None,
+            load: None,
         }
     }
 
@@ -1593,6 +1680,7 @@ mod tests {
             end: None,
             modes: vec![tem],
             impedance: None,
+            load: None,
         };
         assert!(discrete.check_shape(Dimension::One).is_err());
     }

@@ -125,14 +125,21 @@ export function vswr(values: ComplexSeries): Float64Array {
  * referred to `reference` (Ω) stands for. */
 export function impedance(
     values: ComplexSeries,
-    reference: number | { re: number; im: number }
+    reference: number | { re: number; im: number } | ComplexSeries
 ): ComplexSeries {
     // As power waves against R: Z = (R* + S R) / (1 − S); R real gives R (1 + S) / (1 − S).
-    const [r, x] = typeof reference === 'number' ? [reference, 0] : [reference.re, reference.im];
+    // A series gives R at each frequency.
+    const at = (i: number): [number, number] =>
+        typeof reference === 'number'
+            ? [reference, 0]
+            : typeof reference.re === 'number'
+              ? [reference.re, reference.im as number]
+              : [(reference.re as ArrayLike<number>)[i], (reference.im as ArrayLike<number>)[i]];
     const count = values.re.length;
     const re = new Float64Array(count);
     const im = new Float64Array(count);
     for (let i = 0; i < count; i++) {
+        const [r, x] = at(i);
         const [s, t] = [values.re[i], values.im[i]];
         const [a, b] = [r + s * r - t * x, -x + s * x + t * r];
         const [c, d] = [1 - s, -t];

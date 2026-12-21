@@ -2815,6 +2815,7 @@ fn a_discrete_port_across_a_plate_line_sees_both_halves() {
                         polarization: Polarization { angle: "0".into() },
                     }],
                     impedance: Some(resistance.to_string()),
+                    load: None,
                 },
             })
             .unwrap();
@@ -3778,6 +3779,7 @@ fn a_voltage_path_across_a_discrete_port_reads_its_voltage() {
                     polarization: Polarization { angle: "0".into() },
                 }],
                 impedance: Some("10".into()),
+                load: None,
             },
         })
         .unwrap();

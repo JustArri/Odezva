@@ -8,7 +8,10 @@
         /** A reflection coefficient, which VSWR and impedance apply to. */
         reflection?: boolean;
         /** The impedance a reflection is referred to, Ω: complex for power waves. */
-        reference?: number | { re: number; im: number };
+        /** What a reflection is referred to; a series for a load that changes with frequency. */
+        reference?: number | { re: number; im: number } | ComplexSeries;
+        /** The reference's name, for one that changes with frequency. */
+        referenceLabel?: string;
         dash?: boolean;
     }
 
@@ -364,7 +367,10 @@
                 {reflections
                     .map((curve) => {
                         const z = curve.reference ?? 50;
-                        return `${curve.label} ${typeof z === 'number' ? formatNumber(z) : formatImpedance(z)} Ω`;
+                        if (typeof z === 'number') return `${curve.label} ${formatNumber(z)} Ω`;
+                        if (typeof z.re === 'number')
+                            return `${curve.label} ${formatImpedance(z as { re: number; im: number })} Ω`;
+                        return `${curve.label} ${curve.referenceLabel ?? 'its load'}, at each frequency`;
                     })
                     .join(', ')}.
             </p>

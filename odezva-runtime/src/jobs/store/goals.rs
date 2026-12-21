@@ -1,7 +1,7 @@
 //! Goals measured from a job's stored results.
 
 use super::{
-    JobStore, Owner, ResonanceRequest, StoreError, StoredSMatrix, check_point, impedances,
+    JobStore, Owner, ResonanceRequest, StoreError, StoredSMatrix, check_point, impedances, to_loads,
 };
 use crate::jobs::{
     JobId,
@@ -118,13 +118,21 @@ impl JobStore {
                         "give reference impedances or load impedances, not both".into(),
                     ));
                 }
-                let converted = match &load {
-                    Some(load) => values
+                // Without either, S is referred to the ports' own loads.
+                let own = match (&to, &load, parameters) {
+                    (None, None, NetworkParameters::S) => {
+                        self.load_impedances(id, output, &matrix)?
+                    }
+                    _ => None,
+                };
+                let converted = match (&load, own) {
+                    (Some(load), _) => values
                         .chunks(n * n)
                         .zip(&references)
                         .flat_map(|(s, reference)| power_waves(s, reference, load))
                         .collect(),
-                    None => convert_each(&values, &references, *parameters, to.as_deref()),
+                    (None, Some(own)) => to_loads(&values, &references, &own, n),
+                    (None, None) => convert_each(&values, &references, *parameters, to.as_deref()),
                 };
                 let samples: Vec<(f64, f64)> = frequencies
                     .iter()

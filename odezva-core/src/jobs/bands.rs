@@ -89,6 +89,7 @@ pub fn join_bands(
                         .map(|data| data.reference_impedance_spectrum.as_ref()),
                     0,
                 )?,
+                load_impedances: optional(all.iter().map(|data| data.load_impedances.as_ref()), 0)?,
                 driven: first.driven.clone(),
             })
         }

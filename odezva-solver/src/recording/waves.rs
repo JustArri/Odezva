@@ -2,7 +2,7 @@
 //! diagnostics of the port signals and the injected signal.
 
 use super::{
-    Column, ExitKind, FarPowers, Fields, Incident, Plan,
+    Column, Exit, ExitKind, FarPowers, Fields, Incident, Plan,
     spectral::{self, Dft},
 };
 use crate::{
@@ -1200,6 +1200,48 @@ impl FrequencyWaves {
     }
 }
 
+/// Each port's load's impedance at `frequencies` (`[frequency, port]`,
+/// Ω), NaN for a port without one; `None` when none has one.
+fn load_impedances(
+    model: &crate::data::model::Model,
+    ports: &[(usize, Terminal, &Exit)],
+    frequencies: &[f64],
+) -> Option<Array> {
+    let loads: Vec<_> = ports
+        .iter()
+        .map(|(_, terminal, _)| {
+            model
+                .excitations
+                .iter()
+                .find(|excitation| excitation.has(*terminal))
+                .and_then(|excitation| match &excitation.kind {
+                    ExcitationKind::DiscretePort { load, .. } => load.as_ref(),
+                    _ => None,
+                })
+        })
+        .collect();
+    if loads.iter().all(Option::is_none) {
+        return None;
+    }
+    let nan = Complex::new(f64::NAN, f64::NAN);
+    let values = frequencies
+        .iter()
+        .flat_map(|&f| {
+            loads.iter().map(move |load| {
+                load.and_then(|load| {
+                    load.impedance(std::f64::consts::TAU * f, |value| value.constant())
+                })
+                .unwrap_or(nan)
+            })
+        })
+        .collect();
+    Some(Array::new(
+        vec![frequencies.len(), ports.len()],
+        "Ω",
+        ArrayData::Complex(values),
+    ))
+}
+
 /// The S-matrix of the modes of `ports` from the columns of their runs,
 /// renormalized from each port's own impedance to its reference impedance,
 /// and the matrix of the plan's conversion `conversion`, if one.
@@ -1444,6 +1486,7 @@ pub(super) fn s_matrix(
         line_impedances: lined.then(|| Array::new(vec![count, n], "Ω", ArrayData::Real(lines))),
         reference_impedance_spectrum: follows
             .then(|| Array::new(vec![count, n], "Ω", ArrayData::Real(spectrum))),
+        load_impedances: load_impedances(plan.input.model, &ports, &plan.frequencies),
         wave_impedances: eta,
         reference_phases: planes
             .iter()

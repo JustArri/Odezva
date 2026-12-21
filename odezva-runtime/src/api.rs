@@ -411,7 +411,9 @@ struct NetworkQuery {
     /// For `s` only: Ω, one per terminal in the S-matrix's order or one
     /// for all, comma-separated, such as `50,75`. A complex one, such as
     /// `15-133.8j` (a chip's), refers S as power waves: zero at the
-    /// conjugate match. Absent: the result's own.
+    /// conjugate match. Absent: each port's load at each frequency, as
+    /// power waves, for ports with one (`load_impedances` in the result),
+    /// and the result's own for the rest.
     reference_impedances: Option<String>,
     /// In a sweep job, the point whose S-matrix it is; required there.
     point: Option<usize>,
@@ -1377,7 +1379,8 @@ async fn extent(
     description = "An S-parameters output's matrix in another form, computed from the stored \
         S-matrix: `[frequency, i, j]`, complex, over the S-matrix's frequencies. `z` gives the \
         impedance matrix (Ω), `y` the admittance matrix (S), `s` the S-matrix, renormalized to \
-        `reference_impedances` when given. Entries of a singular matrix are NaN (null in JSON). \
+        `reference_impedances` when given, else referred to the ports' loads where they have \
+        them. Entries of a singular matrix are NaN (null in JSON). \
         JSON by default; with `Accept: application/x-npy`, a NumPy file.",
     responses(
         (status = OK, description = "The matrix, as JSON or a NumPy file", content(

@@ -141,8 +141,13 @@ impedances are per square.
   `i` serves for `j`); or impedances with `z` or `y`, which do not depend
   on them.
 
-In the GUI, each port's impedance field under the S-parameters takes a
-complex value too. Touchstone files hold only real reference impedances,
+`…/network?parameters=s` alone refers S to each port's
+[load](project/excitations.md#a-ports-load) at each frequency, as power
+waves, for ports with one; the rest keep their own impedance.
+
+In the GUI, each port's reference impedance field under the S-parameters
+takes a complex value too; a port with a load shows *its load, at each
+frequency*, and **The ports' own** goes back to the run's. Touchstone files hold only real reference impedances,
 so against a complex one the downloads keep the ports' own.
 
 See the [design](design/network-parameters.md).

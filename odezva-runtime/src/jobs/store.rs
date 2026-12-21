@@ -669,6 +669,26 @@ impl JobStore {
     /// Output `output`'s S-matrix in the form `parameters`, `[frequencies,
     /// terminals, terminals]`; for S, renormalized to `reference_impedances`
     /// (Ω, one per terminal or one for all) when given.
+    /// The ports' load impedances of an S-matrix result, `[frequency,
+    /// terminal]`, NaN for a port without one; `None` when none has one.
+    pub(crate) fn load_impedances(
+        &self,
+        id: JobId,
+        output: OutputId,
+        matrix: &SMatrix<ArrayRef>,
+    ) -> Result<Option<Vec<Complex>>, StoreError> {
+        let Some(array) = &matrix.load_impedances else {
+            return Ok(None);
+        };
+        match self
+            .dataset(id, &Owner::Output(output), &array.dataset)?
+            .data
+        {
+            ArrayData::Complex(loads) => Ok(Some(loads)),
+            _ => Err(StoreError::NoSMatrix { job: id, output }),
+        }
+    }
+
     pub fn network(
         &self,
         id: JobId,
@@ -691,7 +711,16 @@ impl JobStore {
                     .to_owned(),
             ));
         }
+        let loads = match (&to, parameters) {
+            (None, NetworkParameters::S) => self.load_impedances(id, output, &matrix)?,
+            _ => None,
+        };
         let converted = match to {
+            // By default S is referred to the ports' loads, each at its
+            // frequency; a port without one keeps its reference.
+            None if loads.is_some() => {
+                to_loads(&values, &references, &loads.expect("checked"), count)
+            }
             // Complex ones refer S as power waves: a chip's match.
             Some(load) if load.iter().any(|z| z.im != 0.0) => values
                 .chunks(count * count)
@@ -1626,6 +1655,35 @@ pub struct ResonanceRequest {
     pub window_start: Option<f64>,
     /// In a sweep job, the point whose signal is fitted.
     pub point: Option<usize>,
+}
+
+/// S-matrices (`[frequency, n, n]`) referred to `references` as power waves
+/// referred to `loads` (`[frequency, n]`); a NaN load keeps its reference.
+pub(crate) fn to_loads(
+    values: &[Complex],
+    references: &[Vec<f64>],
+    loads: &[Complex],
+    n: usize,
+) -> Vec<Complex> {
+    values
+        .chunks(n * n)
+        .zip(references)
+        .zip(loads.chunks(n.max(1)))
+        .flat_map(|((s, reference), load)| {
+            let load: Vec<Complex> = load
+                .iter()
+                .zip(reference)
+                .map(|(z, &r)| {
+                    if z.re.is_finite() {
+                        *z
+                    } else {
+                        Complex::new(r, 0.0)
+                    }
+                })
+                .collect();
+            power_waves(s, reference, &load)
+        })
+        .collect()
 }
 
 struct StoredSMatrix {
