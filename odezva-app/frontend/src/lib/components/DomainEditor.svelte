@@ -179,13 +179,15 @@
 
             <section class="grid gap-3">
                 <h3 class="font-semibold">Background</h3>
-                <label class="flex items-center gap-2">
+                <!-- The material's color, as a dot inside the select. -->
+                <div class="relative w-fit">
                     <span
-                        class="border-line-strong size-4 rounded-sm border"
-                        style:background={cssColor(background)}>
+                        class="pointer-events-none absolute top-1/2 left-2.5 size-2.5 -translate-y-1/2 rounded-full ring-1 ring-black/25"
+                        style:background={cssColor(background)}
+                        aria-hidden="true">
                     </span>
                     <select
-                        class={select}
+                        class={[select, 'pl-7']}
                         aria-label="Background material"
                         value={domain.background}
                         onchange={(event) =>
@@ -194,7 +196,7 @@
                             <option value={material.id}>{material.name}</option>
                         {/each}
                     </select>
-                </label>
+                </div>
             </section>
 
             <!-- Two faces a row where they fit, one in the narrow pane beside the canvas. -->
