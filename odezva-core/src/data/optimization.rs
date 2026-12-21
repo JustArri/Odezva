@@ -48,6 +48,11 @@ pub struct Optimization {
     /// others' and alone choose the best.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<Verify>,
+    /// Meshes every point through the start point's mesh lines, adding
+    /// only those what it moves needs, so points differ by geometry rather
+    /// than by mesh; for solvers that can (`fixed_mesh`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed_mesh: bool,
 }
 
 /// How an optimization verifies its best points on a setup it trusts
@@ -206,6 +211,7 @@ pub struct OptimizationPatch {
     #[serde(default, with = "patch_option")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Verify>))]
     pub verify: Option<Option<Verify>>,
+    pub fixed_mesh: Option<bool>,
 }
 
 /// An optional field of a patch: absent keeps it, `null` clears it.
@@ -359,6 +365,9 @@ impl Optimizations {
         }
         if let Some(verify) = patch.verify {
             optimization.verify = verify;
+        }
+        if let Some(fixed_mesh) = patch.fixed_mesh {
+            optimization.fixed_mesh = fixed_mesh;
         }
         optimization
             .check()

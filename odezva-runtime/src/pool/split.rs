@@ -1183,6 +1183,7 @@ mod tests {
             budget,
             search,
             verify: None,
+            fixed_mesh: false,
         }
     }
 
@@ -1488,6 +1489,24 @@ mod tests {
             "off by {}",
             worst(&joined, &alone)
         );
+    }
+
+    /// A study keeps a mesh fixed only on a solver that can.
+    #[test]
+    fn a_fixed_mesh_needs_a_solver_that_keeps_mesh_lines() {
+        let fixture = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 1);
+        let project = project(
+            SolverSetup::new("fdtd_1d").with("cells_per_wavelength", "10"),
+            None,
+        );
+        let mut request = study_spec(&project, Vec::new(), Some(2), None);
+        request.fixed_mesh = true;
+        let error = fixture
+            .manager
+            .study(&request, &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot keep a mesh fixed"), "{error}");
     }
 
     /// Mesh passes raise cells per wavelength by the factor each pass,

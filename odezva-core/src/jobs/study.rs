@@ -38,6 +38,13 @@ pub struct StudySpec {
     /// others' and alone choose the best.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<VerifySpec>,
+    /// Meshes every point through the start point's mesh lines, adding
+    /// only those what the point moves needs, so points differ by their
+    /// geometry, not by a new mesh; for solvers with the `fixed_mesh`
+    /// capability. The start is the search's, or the project's values.
+    /// Verify runs mesh as usual.
+    #[serde(default)]
+    pub fixed_mesh: bool,
 }
 
 /// How a study verifies its best points.
@@ -143,6 +150,7 @@ impl StudySpec {
                 }),
                 None => None,
             },
+            fixed_mesh: optimization.fixed_mesh,
         })
     }
 

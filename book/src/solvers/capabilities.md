@@ -83,6 +83,8 @@ memory.
 | `touchstone_blocks` | [Touchstone blocks](../project/elements.md#touchstone-blocks), one-port, with `lumped_elements`, by their fitted admittance |
 | `circuits` | [Circuits](../project/elements.md#circuits), netlists with one pin, with `lumped_elements` |
 | `simultaneous` | [Excitations solved together](../project/setups.md#solving-excitations-together) in one run |
+| `mesh_rules` | [Mesh rules](../project/setups.md#mesh-rules): local refinement over selected geometry |
+| `fixed_mesh` | Job specs' `mesh_lines`, kept as an optimization's [fixed mesh](../project/sweeps-optimizations.md#keeping-the-mesh-fixed) |
 | `loss_tangent` | [Loss tangents](../project/materials.md#loss-tangent), electric and magnetic |
 | `anisotropic_materials` | [Per-axis properties](../project/materials.md#anisotropy) |
 | `lossy_metal` | [Lossy metal](../project/materials.md#lossy-metal), by its surface impedance |

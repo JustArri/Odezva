@@ -58,7 +58,7 @@ use general::General;
 use medium::{C_0, Materials};
 use odezva_fdtd::{
     elements::Owner,
-    grid::{End, Line, LineSettings, Target, mesh_lines},
+    grid::{End, Line, LineSettings, Target, fixed_mesh_lines, mesh_lines},
     plane::{Aux, matched_spacing},
     stop,
 };
@@ -147,6 +147,7 @@ impl Solver for Fdtd3d {
                 diodes: true,
                 simultaneous: true,
                 mesh_rules: true,
+                fixed_mesh: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,
@@ -1368,7 +1369,12 @@ impl<'a> Problem<'a> {
                     });
                 }
             }
-            mesh_lines((start, end), &breakpoints, &targets, &line_settings)
+            match input.mesh_lines.and_then(|kept| kept.axis(axis)) {
+                Some(kept) => {
+                    fixed_mesh_lines((start, end), kept, &breakpoints, &targets, &line_settings)
+                }
+                None => mesh_lines((start, end), &breakpoints, &targets, &line_settings),
+            }
         };
         let boundaries = &model.domain.boundaries;
         let ends = [

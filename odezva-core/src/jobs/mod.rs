@@ -87,6 +87,34 @@ pub struct JobSpec {
     /// model of the job is built with these instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<ParameterValue>>,
+
+    /// Mesh lines to keep, for a solver with the `fixed_mesh` capability:
+    /// it meshes through them and adds only the lines its own geometry
+    /// needs that they lack, so an optimization's points differ by what
+    /// they move, not by a new mesh. Absent, it meshes as usual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_lines: Option<MeshLines>,
+}
+
+/// A rectilinear mesh's lines along each axis, in meters, within the
+/// domain (no absorbing layers); an axis the project lacks is empty.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeshLines {
+    #[serde(default)]
+    pub x: Vec<f64>,
+    #[serde(default)]
+    pub y: Vec<f64>,
+    #[serde(default)]
+    pub z: Vec<f64>,
+}
+
+impl MeshLines {
+    /// Axis 0, 1 or 2's lines; `None` when there are none.
+    pub fn axis(&self, axis: usize) -> Option<&[f64]> {
+        let lines = [&self.x, &self.y, &self.z][axis];
+        (!lines.is_empty()).then_some(lines.as_slice())
+    }
 }
 
 /// The project a job runs: its snapshot, or a copy with other values.
@@ -178,6 +206,7 @@ impl JobSpec {
             part_of: None,
             band: None,
             values: None,
+            mesh_lines: None,
         })
     }
 
@@ -193,6 +222,7 @@ impl JobSpec {
             part_of: self.part_of,
             band: self.band,
             values: self.values.clone(),
+            mesh_lines: self.mesh_lines.clone(),
         }
     }
 
@@ -209,6 +239,7 @@ impl JobSpec {
             part_of: None,
             band: None,
             values: self.values.clone(),
+            mesh_lines: self.mesh_lines.clone(),
         })
     }
 

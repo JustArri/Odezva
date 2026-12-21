@@ -8,7 +8,10 @@ part's box, not over the selection's union. Phase 2's GUI form and phase
 3 (adaptive passes, [Mesh passes](../jobs.md#mesh-passes)) built on
 2026-12-21: a job of its own whose passes raise the settings by a factor
 until the largest |ΔS| from the pass before is within a tolerance, each
-pass's settings written into the setup from the job's details.
+pass's settings written into the setup from the job's details. Phase 4
+(the optimization mesh) built on 2026-12-21 for the 2D and 3D FDTD:
+`fixed_mesh` on an optimization, its points meshed through the start's
+lines ([Keeping the mesh fixed](../project/sweeps-optimizations.md#keeping-the-mesh-fixed)).
 
 The rectilinear meshers size cells by the wavelength in each material,
 put lines at objects' boxes and, since 2026-12-20, refine across curved

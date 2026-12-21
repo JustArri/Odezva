@@ -4998,6 +4998,67 @@ fn speed_bloch_gpu() {
     speed_bloch_of(&Fdtd3dGpu, "fdtd_3d_gpu");
 }
 
+/// With the start's lines kept, a point that moves a block's edge differs
+/// from the start's mesh only around that edge, where a fresh mesh would
+/// shift lines along the whole axis; the start itself meshes as before.
+#[test]
+fn kept_mesh_lines_change_only_around_what_moved() {
+    let mut project = project(("30", "30", "30"), Boundary::Open, Boundary::Open);
+    project
+        .create_parameter("a".into(), String::new(), "12".into())
+        .unwrap();
+    let glass = material(&mut project, "9", "0");
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            glass,
+            cuboid(("6", "6", "6"), ("a", "20", "20")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10"),
+        })
+        .unwrap();
+    let mesh = |a: &str, kept: Option<&crate::jobs::MeshLines>| {
+        let mut spec = JobSpec::new(&project, setup, None).unwrap();
+        spec.values = Some(vec![crate::jobs::ParameterValue {
+            parameter: "a".into(),
+            value: a.into(),
+        }]);
+        spec.mesh_lines = kept.cloned();
+        let mesh =
+            crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+        let axis = |name: &str| real(&mesh.arrays[name].array.data).to_vec();
+        crate::jobs::MeshLines {
+            x: axis("x"),
+            y: axis("y"),
+            z: axis("z"),
+        }
+    };
+    let start = mesh("12", None);
+    assert_eq!(mesh("12", Some(&start)), start);
+
+    let moved = mesh("13.3", Some(&start));
+    assert!(moved.x.iter().any(|&x| (x - 13.3e-3).abs() < 1e-12));
+    assert_eq!(
+        (moved.y.clone(), moved.z.clone()),
+        (start.y.clone(), start.z.clone())
+    );
+    let away = |lines: &[f64]| -> Vec<f64> {
+        lines
+            .iter()
+            .copied()
+            .filter(|&x| !(11.5e-3..14.5e-3).contains(&x))
+            .collect()
+    };
+    assert_eq!(away(&moved.x), away(&start.x));
+    // Without the kept lines the block's other cells shift too.
+    assert_ne!(away(&mesh("13.3", None).x), away(&start.x));
+}
+
 #[test]
 fn a_curved_solid_is_meshed_finer_across_its_axis() {
     // A rod of radius 2 mm along z in 3 mm cells: across it the cells

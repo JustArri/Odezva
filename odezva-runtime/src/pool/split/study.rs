@@ -11,11 +11,11 @@ use super::{
 use crate::{
     events::{Notification, StudyEvaluation},
     jobs::{
-        Job, JobId, JobSpec, JobState, ParameterValue, Phase, Progress,
+        Job, JobId, JobSpec, JobState, MeshLines, ParameterValue, Phase, Progress,
         goals::{Goal, GoalReport, Told},
         optimize::Optimizer,
         solver::check_supported,
-        study::{Evaluation, EvaluationState, Study, StudySpec, Verified},
+        study::{Evaluation, EvaluationState, Search, Study, StudySpec, Verified},
     },
 };
 use chrono::Utc;
@@ -187,6 +187,14 @@ impl JobManager {
             .ok_or_else(|| JobsError::NoSolver(job.solver.clone()))?;
         check_supported(&model, spec.setup, solver)?;
         let slots = self.slots(services, solver)?;
+        let mut spec = spec.clone_spec();
+        if request.fixed_mesh {
+            if !solver.capabilities.fixed_mesh {
+                return Err(failed(format!("{} cannot keep a mesh fixed", solver.name)));
+            }
+            spec.mesh_lines = Some(self.start_mesh(&spec, request.search.as_ref())?);
+        }
+        let spec = &spec;
 
         job.study = true;
         job.parts = Some(Vec::new());
@@ -222,6 +230,33 @@ impl JobManager {
             considered: HashSet::new(),
         };
         self.open_study(job, open, true)
+    }
+
+    /// The mesh lines of `spec` at the search's start, or as it is.
+    fn start_mesh(&self, spec: &JobSpec, search: Option<&Search>) -> Result<MeshLines, JobsError> {
+        let mut start = spec.clone_spec();
+        if let Some(search) = search {
+            start.values = Some(search.values(&search.start()));
+        }
+        let mesh = self.mesh(&start)?;
+        let axis = |name: &str| {
+            mesh.arrays
+                .get(name)
+                .and_then(|array| array.array.data.real_values())
+                .map(|values| values.into_owned())
+                .unwrap_or_default()
+        };
+        let lines = MeshLines {
+            x: axis("x"),
+            y: axis("y"),
+            z: axis("z"),
+        };
+        if (0..3).all(|index| lines.axis(index).is_none()) {
+            return Err(JobsError::Split(
+                "the solver's mesher gives no mesh lines to keep".into(),
+            ));
+        }
+        Ok(lines)
     }
 
     /// The verify spec `fine` checked, with the workers of `services` its

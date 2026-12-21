@@ -1,7 +1,7 @@
 //! The 2D Yee grid: the shared axes ([`odezva_fdtd::grid`]) along x and
 //! z, crossing in rectangular cells, laid out `px + sx · pz`.
 
-pub(super) use odezva_fdtd::grid::{End, Line, LineSettings, Target, mesh_lines};
+pub(super) use odezva_fdtd::grid::{End, Line, LineSettings, Target, fixed_mesh_lines, mesh_lines};
 
 /// The index of an array point: `px + sx · pz`.
 #[derive(Debug, Clone, Copy)]

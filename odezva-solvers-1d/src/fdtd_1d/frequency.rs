@@ -74,6 +74,7 @@ impl Solver for Fdfd1d {
                 diodes: false,
                 simultaneous: false,
                 mesh_rules: false,
+                fixed_mesh: false,
                 boundaries: vec![Boundary::Electric, Boundary::Magnetic, Boundary::Open],
                 shapes: vec![crate::data::object::ShapeKind::Box],
                 excitations: vec![PlaneWave, WaveguidePort],
