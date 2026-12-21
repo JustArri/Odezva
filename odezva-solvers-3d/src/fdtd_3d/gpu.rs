@@ -1966,7 +1966,8 @@ fn shader(spec: ShaderSpec) -> String {
                 let slab = format!("{r}.slab_{lattice}");
                 let place = match axis {
                     0 => format!("{slab} + {count}u * (p.y + SY * p.z)"),
-                    1 => format!("{slab} + {count}u * (p.x + SX * p.z)"),
+                    // Along x within a slab's layer, as the threads run.
+                    1 => format!("p.x + SX * ({slab} + {count}u * p.z)"),
                     _ => format!("p.x + SX * (p.y + SY * {slab})"),
                 };
                 code += &format!(

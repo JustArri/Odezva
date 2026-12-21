@@ -133,6 +133,15 @@ GPU's step from 177 to 141 µs, with the same results to the bit, and an
 18-point study of it from 170 to 142 s. With `ODEZVA_GPU_CHECKED` set, a
 run keeps the checks, to rule out an index out of range.
 
+The absorbing layers' state ψ along y is laid out along x within each
+layer, as the threads run, so that neighboring threads read neighboring
+values. On that tag, whose 24 layers a side hold 7.4 MB of ψ, the step
+went from 141 to 134 µs. Each update then moves some 27 MB in 53 µs,
+about 510 GB/s, against some 620 GB/s that a plain copy reaches on the
+RTX 3090 through WSL: the updates are near the memory's limit. The
+conductors' walls, lossy surfaces, sheets and the recording take 5 to
+9 µs each, mostly what any dispatch costs there.
+
 A flexible-PCB RFID tag (661 k cells, 127 745 steps, a 0.15 ps step set
 by its 50 µm film), alone on the RTX 3090, steps in 29 s at 3.1 billion
 updates a second, the GPU busy the whole time. Of its 227 µs a step, the
