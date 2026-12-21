@@ -48,6 +48,7 @@
     import { isOperand, kindLabel } from '$lib/nodes';
     import { nodeBox } from '$lib/nodeBounds';
     import { isWithin } from '$lib/tree';
+    import { ancestors } from '$lib/transform';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
@@ -1280,7 +1281,7 @@
     let choices = $state<{
         x: number;
         y: number;
-        nodes: { id: number; boolean: boolean }[];
+        nodes: { id: number; boolean: boolean; parent?: boolean }[];
     } | null>(null);
 
     /** Every geometry node under a point, nearest first, each once. */
@@ -1323,6 +1324,21 @@
         return nodes;
     }
 
+    /** Each node followed by the groups that hold it, innermost first, each
+     * once, to be selected as groups. */
+    function withParents(nodes: { id: number; boolean: boolean }[]) {
+        const listed: { id: number; boolean: boolean; parent?: boolean }[] = [];
+        for (const node of nodes) {
+            if (!listed.some((entry) => entry.id === node.id)) listed.push(node);
+            const parent = details.geometry.find((entry) => entry.id === node.id)?.parent;
+            for (const holder of ancestors(details, parent)) {
+                if (!listed.some((entry) => entry.id === holder.id))
+                    listed.push({ id: holder.id, boolean: true, parent: true });
+            }
+        }
+        return listed;
+    }
+
     function choose(node: { id: number; boolean: boolean } | undefined) {
         if (node?.boolean) selectGroup(store.id, node.id);
         else select(store.id, 'geometry', node?.id ?? null);
@@ -1338,7 +1354,7 @@
         holdTimer = setTimeout(() => {
             holdTimer = null;
             if (!down) return;
-            const nodes = nodesAt(at.x, at.y);
+            const nodes = withParents(nodesAt(at.x, at.y));
             if (nodes.length < 2) return;
             const bounds = host.getBoundingClientRect();
             down = null;
@@ -1392,7 +1408,9 @@
             style:top="{at.y + 6}px"
             role="menu"
             aria-label="Pick what lies under the pointer">
-            <span class="text-muted px-2.5 py-1">Under the pointer, nearest first</span>
+            <span class="text-muted px-2.5 py-1">
+                Under the pointer, nearest first, with what holds them
+            </span>
             {#each at.nodes as node (node.id)}
                 {@const info = details.geometry.find((entry) => entry.id === node.id)}
                 <button
@@ -1403,7 +1421,9 @@
                         choose(node);
                         choices = null;
                     }}>
-                    <span class="truncate">{info?.name ?? `node ${node.id}`}</span>
+                    <span class={['truncate', node.parent && 'text-muted pl-2']}>
+                        {node.parent ? 'in ' : ''}{info?.name ?? `node ${node.id}`}
+                    </span>
                     <span class="text-muted ml-auto">
                         {info ? kindLabel(info.kind, details.domain.dimension).toLowerCase() : ''}
                     </span>
