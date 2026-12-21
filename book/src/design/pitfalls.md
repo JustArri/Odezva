@@ -922,3 +922,20 @@ time step of its own.
 
 With both fixes, the 3D runs one at a time and no slivers, 18 points of
 that study took 556 s, 31 s a point, against 93 s a point before.
+
+## A film's line was all that refined the traces
+
+On the RFID tag, the 50 µm polyimide film under the traces put a mesh
+line 50 µm below them, and grading from that cell gave the z cells
+beside the traces 0.05–0.1 mm. Averaging the film into the cells
+instead (`thin_layers`) left z cells of 8.6 mm on each side of 1 mm
+traces, since nothing else refined along a sheet's normal: the port then
+saw 1 + 40j Ω instead of 57 + 106j Ω. Comparing the z lines of the two
+meshes showed it, and so did a run without the film at all. Sheets and
+flat conductors now ask for cells of their narrowest width over
+`sheet_cells` beside them along their normal. With 2, the tag's
+impedance at 866 MHz is 54 + 103j Ω, against 56 + 108j Ω with 8; with 1
+the reactance drops to 97 Ω.
+With thin layers and sheet cells at their defaults, the time step grew
+from 0.148 to 0.316 ps at a similar cell count, and the same 18-point
+study took 195 s, 11 s a point, against 556 s.

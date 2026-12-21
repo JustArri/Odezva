@@ -581,6 +581,19 @@ impl MeshRules {
 }
 
 /// The shapes an outline is made of, inside booleans and beveled ones.
+/// An untransformed box without bevels: a slab along every axis.
+fn is_slab(outline: &crate::data::shapes::Outline) -> bool {
+    use crate::data::{
+        shapes::{Outline, Solid},
+        transform::Affine,
+    };
+    matches!(
+        outline,
+        Outline::Solid { solid: Solid::Box { bevels, .. }, inverse, .. }
+            if *inverse == Affine::IDENTITY && bevels.iter().all(Option::is_none)
+    )
+}
+
 fn shapes_within(outline: &crate::data::shapes::Outline) -> Vec<&crate::data::shapes::Outline> {
     use crate::data::shapes::Outline;
     match outline {
@@ -746,6 +759,28 @@ fn mesh_settings() -> Vec<SettingSpec> {
         .min(0.0, true)
         .grouped("Mesh")
         .described("How many refined cells reach out on each side of a metal edge."),
+        SettingSpec::number(
+            "sheet_cells",
+            "Cells beside sheets",
+            Quantity::Dimensionless,
+            2.0,
+        )
+        .min(0.0, true)
+        .grouped("Mesh")
+        .described(
+            "Along a metal sheet's normal, or a flat conductor's, cells near it no larger \
+                 than its narrowest width divided by this, so the fields beside a trace are \
+                 resolved. 0 leaves them to the rest of the model.",
+        ),
+        SettingSpec::number("thin_layers", "Thin layers", Quantity::Dimensionless, 0.5)
+            .min(0.0, true)
+            .grouped("Mesh")
+            .described(
+                "A dielectric box thinner along an axis than this share of the cells around it \
+                 gets no mesh lines of its own along it; the cells it crosses take its exact \
+                 share of their volume, so a thin film or substrate does not shorten the time \
+                 step. 0 meshes every layer.",
+            ),
         SettingSpec::integer("subpixel", "Subpixel samples", 4)
             .min(1.0, true)
             .max(16.0, true)
@@ -1191,6 +1226,8 @@ impl<'a> Problem<'a> {
         let min_cell_fraction = settings.number("min_cell_fraction");
         let edge_refinement = settings.number("edge_refinement");
         let edge_cells = settings.number("edge_cells").max(0.0);
+        let thin_layers = settings.number("thin_layers").max(0.0);
+        let sheet_cells = settings.number("sheet_cells").max(0.0);
         let mut edges = Edges::new(input, model)?;
         let path_ends = crate::recording::path_ends(model);
         let size_for = |index: f64| C_0 / (max_frequency * index) / cells_per_wavelength;
@@ -1310,6 +1347,44 @@ impl<'a> Problem<'a> {
                     });
                 }
             }
+            // Along a flat conductor's normal, cells near it as fine as
+            // its narrowest width asks: its fringing fields change over
+            // that distance, and no other line need come near its plane.
+            if sheet_cells > 0.0 {
+                let flat = materials
+                    .resistive
+                    .iter()
+                    .zip(&rules.ignored.sheets)
+                    .filter(|&(sheet, &ignored)| !ignored && sheet.axis == axis)
+                    .map(|(sheet, _)| sheet.bounds)
+                    .chain(
+                        materials
+                            .objects
+                            .iter()
+                            .zip(&rules.ignored.objects)
+                            .filter(|&((_, _, material), &ignored)| {
+                                !ignored && materials.media[*material].pec
+                            })
+                            .map(|((_, bounds, _), _)| *bounds),
+                    );
+                for b in flat {
+                    let narrow = (0..3)
+                        .filter(|&a| a != axis)
+                        .map(|a| b[a + 3] - b[a])
+                        .fold(f64::INFINITY, f64::min);
+                    let thick = b[axis + 3] - b[axis];
+                    if !(narrow.is_finite() && narrow > 0.0 && thick < narrow / sheet_cells) {
+                        continue;
+                    }
+                    let size = narrow / sheet_cells;
+                    let reach = edge_cells.max(1.0) * size;
+                    targets.push(Target {
+                        start: (b[axis] - reach).max(start),
+                        end: (b[axis + 3] + reach).min(end),
+                        size,
+                    });
+                }
+            }
             targets.extend(rules.targets(axis, (start, end)));
             breakpoints.extend(edges.breakpoints(axis));
             breakpoints.extend(model.mask_planes.along(axis));
@@ -1330,12 +1405,18 @@ impl<'a> Problem<'a> {
                     breakpoints.push(to[axis]);
                 }
             }
+            // Dielectric slabs, whose faces may give way if they are thin.
+            let mut slabs = Vec::new();
             for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
                 if rules.ignored.objects[index] {
                     continue;
                 }
-                breakpoints.push(bounds[axis]);
-                breakpoints.push(bounds[axis + 3]);
+                if !materials.media[*material].pec && is_slab(outline) {
+                    slabs.push((bounds[axis], bounds[axis + 3]));
+                } else {
+                    breakpoints.push(bounds[axis]);
+                    breakpoints.push(bounds[axis + 3]);
+                }
                 // A boolean's shapes' own faces, too, beveled or not.
                 let shapes = shapes_within(outline);
                 if shapes.len() > 1 {
@@ -1372,6 +1453,15 @@ impl<'a> Problem<'a> {
                         end: bounds[axis + 3].min(end),
                         size: size_for(medium.max_index),
                     });
+                }
+            }
+            // A slab thinner than the cells around it gets no lines of its
+            // own: the cells it crosses average it exactly.
+            for (low, high) in slabs {
+                let around =
+                    odezva_fdtd::grid::allowed(&targets, &line_settings, (low + high) / 2.0);
+                if high - low >= thin_layers * around {
+                    breakpoints.extend([low, high]);
                 }
             }
             match input.mesh_lines.and_then(|kept| kept.axis(axis)) {

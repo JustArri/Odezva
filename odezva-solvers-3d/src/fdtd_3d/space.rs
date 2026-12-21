@@ -552,6 +552,7 @@ impl Space {
         });
         let mut regions = Regions::new(materials);
         regions.shears = Shear::of_model(input.model, &extent);
+        regions.cut(lines);
         // Each z plane's components on a task of its own, their places
         // first in the plane's own list of entries, whose entry 0 is the
         // table's; the table merges the lists after, in order.
@@ -938,6 +939,11 @@ struct Regions<'a> {
     filled: Vec<Option<[f64; 6]>>,
     /// Beyond tilted ports' faces.
     shears: Vec<Shear>,
+    /// Per axis, the faces of untransformed boxes that lie off the mesh
+    /// lines, such as a thin layer's, sorted, with the box: a dual cell
+    /// they cross is sampled on each side of them alike, so that a layer
+    /// far thinner than the cell takes its exact share.
+    cuts: [Vec<(f64, [f64; 6])>; 3],
 }
 
 impl<'a> Regions<'a> {
@@ -972,7 +978,54 @@ impl<'a> Regions<'a> {
             materials,
             filled,
             shears: Vec::new(),
+            cuts: Default::default(),
         }
+    }
+
+    fn cut(&mut self, lines: &[Line; 3]) {
+        for (axis, line) in lines.iter().enumerate() {
+            let smallest = line.h.iter().copied().fold(f64::INFINITY, f64::min);
+            let on_line = |x: f64| {
+                let at = line.nodes.partition_point(|&node| node < x);
+                [at.checked_sub(1), Some(at)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|k| line.nodes.get(k))
+                    .any(|&node| (node - x).abs() <= 1e-6 * smallest)
+            };
+            let mut cuts: Vec<(f64, [f64; 6])> = self
+                .materials
+                .objects
+                .iter()
+                .zip(&self.filled)
+                .filter_map(|((_, b, _), filled)| filled.map(|_| *b))
+                .flat_map(|b| [(b[axis], b), (b[axis + 3], b)])
+                .filter(|&(x, _)| !on_line(x))
+                .collect();
+            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            self.cuts[axis] = cuts;
+        }
+    }
+
+    /// The fractions of `span` along `axis` where cuts of boxes reaching
+    /// into the whole span lie strictly inside it.
+    fn cuts_within(&self, axis: usize, span: &[[f64; 2]; 3]) -> Vec<f64> {
+        let [low, high] = span[axis];
+        if high <= low {
+            return Vec::new();
+        }
+        let cuts = &self.cuts[axis];
+        let from = cuts.partition_point(|&(x, _)| x <= low);
+        cuts[from..]
+            .iter()
+            .take_while(|&&(x, _)| x < high)
+            .filter(|(_, b)| {
+                (0..3)
+                    .filter(|&a| a != axis)
+                    .all(|a| b[a] <= span[a][1] && b[a + 3] >= span[a][0])
+            })
+            .map(|&(x, _)| (x - low) / (high - low))
+            .collect()
     }
 
     /// The material [`Materials::at`] finds at every point whose
@@ -1077,54 +1130,69 @@ fn point_fill(
     let bounds = [
         span[0][0], span[1][0], span[2][0], span[0][1], span[1][1], span[2][1],
     ];
-    let mixed = materials.touched(bounds) && {
-        let ranges: [[f64; 2]; 3] = std::array::from_fn(|a| {
-            let [x0, x1, x2] = PROBES.map(|f| at([f; 3])[a]);
-            [x0.min(x1).min(x2), x0.max(x1).max(x2)]
+    let cuts: [Vec<f64>; 3] = std::array::from_fn(|a| regions.cuts_within(a, &span));
+    let mixed = materials.touched(bounds)
+        && (cuts.iter().any(|c| !c.is_empty()) || {
+            let ranges: [[f64; 2]; 3] = std::array::from_fn(|a| {
+                let [x0, x1, x2] = PROBES.map(|f| at([f; 3])[a]);
+                [x0.min(x1).min(x2), x0.max(x1).max(x2)]
+            });
+            match regions.filled(ranges) {
+                Some(material) => material != own,
+                None => PROBES.into_iter().any(|fz| {
+                    PROBES.into_iter().any(|fy| {
+                        PROBES
+                            .into_iter()
+                            .any(|fx| materials.at(at([fx, fy, fz])) != own)
+                    })
+                }),
+            }
         });
-        match regions.filled(ranges) {
-            Some(material) => material != own,
-            None => PROBES.into_iter().any(|fz| {
-                PROBES.into_iter().any(|fy| {
-                    PROBES
-                        .into_iter()
-                        .any(|fx| materials.at(at([fx, fy, fz])) != own)
-                })
-            }),
-        }
-    };
-    if !mixed || subpixel == 1 {
+    // A layer between mesh lines would vanish without samples.
+    if !mixed || (subpixel == 1 && cuts.iter().all(Vec::is_empty)) {
         return (alone(own), position, side);
     }
-    // Subpixel samples over the dual cell; conductors left out. The
-    // interface's normal points from the cell's middle towards where its
-    // own material gathers.
-    let mut counts: Vec<(usize, usize)> = Vec::new();
-    let mut count = 0usize;
-    let mut normal = [0.0; 3];
+    // Subpixel samples over the dual cell, weighed by the length each
+    // stands for along each axis, between the cuts alike; conductors left
+    // out. The interface's normal points from the cell's middle towards
+    // where its own material gathers.
     let s = subpixel as f64;
-    for kz in 0..subpixel {
-        for ky in 0..subpixel {
-            for kx in 0..subpixel {
-                let f = [kx, ky, kz].map(|k| (k as f64 + 0.5) / s);
+    let samples: [Vec<(f64, f64)>; 3] = std::array::from_fn(|a| {
+        let mut ends = vec![0.0];
+        ends.extend(&cuts[a]);
+        ends.push(1.0);
+        ends.windows(2)
+            .flat_map(|pair| {
+                let (from, length) = (pair[0], pair[1] - pair[0]);
+                (0..subpixel).map(move |k| (from + (k as f64 + 0.5) / s * length, length / s))
+            })
+            .collect()
+    });
+    let mut counts: Vec<(usize, f64)> = Vec::new();
+    let mut count = 0.0;
+    let mut normal = [0.0; 3];
+    for &(fz, wz) in &samples[2] {
+        for &(fy, wy) in &samples[1] {
+            for &(fx, wx) in &samples[0] {
+                let (f, weight) = ([fx, fy, fz], wx * wy * wz);
                 let material = materials.at(at(f));
                 if material == own {
                     for a in 0..3 {
-                        normal[a] += f[a] - 0.5;
+                        normal[a] += weight * (f[a] - 0.5);
                     }
                 }
                 if pec(material) {
                     continue;
                 }
                 match counts.iter_mut().find(|(m, _)| *m == material) {
-                    Some((_, n)) => *n += 1,
-                    None => counts.push((material, 1)),
+                    Some((_, n)) => *n += weight,
+                    None => counts.push((material, weight)),
                 }
-                count += 1;
+                count += weight;
             }
         }
     }
-    if count == 0 {
+    if count <= 0.0 {
         return (alone(own), position, side);
     }
     // In each axis' own units, so cells of any shape weigh alike.
@@ -1137,7 +1205,7 @@ fn point_fill(
     };
     let shares = counts
         .into_iter()
-        .map(|(material, n)| (material, n as f64 / count as f64))
+        .map(|(material, n)| (material, n / count))
         .collect();
     (Fill::Mixed { shares, across }, position, side)
 }
