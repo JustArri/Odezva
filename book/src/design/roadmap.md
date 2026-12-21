@@ -345,6 +345,12 @@ Left from the [conversion results](conversion.md):
   texts, the paragraphs under form sections and long tooltips, become
   links into this book, which the GUI serves and shows itself, so that
   each thing is explained once and stays current.
+- **Viewport renderers** (asked 2026-12-21): saved in the project, each
+  a prepared view (what is shown: section, geometry, mesh plane, fields
+  or results, the camera with its projection, the toggles) with an
+  image's resolution and format, which takes a picture of that view.
+  Anyone who opens the project can run one, or all of them in one go,
+  from the GUI or through the API, for reports and for agents.
 - **GPU acceleration** for 2D and 3D: done. Proposed as one solver program per
   kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
   ([design](acceleration.md)); `fdtd_2d_gpu` is built
