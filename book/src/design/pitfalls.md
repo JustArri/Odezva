@@ -939,3 +939,15 @@ the reactance drops to 97 Ω.
 With thin layers and sheet cells at their defaults, the time step grew
 from 0.148 to 0.316 ps at a similar cell count, and the same 18-point
 study took 195 s, 11 s a point, against 556 s.
+
+## Specks on a face that lies on the mesh plane
+
+With the mesh shown, the 3D view cuts away the half of the model on the
+camera's side of the mesh plane. A face lying on the plane itself, such
+as a board's top under its traces, was kept by a slack of a millionth of
+a unit, and the clipping test's float error, which grows with distance
+from the camera and differs between GPUs, cut it in dark specks that
+crawled as the view turned. The slack is now 10⁻⁴ of the model's size,
+but never more than a tenth of the nearest mesh line's distance, so that
+nothing beyond the next cell comes back.
+

@@ -167,7 +167,14 @@
         // Kept: the side away from the camera, and the plane itself.
         const side = camera.position.getComponent(n) >= at ? -1 : 1;
         const normal = new THREE.Vector3().setComponent(n, side);
-        const slack = 1e-6 * Math.max(1, Math.abs(at));
+        // Faces lying on the plane, such as a board's under its traces, stay
+        // whole: float error at the cut would clip them in specks.
+        const box = extent?.outer;
+        const span = box ? Math.max(...[0, 1, 2].map((i) => box.max[i] - box.min[i])) : 1;
+        const near = mesh.lines[n]
+            .filter((line) => line !== at)
+            .reduce((gap, line) => Math.min(gap, Math.abs(line - at)), Infinity);
+        const slack = Math.min(1e-4 * Math.max(span, Math.abs(at)), 0.1 * near);
         return [new THREE.Plane(normal, -side * at + slack)];
     }
 
