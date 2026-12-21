@@ -315,7 +315,13 @@ fn solve(
             .unwrap_or_else(|_| Err("opening the GPU failed".into()))
     });
     let problem = problem.map_err(SolverError::Failed)?;
+    if problem.outer.is_some() && matches!(device, Device::Gpu) {
+        return Err(SolverError::Failed(
+            "subgridding runs on the CPU solver for now".into(),
+        ));
+    }
     let mut results = Results::default();
+    results.warnings.extend(problem.notes.clone());
     results.warnings.extend(problem.ports.warnings.clone());
     results.warnings.extend(problem.edges.notes.clone());
     for wire in &input.model.wires {
@@ -798,6 +804,27 @@ fn mesh_settings() -> Vec<SettingSpec> {
 fn settings() -> Vec<SettingSpec> {
     let mut settings = mesh_settings();
     settings.extend([
+        SettingSpec::integer("subgrid_ratio", "Subgrid ratio", 0)
+            .min(0.0, true)
+            .max(5.0, true)
+            .grouped("Subgridding")
+            .described(
+                "Off at 0 or 1. Otherwise the model's cells form a fine box in a coarse grid, whose \
+                 cells group up to this many fine ones per axis, no larger than the background \
+                 asks: the lines the model needs no longer run through the whole domain. On the \
+                 CPU, with discrete ports, elements, probes, voltages, currents and monitors \
+                 with regions, all inside the box.",
+            ),
+        SettingSpec::number(
+            "subgrid_margin",
+            "Subgrid margin",
+            Quantity::Dimensionless,
+            2.0,
+        )
+        .min(0.0, true)
+        .max(10.0, true)
+        .grouped("Subgridding")
+        .described("How far the fine box reaches past the model, in the background's cells."),
         SettingSpec::integer("pml_cells", "PML cells", 12)
             .min(4.0, true)
             .max(100.0, true)
@@ -1048,6 +1075,9 @@ struct Problem<'a> {
     edges: Edges,
     /// What ports solve their modes at and over, Hz.
     port_settings: (f64, usize, (f64, f64)),
+    /// With subgridding, the coarse grid around `space`, the fine box.
+    outer: Option<subgrid::coupling::Outer>,
+    notes: Vec<String>,
 }
 
 /// One run: which terminal (or none, for the simultaneous run), its
@@ -1207,7 +1237,7 @@ impl<'a> Problem<'a> {
                 2.0 * longest_signal + SAMPLED_TRANSITS * diagonal / C_0
             }
         };
-        let materials = Materials::new(
+        let mut materials = Materials::new(
             input,
             model,
             [
@@ -1487,6 +1517,33 @@ impl<'a> Problem<'a> {
             axes.push(Line::new(&lines(axis)?, [low, high].map(End::from), pml));
         }
         let lines: [Line; 3] = axes.try_into().expect("three axes");
+        let ratio = settings.integer("subgrid_ratio").max(0) as usize;
+        let mut notes = Vec::new();
+        let boxed = if ratio > 1 {
+            subgrid::refuse(model, &materials)?;
+            let reach = subgrid::reach(model, &materials, &edges, &path_ends);
+            let margin = settings.number("subgrid_margin").max(0.0) * near;
+            match subgrid::boxed(
+                &lines,
+                reach,
+                margin,
+                (near, near * max_cell_far),
+                ratio,
+                &line_settings,
+            ) {
+                Ok(boxed) => Some(boxed),
+                Err(why) => {
+                    notes.push(format!("not subgridded: {why}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (lines, coarse_lines) = match boxed {
+            Some(boxed) => (boxed.fine, Some((boxed.coarse, boxed.origin, boxed.extent))),
+            None => (lines, None),
+        };
         let threads = match settings.integer("threads") {
             0 => None,
             n => Some(n.max(1) as usize),
@@ -1496,34 +1553,50 @@ impl<'a> Problem<'a> {
         } else {
             max_frequency / 2.0
         };
-        let mut space = Space::new(
-            input,
-            lines,
-            &materials,
-            &SpaceSettings {
-                subpixel: settings.integer("subpixel").max(1) as usize,
-                threads,
-                pml_shift_frequency: if start > 0.0 {
-                    start / 10.0
-                } else {
-                    max_frequency / 1000.0
-                },
-                max_frequency,
-                lossy: input
-                    .model
-                    .outputs
-                    .iter()
-                    .any(|output| matches!(output.kind, OutputKind::EnergyBalance {})),
-                // A Bloch-periodic run's fields that are evanescent along
-                // the normal grow in a CPML alone.
-                pml_loss: if crosses_periodic_faces(model) {
-                    PML_LOSS
-                } else {
-                    0.0
-                },
+        let space_settings = SpaceSettings {
+            subpixel: settings.integer("subpixel").max(1) as usize,
+            threads,
+            pml_shift_frequency: if start > 0.0 {
+                start / 10.0
+            } else {
+                max_frequency / 1000.0
             },
-            COURANT,
-        )?;
+            max_frequency,
+            lossy: input
+                .model
+                .outputs
+                .iter()
+                .any(|output| matches!(output.kind, OutputKind::EnergyBalance {})),
+            // A Bloch-periodic run's fields that are evanescent along
+            // the normal grow in a CPML alone.
+            pml_loss: if crosses_periodic_faces(model) {
+                PML_LOSS
+            } else {
+                0.0
+            },
+        };
+        let mut space = Space::new(input, lines, &materials, &space_settings, COURANT)?;
+        let outer = match coarse_lines {
+            Some((coarse, origin, extent)) => {
+                let outer = subgrid::outer(
+                    input,
+                    &space,
+                    coarse,
+                    (origin, extent),
+                    &mut materials,
+                    &space_settings,
+                )?;
+                let note = format!(
+                    "subgridded: a fine box of {} points in a coarse grid of {}",
+                    space.points(),
+                    outer.points()
+                );
+                tracing::info!("{note}; {}", outer.describe());
+                notes.push(note);
+                Some(outer)
+            }
+            None => None,
+        };
         edges.attach(&mut space, &materials)?;
         let frame = Frame::new(&space);
         let corrections = Corrections::new(&space, &frame);
@@ -1572,6 +1645,8 @@ impl<'a> Problem<'a> {
             ports,
             edges,
             port_settings: (mode_frequency, samples, (start, end)),
+            outer,
+            notes,
         })
     }
 
@@ -2268,9 +2343,13 @@ impl<'a> Problem<'a> {
             .filter(|medium| !medium.pec)
             .map(|medium| medium.speed())
             .fold(f64::INFINITY, f64::min);
+        let domain = self
+            .outer
+            .as_ref()
+            .map_or(lines, |outer| &outer.space.lines);
         let diagonal = (0..3)
             .map(|axis| {
-                let line = &lines[axis];
+                let line = &domain[axis];
                 (line.nodes[line.last] - line.nodes[line.first]).powi(2)
             })
             .sum::<f64>()
@@ -2318,6 +2397,16 @@ impl<'a> Problem<'a> {
         };
         let mut fields = Fields::new(space, precision);
         let mut general = General::new(input, space, &self.materials).map_err(failed)?;
+        let mut outer_run = match &self.outer {
+            Some(outer) => {
+                Some(outer.run(General::new(input, &outer.space, &self.materials).map_err(failed)?))
+            }
+            None => None,
+        };
+        let outer_energy = |run: &Option<subgrid::coupling::OuterRun>| match (&self.outer, run) {
+            (Some(outer), Some(run)) => outer.energy(run),
+            _ => 0.0,
+        };
         let mut wall_state = space.walls.state();
         // A Bloch-periodic run's imaginary part, stepped beside the real.
         let mut imaginary = match bloch {
@@ -2688,6 +2777,9 @@ impl<'a> Problem<'a> {
                         }
                     })
                     .map_err(failed)?;
+                if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
+                    outer.step_h(run).map_err(failed)?;
+                }
                 if let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
                     part.general
                         .half_step(space, &self.materials, time - dt / 2.0)
@@ -2733,6 +2825,9 @@ impl<'a> Problem<'a> {
                         }
                     })
                     .map_err(failed)?;
+                if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
+                    outer.step_e(run, &mut fields).map_err(failed)?;
+                }
                 if let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
                     part.general
                         .whole_step(space, &self.materials, time)
@@ -2803,6 +2898,7 @@ impl<'a> Problem<'a> {
                         .expect("a batch sums the energy at each check"),
                     None => fields.energy(space, &general),
                 } + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields))
+                    + outer_energy(&outer_run)
                     // The GPU's energy holds both parts.
                     + imaginary
                         .as_ref()
@@ -2842,7 +2938,8 @@ impl<'a> Problem<'a> {
                             .energy(n)
                             .expect("a batch sums the energy where it ends"),
                         None => fields.energy(space, &general),
-                    } + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields));
+                    } + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields))
+                        + outer_energy(&outer_run);
                     break;
                 } else {
                     next_check = n + 1 + check_every.max(since / 4).max(affordable);

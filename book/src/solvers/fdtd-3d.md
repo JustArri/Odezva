@@ -39,6 +39,8 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `thin_layers` | Mesh | a number ≥ 0: a dielectric box thinner along an axis than this share of the cells around it gets no lines along it and is averaged into them; 0 meshes every layer | 0.5 |
 | `subpixel` | Mesh | 1 to 16: samples per axis over a dual cell where materials meet; 1 staircases | 4 |
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
+| `subgrid_ratio` | Subgridding | 0 to 5: up to how many fine cells a coarse cell groups per axis around the model's fine box; 0 or 1 off | 0 |
+| `subgrid_margin` | Subgridding | 0 to 10: how far the fine box reaches past the model, in the background's cells | 2 |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
 | `level_db` | Stop | negative dB: the energy decay that stops a run | −40 |
 | `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop once the spectra, completed from the modes their signals ring with, settle | `off` |
@@ -420,6 +422,54 @@ The tests compare against analytic answers:
   lossy stretch the balance closes to 10⁻³ and the absorbed power is
   what the S-parameters miss within 10⁻³;
 - port signals carry a pulse through a straight guide with its peak.
+
+## Subgridding
+
+A rectilinear mesh runs each line the model needs through the whole
+domain, so a small model fills whole slabs of it with fine cells. With
+`subgrid_ratio` above 1 the CPU solver steps the model in a fine box
+inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
+
+1. The mesh is meshed as above. The box spans every object not of the
+   background's material, the sheets, wires, elements and discrete
+   ports, and the outputs' points and regions, widened by
+   `subgrid_margin` cells of the background's size. Inside it the fine
+   lines stay.
+2. The coarse grid groups the box's lines, up to `subgrid_ratio` fine
+   cells per coarse cell and no larger than the background's cell, so
+   each coarse line inside the box is a fine line too; outside it, it
+   meshes anew, grading up from the box's coarse cells. It holds the
+   background, the PML and the domain's faces; the model's objects are
+   left out of it.
+3. Fine E on the box's surface is interpolated from the coarse E there;
+   a coarse E of the surface takes its update from the coarse H outside
+   and the fine H inside, the transpose of the interpolation, with the
+   fine edges' masses lumped onto it. The two grids keep one energy and
+   step at the fine grid's time step, which the coupling keeps stable.
+
+The run notes `subgridded: a fine box of … points in a coarse grid of
+…`, or why it was not (`not subgridded: the model with its margin
+reaches the domain's faces along x`: then it runs on the full mesh).
+Plane waves, waveguide ports, far fields, energy balances, monitors of
+the whole domain, periodic faces and a conducting or varying background
+are refused, and so is the GPU: the coarse grid does not carry them yet.
+The mesh answer gives the fine box's mesh.
+
+On the slow point of the RFID tag's study (442 k points, about 40 000
+steps, 32 threads):
+
+| | Points | Time | Lowest \|S₁₁\| | Largest change of S₁₁, 840–940 MHz |
+|---|---|---|---|---|
+| full mesh | 442 k | 71 s | 806 MHz | |
+| ratio 2 | 54 k + 196 k | 52 s | 806 MHz | 0.004 |
+| ratio 3 | 54 k + 133 k | 44 s | 804 MHz | 0.008 |
+| ratio 4 | 54 k + 115 k | 41 s | 804 MHz | 0.010 |
+| ratio 4, margin 2 | | 43 s | 806 MHz | 0.001 |
+| ratio 5 | | 40 s | 804 MHz | 0.008 |
+
+(The first rows ran with a margin of 1; the spectra are 2 MHz apart.)
+The fast point runs in 26 s instead of 43 s. The coarse grid's time
+goes mostly to its PML, which is most of its points.
 
 ## Speed
 

@@ -4,8 +4,9 @@ Status: proposed on 2026-12-21 at the user's request ("let's start with
 recommendations from yesterday"), following the verdict of the
 [FIT experiment](fit-subgridding.md): subgridded blocks inside the 3D
 FDTD, each a structured stencil, coupled at the box faces by the
-experiment's constrained interpolation; local time steps later. Phase 1
-is built: see [phase 1 as built](#phase-1-as-built).
+experiment's constrained interpolation; local time steps later. Phases
+1 and 2 are built: see [phase 1 as built](#phase-1-as-built) and
+[phase 2 as built](#phase-2-as-built).
 
 ## Why
 
@@ -152,6 +153,51 @@ the fine cells'), and brings a block's resonance within 10 % of the
 fine grid's from the coarse grid's error. The empty cavity moves by
 0.08 %: the interface's interpolation is first order, the price of
 energy conservation, as the FIT experiment found.
+
+## Phase 2 as built
+
+The CPU solver subgrids when `subgrid_ratio` is above 1
+([solver](../solvers/fdtd-3d.md#subgridding)). Where it differs from
+the plan above:
+
+- **The fine box is the solver's own grid.** The problem's `Space` is
+  the box, meshed with the model's lines and held at E = 0 on its faces
+  like electric walls, so every feature (conformal walls, sheets, wires,
+  elements, discrete ports, probes, monitors) runs on it unchanged. The
+  coarse grid is a second `Space`, built from the same materials with
+  the model's objects set aside, which brings its PML and its faces as
+  any grid's. `subgrid::coupling::Outer` holds it and the coupling.
+- **The coupling in E and H.** In the solver's terms the interpolation
+  is E_fine = Σ w E_coarse (bilinear across the coarse edge, constant
+  along it), since the voltages' weights carry the edges' lengths. A
+  coarse E of the surface is stepped anew after the coarse update, from
+  its value before it: Δt / (M l) times the coarse H outside and the
+  fine H around the fine edges it feeds, each times its dual length (a
+  fine face in the surface reaches half its fine cell in and half the
+  coarse cell out). The coarse H the box covers and the coarse E inside
+  it are held at 0. The lists are flat rows, run over the pool's
+  threads: on the RFID tag they take 2 s of 42.
+- **Box and lines.** The box spans the model's objects but those of
+  the background's material (a project's vacuum filler would otherwise
+  span the domain), its sheets, wires, elements and ports, and the
+  outputs' points and regions, widened by `subgrid_margin` background
+  cells. Inside it the coarse lines group the fine ones greedily, up to
+  `ratio` fine cells and no larger than the background's cell, so the
+  ratio varies where the fine cells are already large; the coupling
+  takes any nesting, from the lines' positions. Outside, the coarse
+  lines are meshed anew from the box's face cells up.
+- **The time step** is the fine box's; the coarse grid is built with
+  the Courant number that gives it the same.
+- **Recording** reads the fine box only; the coarse grid adds its
+  energy to the decay criterion.
+
+On the RFID tag the full mesh's 442 k points become a fine box of 54 k
+and a coarse grid of 115 k at ratio 4, and the run takes 41 s instead of
+71 s. The steps no longer cost what the cells say: the coarse grid is
+mostly PML (24 of its 61 lines along x), which costs more per point,
+and its update takes 24 s against the box's 13. With a margin of 2 cells
+the tag's resonance and S₁₁ agree with the full mesh's (S₁₁ within
+0.001); with 1, 2 MHz lower.
 
 ## Choices
 

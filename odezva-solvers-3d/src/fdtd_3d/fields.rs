@@ -131,6 +131,12 @@ macro_rules! arrays {
     };
 }
 
+/// What reads and writes a whole array of fields in either precision.
+pub(super) trait Visit {
+    type Out;
+    fn visit<T: Real>(self, values: &mut [T]) -> Self::Out;
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Fields {
     storage: Storage,
@@ -251,6 +257,11 @@ impl Fields {
     #[inline]
     pub fn add_at(&mut self, component: Component, index: usize, value: f64) {
         self.add(component.index() * self.size + index, value);
+    }
+
+    /// Hands the whole array, in its precision, to `visit`.
+    pub fn visit<V: Visit>(&mut self, visit: V) -> V::Out {
+        arrays!(&mut self.storage, arrays => visit.visit(&mut arrays.f))
     }
 
     /// The whole array in double precision, which a GPU's run keeps on
