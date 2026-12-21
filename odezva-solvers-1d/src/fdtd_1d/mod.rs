@@ -166,6 +166,7 @@ impl Solver for Fdtd1d {
             settings: settings(),
             diagnostics: [diagnose::specs(), recording::diagnostics()].concat(),
             mesher: Some(MESHER.into()),
+            gpu: crate::data::capability::GpuUse::None,
         }
     }
 

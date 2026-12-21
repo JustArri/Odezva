@@ -192,6 +192,7 @@ impl Solver for Fdtd2d {
             ]
             .concat(),
             mesher: Some(MESHER.into()),
+            gpu: crate::data::capability::GpuUse::None,
         }
     }
 
@@ -239,6 +240,7 @@ impl Solver for Fdtd2dGpu {
 
         let mut info = Fdtd2d.info();
         info.id = "fdtd_2d_gpu".into();
+        info.gpu = crate::data::capability::GpuUse::Shared;
         info.name = "2D FDTD (GPU)".into();
         info.description = "The 2D FDTD with its fields stepped on a GPU in single precision, \
             through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \

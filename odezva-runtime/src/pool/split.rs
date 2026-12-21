@@ -212,6 +212,7 @@ impl JobManager {
                 Active {
                     job: job.clone(),
                     cancel: cancel.clone(),
+                    gpu: None,
                 },
             );
         }

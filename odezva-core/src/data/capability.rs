@@ -120,6 +120,32 @@ pub struct SolverInfo {
     /// one; its settings are among the solver's.
     #[serde(default)]
     pub mesher: Option<String>,
+
+    /// Whether its runs step on a GPU, and whether they fill it.
+    #[serde(default, skip_serializing_if = "GpuUse::is_none")]
+    pub gpu: GpuUse,
+}
+
+/// How a solver's runs use a GPU, for a job service to schedule them.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuUse {
+    /// They run on the CPU.
+    #[default]
+    None,
+    /// They leave the GPU idle between their many small dispatches, so
+    /// several runs share one well.
+    Shared,
+    /// One run fills the GPU, and runs that share it are slower in all: a
+    /// job service runs one at a time on each GPU.
+    Whole,
+}
+
+impl GpuUse {
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 /// A mesher as it describes itself: what discretizes a structure for one or

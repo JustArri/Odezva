@@ -21,7 +21,7 @@ use crate::{
 use chrono::Utc;
 use odezva_core::{
     data::{
-        capability::{MesherInfo, SolverInfo},
+        capability::{GpuUse, MesherInfo, SolverInfo},
         model::ModelIssue,
     },
     jobs::results::{Array, DiagnosticResult},
@@ -93,6 +93,9 @@ pub enum JobsError {
 struct Active {
     job: Job,
     cancel: Arc<AtomicBool>,
+    /// While it runs on a GPU: that GPU, as its worker names it, and how
+    /// the job uses it.
+    gpu: Option<(String, GpuUse)>,
 }
 
 #[derive(Default)]
@@ -389,13 +392,15 @@ impl JobManager {
             Active {
                 job: job.clone(),
                 cancel: Arc::default(),
+                gpu: None,
             },
         );
         // Published under the lock: a worker needs it to start the job, so
         // the queued event always comes before the running one.
         self.publish_job(&job);
         drop(queue);
-        self.available.notify_one();
+        // Not every worker may take it: one whose GPU is busy waits on.
+        self.available.notify_all();
         Ok(job)
     }
 
@@ -542,21 +547,63 @@ impl JobManager {
     }
 
     fn work(&self, index: usize) {
-        while let Some((job, cancel)) = self.next_job() {
+        while let Some((job, cancel)) = self.next_job(index) {
             self.run(job, cancel, index);
         }
     }
 
-    /// Waits for the next queued job and marks it running; `None` when
-    /// stopping.
-    fn next_job(&self) -> Option<(Job, Arc<AtomicBool>)> {
+    /// How a job's runs use a GPU: as its solver's do; a combination runs
+    /// none.
+    fn gpu_use(&self, job: &Job) -> GpuUse {
+        if job.combination.is_some() {
+            return GpuUse::None;
+        }
+        self.infos
+            .iter()
+            .find(|info| info.id == job.solver)
+            .map_or(GpuUse::None, |info| info.gpu)
+    }
+
+    /// Waits for the next queued job worker `index` may run and marks it
+    /// running; `None` when stopping. A job whose runs fill a GPU waits
+    /// until the worker's GPU runs nothing, and keeps its place: no GPU
+    /// job queued after it starts on that GPU first.
+    fn next_job(&self, index: usize) -> Option<(Job, Arc<AtomicBool>)> {
         let mut queue = self.queue.lock().unwrap();
         loop {
             if queue.stopping {
                 return None;
             }
-            if let Some(id) = queue.waiting.pop_front() {
+            // Workers without a GPU set all step on the solvers' choice:
+            // one GPU.
+            let gpu = self.gpu(index).unwrap_or_default();
+            let running: Vec<GpuUse> = queue
+                .active
+                .values()
+                .filter_map(|active| active.gpu.as_ref())
+                .filter(|(name, _)| *name == gpu)
+                .map(|&(_, used)| used)
+                .collect();
+            let whole = running.contains(&GpuUse::Whole);
+            let mut held = false;
+            let next =
+                queue
+                    .waiting
+                    .iter()
+                    .position(|id| match self.gpu_use(&queue.active[id].job) {
+                        GpuUse::None => true,
+                        _ if held => false,
+                        GpuUse::Shared => !whole,
+                        GpuUse::Whole if running.is_empty() => true,
+                        GpuUse::Whole => {
+                            held = true;
+                            false
+                        }
+                    });
+            if let Some(id) = next.and_then(|at| queue.waiting.remove(at)) {
                 let active = queue.active.get_mut(&id).expect("waiting jobs are active");
+                let used = self.gpu_use(&active.job);
+                active.gpu = (used != GpuUse::None).then(|| (gpu.clone(), used));
                 active.job.state = JobState::Running {
                     started_at: Utc::now(),
                     progress: Progress::new(Phase::Preparing),
@@ -592,6 +639,8 @@ impl JobManager {
         self.save(&job);
         self.queue.lock().unwrap().active.remove(&job.id);
         self.publish_job(&job);
+        // Its GPU may be free for a job that waits for it whole.
+        self.available.notify_all();
     }
 
     /// Loads the spec, runs the solver and saves the results.
@@ -1072,6 +1121,92 @@ mod tests {
                 .push(context.gpu().map(str::to_owned));
             self.solver.run(input, context)
         }
+    }
+
+    /// The test solver as a GPU solver of `gpu` use, counting the most of
+    /// its runs at once.
+    struct Counting {
+        solver: TestSolver,
+        gpu: GpuUse,
+        running: Arc<std::sync::atomic::AtomicUsize>,
+        most: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Solver for Counting {
+        fn info(&self) -> SolverInfo {
+            SolverInfo {
+                gpu: self.gpu,
+                ..self.solver.info()
+            }
+        }
+
+        fn run(
+            &self,
+            input: &odezva_solver::jobs::solver::SolverInput,
+            context: &mut RunContext,
+        ) -> Result<
+            odezva_core::jobs::results::Results<Array>,
+            odezva_solver::jobs::solver::SolverError,
+        > {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.running.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(now, SeqCst);
+            let result = self.solver.run(input, context);
+            self.running.fetch_sub(1, SeqCst);
+            result
+        }
+    }
+
+    /// The most runs at once of three jobs on `workers` workers stepping on
+    /// `gpus`, of a solver of `gpu` use.
+    fn most_at_once(gpu: GpuUse, workers: usize, gpus: &[&str]) -> usize {
+        let root = std::env::temp_dir().join(format!("odezva-app-jobs-{}", uuid::Uuid::new_v4()));
+        let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let solver = Counting {
+            solver: TestSolver::new(TestKind::TimeDomain)
+                .with_step_delay(Duration::from_millis(20)),
+            gpu,
+            running: Arc::default(),
+            most: most.clone(),
+        };
+        let (notifications, events) = broadcast::channel(1024);
+        let manager = JobManager::start(
+            JobStore::open(&root).unwrap(),
+            vec![Arc::new(solver)],
+            workers,
+            notifications,
+        )
+        .unwrap();
+        let fixture = Fixture {
+            root,
+            manager,
+            events,
+        };
+        let manager = &fixture.manager;
+        manager.set_gpus(gpus.iter().map(|&gpu| gpu.into()).collect());
+        let project = project();
+        let jobs: Vec<Job> = (0..3).map(|_| submit(manager, &project)).collect();
+        for job in jobs {
+            let job = wait(manager, job.id, ended);
+            assert!(
+                matches!(job.state, JobState::Finished { .. }),
+                "{:?}",
+                job.state
+            );
+        }
+        most.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn runs_that_fill_a_gpu_take_it_one_at_a_time() {
+        // Three workers on one GPU, named or the solvers' own.
+        assert_eq!(most_at_once(GpuUse::Whole, 3, &["3090"; 3]), 1);
+        assert_eq!(most_at_once(GpuUse::Whole, 3, &[]), 1);
+        // One on each of two GPUs.
+        assert_eq!(most_at_once(GpuUse::Whole, 3, &["0", "1", "0"]), 2);
+        // Runs that share a GPU, and CPU runs, use every worker.
+        assert_eq!(most_at_once(GpuUse::Shared, 3, &["3090"; 3]), 3);
+        assert_eq!(most_at_once(GpuUse::None, 3, &[]), 3);
     }
 
     #[test]

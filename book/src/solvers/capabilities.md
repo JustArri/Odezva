@@ -22,6 +22,11 @@ by `id`, and ask for its `diagnostics` by theirs (see
 [Setups](../project/setups.md#diagnostics)): `per_terminal` says whether one
 comes per run or one per job, `cost` how large it is.
 
+A solver whose runs step on a GPU says how in `gpu`: `shared` when
+several runs share one well, `whole` when one run fills it, which a job
+service then runs alone on its GPU ([job service](../services.md)). CPU
+solvers leave it out.
+
 ## Meshers
 
 A solver that discretizes the structure names its mesher in `mesher`.

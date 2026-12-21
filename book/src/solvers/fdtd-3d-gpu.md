@@ -133,5 +133,7 @@ gather 15, 13, 6 and 9 µs. Preparing batches takes 66 µs of CPU a step,
 hidden while the GPU steps the batch before.
 
 Runs that share one GPU are not faster: two of that tag together take
-67 s, and four, as a job service with four workers on one GPU runs
-them, some 48 s a run instead of 29.
+67 s, and four some 48 s a run instead of 29. So the solver describes
+its runs as filling a GPU (`"gpu": "whole"`), and a job service runs
+them one at a time on each GPU, whatever its workers
+([job service](../services.md)).

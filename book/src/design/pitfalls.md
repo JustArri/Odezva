@@ -904,5 +904,21 @@ An RFID tag optimization on a job service with four workers on one RTX
 3D runs each fill the GPU, and four contexts sharing it switch between
 each other: together they made 1.1 billion updates a second against 3.1
 for one run alone. Timing a run alone, then two at once, showed it (67 s
-for two). A 3D job should have a GPU to itself; several workers on one
-GPU suit small 2D runs only.
+for two). Solvers now say how their runs use a GPU (`gpu` in their
+description, `whole` for the 3D one), and the job service starts a
+`whole` job only on an idle GPU, so the workers can stay at four for
+small 2D runs.
+
+## Slivers in a kept mesh
+
+The same RFID tag point ran 205 745 steps on its own mesh and 591 313
+in its study, which kept the start point's mesh. A kept line gave way to
+a moved edge only when closer than the minimum cell, here 0.02 mm for
+the tag's 50 µm film, so cells of 0.025 mm stayed beside the moved
+traces and cut the time step from 0.156 to 0.056 ps. Comparing the two
+meshes' smallest cells per axis showed it. A kept line now gives way
+when closer than half its own cell, and the point's kept mesh has the
+time step of its own.
+
+With both fixes, the 3D runs one at a time and no slivers, 18 points of
+that study took 556 s, 31 s a point, against 93 s a point before.
