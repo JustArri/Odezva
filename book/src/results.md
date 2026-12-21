@@ -147,6 +147,16 @@ so against a complex one the downloads keep the ports' own.
 
 See the [design](design/network-parameters.md).
 
+### Markers
+
+Shift+click on a chart over frequency (or time) places a marker at the
+nearest sample, drawn as a dashed line labeled M1, M2… A table under the
+chart reads every curve at each marker, interpolated between samples;
+goal lines are not read. A marker's position can be typed, and its Min
+and Max move it to the smallest or largest value of the chosen curve in
+the shown range, so zooming first searches a part of the band. Markers
+stay while the view changes (dB, phase, impedance) and go with the page.
+
 ## Touchstone files
 
 The same matrices as a Touchstone file, for circuit simulators and
