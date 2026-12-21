@@ -210,6 +210,46 @@ pub(super) fn probe() -> Result<String, String> {
     adapter(&instance, None).map(|adapter| adapter.get_info().name)
 }
 
+/// An opened GPU and its name.
+#[derive(Clone)]
+struct Opened {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    name: String,
+}
+
+/// The GPU the solver steps on, the one `choice` names if any: opened
+/// once per process, so that a solver program serving job after job does
+/// not wait for it again.
+fn open(choice: Option<&str>) -> Result<Opened, String> {
+    static OPENED: std::sync::Mutex<Vec<(Option<String>, Opened)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut opened = OPENED.lock().map_err(|_| "opening the GPU failed")?;
+    if let Some((_, gpu)) = opened.iter().find(|(named, _)| named.as_deref() == choice) {
+        return Ok(gpu.clone());
+    }
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = adapter(&instance, choice)?;
+    let name = adapter.get_info().name;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("fdtd_2d_gpu"),
+        required_features: wgpu::Features::empty(),
+        required_limits: adapter.limits(),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+    }))
+    .map_err(|error| format!("could not open the GPU {name}: {error}"))?;
+    let gpu = Opened {
+        device,
+        queue,
+        name,
+    };
+    opened.push((choice.map(str::to_owned), gpu.clone()));
+    Ok(gpu)
+}
+
 impl Engine {
     /// The fields of `space` for the systems `fields` steps, at 0, with
     /// the corrections' targets `targets_h` and `targets_e` (global
@@ -222,19 +262,11 @@ impl Engine {
         largest: usize,
         gpu: Option<&str>,
     ) -> Result<Self, String> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = adapter(&instance, gpu)?;
-        let name = adapter.get_info().name;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fdtd_2d_gpu"),
-            required_features: wgpu::Features::empty(),
-            required_limits: adapter.limits(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .map_err(|error| format!("could not open the GPU {name}: {error}"))?;
+        let Opened {
+            device,
+            queue,
+            name,
+        } = open(gpu)?;
 
         let (nx, nz) = (space.x.len(), space.z.len());
         let (sx, sz) = (space.layout.sx, space.layout.sz);
