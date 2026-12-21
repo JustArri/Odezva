@@ -3205,9 +3205,9 @@ mod tests {
         else {
             panic!("{:?}", goals[0]);
         };
-        assert_eq!((band.start, band.end), (2e9, 3e9));
-        assert_eq!(goals[0].target, -10.0);
-        assert_eq!(goals[1].target, 2.4e9);
+        assert_eq!((band.start.value(), band.end.value()), (2e9, 3e9));
+        assert_eq!(goals[0].target, (-10.0).into());
+        assert_eq!(goals[1].target, 2.4e9.into());
         let search = StudySpec::search(stored).unwrap();
         assert!(search.assisted);
         assert_eq!(search.start(), vec![(0.5 - 0.1) / 0.9]);

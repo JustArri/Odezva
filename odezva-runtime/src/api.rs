@@ -304,7 +304,8 @@ impl From<JobsError> for JobApiError {
                 SubmitError::SetupNotFound(_)
                 | SubmitError::SweepNotFound(_)
                 | SubmitError::OptimizationNotFound(_)
-                | SubmitError::Value { .. },
+                | SubmitError::Value { .. }
+                | SubmitError::Goal { .. },
             ) => ErrorCode::InvalidRequest,
             JobsError::Store(
                 StoreError::JobNotFound(_)

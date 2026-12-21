@@ -1164,7 +1164,14 @@
                 if (m.output != null && m.output !== output) return [];
                 const view = goalViews[m.part ?? 'db'];
                 const sign = goalSigns[goal.operator];
-                if (!view || !sign || m.distance_from || goal.target == null) return [];
+                // Expressions take each point's values, so they have no one mark.
+                const band = m.band;
+                const target = goal.target;
+                if (!view || !sign || m.distance_from || typeof target !== 'number') return [];
+                if (band && (typeof band.start !== 'number' || typeof band.end !== 'number')) {
+                    return [];
+                }
+                const span = band ? { start: band.start as number, end: band.end as number } : null;
                 const referred = m.load_impedances?.length
                     ? ', to the load'
                     : m.reference_impedances?.length
@@ -1172,11 +1179,11 @@
                       : '';
                 return [
                     {
-                        label: `${optimization.name}: ${name}${m.row + 1}${m.column + 1} ${sign} ${formatNumber(goal.target)}${goalUnit(view, network)}${bandText(m.band)}${referred}`,
+                        label: `${optimization.name}: ${name}${m.row + 1}${m.column + 1} ${sign} ${formatNumber(target)}${goalUnit(view, network)}${bandText(span)}${referred}`,
                         view,
-                        start: m.band?.start,
-                        end: m.band?.end,
-                        target: goal.target
+                        start: span?.start,
+                        end: span?.end,
+                        target
                     }
                 ];
             })

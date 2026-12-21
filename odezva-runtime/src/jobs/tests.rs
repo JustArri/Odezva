@@ -1,6 +1,6 @@
 use super::{
     Job, JobSpec, JobState, Phase, SubmitError,
-    goals::{Goal, Measure, Operator, Part, Told},
+    goals::{Goal, Measure, Number, Operator, Part, Told},
     network::NetworkParameters,
     resonances::Span,
     results::{ArrayData, Complex, Dtype, Grid, OutputData},
@@ -525,16 +525,19 @@ fn the_store_keeps_jobs_and_results() {
             part,
             band,
         };
-    let goal = |measure, operator, target| Goal {
+    let goal = |measure, operator, target: f64| Goal {
         measure,
         operator,
-        target,
+        target: target.into(),
         weight: 1.0,
     };
-    let one = Some(Span {
-        start: frequencies[10],
-        end: frequencies[10],
-    });
+    let one = Some(
+        Span {
+            start: frequencies[10],
+            end: frequencies[10],
+        }
+        .into(),
+    );
     let goals = [
         goal(
             network(NetworkParameters::Z, None, None, Part::Real, None),
@@ -589,6 +592,15 @@ fn the_store_keeps_jobs_and_results() {
             Err(StoreError::Invalid(message)) if message.starts_with("goal 0:")
         )
     };
+    // A target written as an expression is evaluated in the job's project.
+    let mut written = goals[0].clone();
+    written.target = Number::Expression(format!("{r} + 1.5 * 2"));
+    let report = store
+        .goals(job.id, None, &[written.clone()], &told)
+        .unwrap();
+    assert!((report.goals[0].violation - 3.0).abs() < 1e-9);
+    written.target = Number::Expression("no_such_parameter".into());
+    assert!(refused(written, &told));
     let mut beyond = network(NetworkParameters::S, None, None, Part::Db, None);
     if let Measure::Network { row, .. } = &mut beyond {
         *row = 2;

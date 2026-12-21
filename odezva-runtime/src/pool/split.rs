@@ -2072,7 +2072,7 @@ mod tests {
                     band: None,
                 },
                 operator: Operator::Below,
-                target: 0.0,
+                target: 0.0.into(),
                 weight: 1.0,
             },
             Goal {
@@ -2080,7 +2080,7 @@ mod tests {
                     name: "mass".into(),
                 },
                 operator: Operator::Below,
-                target: 1.0,
+                target: 1.0.into(),
                 weight: 1.0,
             },
         ];
@@ -2271,7 +2271,7 @@ mod tests {
                     band: None,
                 },
                 operator: Operator::Below,
-                target,
+                target: target.into(),
                 weight: 1.0,
             }]
         };
@@ -2633,7 +2633,7 @@ mod tests {
                 band: None,
             },
             operator: Operator::Equal,
-            target: 10.0,
+            target: 10.0.into(),
             weight: 2.0,
         }];
         let study = manager

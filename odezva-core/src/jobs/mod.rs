@@ -574,6 +574,9 @@ pub enum SubmitError {
     /// A parameter value of the spec that cannot be put in.
     #[error("parameter value {index}: {message}")]
     Value { index: usize, message: String },
+
+    #[error("goal {index}: {message}")]
+    Goal { index: usize, message: String },
 }
 
 fn summary(issues: &[ModelIssue]) -> String {
