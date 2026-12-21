@@ -35,6 +35,8 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `edge_refinement` | Mesh | a number ≥ 0: cells around conductors', sheets' and wires' faces are the largest cell near the model over this; 0 off | 0 |
 | `edge_cells` | Mesh | a number ≥ 0: refined cells reaching out on each side of a metal face | 3 |
 | `cells_per_radius` | Mesh | a number ≥ 0: cells across the smallest radius of each curved solid; 0 leaves curves to the wavelength | 4 |
+| `sheet_cells` | Mesh | a number ≥ 0: along a metal sheet's or flat conductor's normal, cells near it no larger than its narrowest width over this; 0 off | 2 |
+| `thin_layers` | Mesh | a number ≥ 0: a dielectric box thinner along an axis than this share of the cells around it gets no lines along it and is averaged into them; 0 meshes every layer | 0.5 |
 | `subpixel` | Mesh | 1 to 16: samples per axis over a dual cell where materials meet; 1 staircases | 4 |
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
@@ -69,7 +71,12 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
 `POST /api/jobs/mesh` gives its mesh without running.
 
 1. **Breakpoints** along each axis at every object's bounding box,
-   merged when closer than `min_cell_size`.
+   merged when closer than `min_cell_size`. A dielectric box (not
+   rotated, not beveled) thinner along an axis than `thin_layers` of the
+   cell the targets allow at its middle puts none along it: a 50 µm film
+   under a board's traces would otherwise make 50 µm cells, and the time
+   step with them. The cells it crosses take it exactly (see
+   [Materials](#materials)).
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box; the background
    asks for it everywhere: inside the model's box (every object, sheet
@@ -80,15 +87,21 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
    operands' too), sheet and wire asks for cells of the largest cell
    over `edge_refinement`, `edge_cells` of them on each side: along each
    axis, which refines its edges and corners as well.
-4. Each curved solid (sphere, ellipsoid, cylinder, cone, torus, an
+4. Along the normal of each metal sheet, or of a conductor flatter than
+   its narrowest width over `sheet_cells`, cells within `edge_cells` of
+   them on each side of it are no larger than that width over
+   `sheet_cells`: a trace's fringing fields change over its width, and
+   without it only the wavelength would refine the cells beside a board
+   in air.
+5. Each curved solid (sphere, ellipsoid, cylinder, cone, torus, an
    extrusion of an ellipse or ring), also inside booleans and beveled
    ones, asks for cells no longer than its smallest radius over
    `cells_per_radius` across its bounding box, along the axes it curves
    across: not along a cylinder's or a straight extrusion's axis.
-5. Cells grade by `max_grading` at most between neighbors, away from
+6. Cells grade by `max_grading` at most between neighbors, away from
    the refined regions and from cells two close breakpoints make small,
    such as a thin substrate's.
-6. Open faces add `pml_cells` cells the size of the last one.
+7. Open faces add `pml_cells` cells the size of the last one.
 
 The time step is 0.95 of the 3D Courant limit on the smallest cells of
 each axis, for the fastest material.
@@ -110,7 +123,10 @@ with x fastest, then y, then z: what the GUI's mesh view fills.
 Each component takes its material at its own point and, where its dual
 cell holds more than one, averages ε (μ for H) over `subpixel`³ samples:
 harmonically across the interface and arithmetically along it, weighted
-by how far the component points across it.
+by how far the component points across it. A face of a box (not
+rotated) that lies between mesh lines, such as a thin layer's, splits the
+samples along its axis, `subpixel` on each side of it weighted by their
+lengths, so a layer far thinner than the cell takes its exact share.
 
 Conductors' walls lie where the geometry puts them: an H whose cell face
 a conductor cuts takes its update from the face's open part, so curved

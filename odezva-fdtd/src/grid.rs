@@ -131,7 +131,7 @@ pub fn mesh_lines(
 
 /// The largest cell allowed at `x`: every target's size, growing with the
 /// distance from it by the grading, and never below the minimum cell size.
-fn allowed(targets: &[Target], settings: &LineSettings, x: f64) -> f64 {
+pub fn allowed(targets: &[Target], settings: &LineSettings, x: f64) -> f64 {
     let growth = (settings.max_grading - 1.0).max(0.0);
     targets
         .iter()

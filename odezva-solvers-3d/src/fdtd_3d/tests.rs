@@ -407,6 +407,125 @@ fn a_slab_across_a_periodic_cell_reflects_and_transmits_as_the_analytic_slab() {
     }
 }
 
+/// A slab far thinner than the cells gets no lines of its own, yet
+/// reflects as the analytic slab, as closely as when it is meshed: the
+/// cells it crosses take its share.
+#[test]
+fn a_thin_slab_between_mesh_lines_reflects_as_the_analytic_slab() {
+    let (z1, z2) = (50.03e-3, 50.23e-3);
+    let eps = Complex::new(4.0, 0.0);
+    for (psi, component) in [("0", 0), ("90", 1)] {
+        let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+        let slab = material(&mut project, "4", "0");
+        project
+            .create_object(ObjectInput::new(
+                "film",
+                slab,
+                cuboid(("0", "0", "50.03"), ("2", "2", "50.23")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", psi);
+        for frequency in ["3", "5", "8"] {
+            line_monitor(&mut project, frequency, "1", "100");
+        }
+        let mut errors = Vec::new();
+        for thin in ["0", "0.5"] {
+            let results = run_setup(
+                &mut project,
+                SolverSetup::new("fdtd_3d")
+                    .with("cells_per_wavelength", "30")
+                    .with("min_cell_size", "0.01")
+                    .with("thin_layers", thin)
+                    .with_choice("stop", "energy_decay")
+                    .with("level_db", "-60"),
+            )
+            .unwrap();
+            let nodes: Vec<f64> = along_z(&results, 0, component)
+                .iter()
+                .map(|&(z, _)| z)
+                .collect();
+            let smallest = nodes
+                .windows(2)
+                .map(|pair| pair[1] - pair[0])
+                .fold(f64::INFINITY, f64::min);
+            assert_eq!(smallest > 0.3e-3, thin != "0", "a cell of {smallest} m");
+            let worst = |(index, frequency): (usize, f64)| {
+                along_z(&results, index, component)
+                    .into_iter()
+                    .filter(|(z, _)| !(49e-3..=51e-3).contains(z))
+                    .map(|(z, value)| (value - slab_field(frequency, eps, z1, z2, z)).abs())
+                    .fold(0.0, f64::max)
+            };
+            errors.push(
+                [3e9, 5e9, 8e9]
+                    .into_iter()
+                    .enumerate()
+                    .map(worst)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        for (index, frequency) in [3e9, 5e9, 8e9].into_iter().enumerate() {
+            let (meshed, averaged) = (errors[0][index], errors[1][index]);
+            // What the slab reflects: what leaving it out would miss.
+            let bare = slab_field(frequency, Complex::new(1.0, 0.0), z1, z2, 0.0);
+            let reflected = (slab_field(frequency, eps, z1, z2, 0.0) - bare).abs();
+            assert!(
+                averaged <= (1.25 * meshed).max(0.005) && averaged < 0.5 * reflected,
+                "ψ {psi} at {frequency} Hz: off by {averaged}, meshed {meshed}, reflected {reflected}"
+            );
+        }
+    }
+}
+
+/// The cells beside a narrow strip, along its normal: as fine as its
+/// width asks, rather than the wavelength's.
+#[test]
+fn cells_beside_a_strip_follow_its_width() {
+    use odezva_core::data::{
+        geometry::Axis,
+        node::{NodeInput, NodeKind},
+    };
+    let beside = |sheet_cells: &str| {
+        let mut project = project(("40", "40", "100"), Boundary::Open, Boundary::Open);
+        project
+            .create_node(NodeInput::new(
+                "strip",
+                NodeKind::Sheet {
+                    axis: Axis::Z,
+                    at: "50".into(),
+                    material: PEC,
+                    profile: Shape::Box {
+                        min: Point::new(Some("19.5".into()), Some("10".into()), None),
+                        max: Point::new(Some("20.5".into()), Some("30".into()), None),
+                        bevels: Vec::new(),
+                    },
+                    thickness: None,
+                },
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", "0");
+        let setup = project
+            .create_setup(SetupInput {
+                name: "td".into(),
+                setup: SolverSetup::new("fdtd_3d").with("sheet_cells", sheet_cells),
+            })
+            .unwrap();
+        let spec = JobSpec::new(&project, setup, None).unwrap();
+        let mesh =
+            crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+        let along = |name: &str| real(&mesh.arrays[name].array.data).to_vec();
+        along("cell_z")
+            .into_iter()
+            .zip(along("cell_size_z"))
+            .filter(|&(z, _)| (z - 50e-3).abs() < 1e-3)
+            .map(|(_, size)| size)
+            .fold(0.0, f64::max)
+    };
+    let refined = beside("2");
+    assert!(refined > 0.0 && refined <= 0.5e-3 * 1.001, "{refined}");
+    assert!(beside("0") > 1.5e-3, "{}", beside("0"));
+}
+
 #[test]
 fn a_conducting_sheet_reflects_everything() {
     let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
