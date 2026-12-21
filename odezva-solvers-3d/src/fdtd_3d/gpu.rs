@@ -15,6 +15,7 @@ use super::{
     sampling::GridMesh,
     source::{Correction, Corrections, Incident},
     space::{Component, Lattice, NONE, Space, plane_indices},
+    subgrid::coupling::GpuLists,
 };
 use crate::recording::Needs;
 use bytemuck::{Pod, Zeroable};
@@ -325,6 +326,8 @@ pub(super) struct Prepared {
     slots: Vec<Option<usize>>,
     gathered: u64,
     partials: u64,
+    /// The coarse grid's partial sums, after the fine box's.
+    coarse_partials: u64,
 }
 
 /// A batch on its way.
@@ -337,6 +340,7 @@ struct Pending {
     slots: Vec<Option<usize>>,
     gathered: u64,
     partials: u64,
+    coarse_partials: u64,
 }
 
 /// The batch whose results the recording is taking.
@@ -421,6 +425,20 @@ pub(super) struct Gpu {
     pending: VecDeque<Pending>,
     current: Option<Current>,
     profile: Option<Profile>,
+    /// The fields, every set's.
+    fields: wgpu::Buffer,
+    /// With subgridding, the coarse grid around these fields, the fine
+    /// box, and their coupling.
+    coarse: Option<Coarse>,
+}
+
+/// The coarse grid of a subgridded run on the GPU: a grid of its own,
+/// stepped in the fine box's batches, and the coupling's kernels.
+struct Coarse {
+    gpu: Box<Gpu>,
+    bind_group: wgpu::BindGroup,
+    /// after_h, sums, surface and set_fine, with their counts.
+    kernels: Vec<(wgpu::ComputePipeline, usize)>,
 }
 
 impl Gpu {
@@ -436,7 +454,7 @@ impl Gpu {
         incident: &[Incident],
         launched: &[PortIncident],
         slots: &[Slot],
-        mesh: &GridMesh,
+        mesh: Option<&GridMesh>,
         general: &General,
         lumped: &Lumped,
         bloch: Option<(&Bloch, &[BlochWave])>,
@@ -737,7 +755,9 @@ impl Gpu {
         // The recording's reads, per tap.
         let mut taps = HashMap::new();
         let mut largest = 0;
-        for tap in 0..mesh.tap_count() {
+        let tap_count = mesh.map_or(0, GridMesh::tap_count);
+        for tap in 0..tap_count {
+            let mesh = mesh.expect("taps come from a mesh");
             for needs in [Needs::Both, Needs::Electric, Needs::Magnetic] {
                 let reads = mesh.tap_reads(tap, needs);
                 if needs == Needs::Both {
@@ -746,16 +766,17 @@ impl Gpu {
                 taps.insert((tap, needs), reads);
             }
         }
-        if mesh.dispersive_losses() {
+        if mesh.is_some_and(GridMesh::dispersive_losses) {
             return Err(
                 "the energy balance of dispersive materials is not taken on the GPU yet; run \
                  the setup with fdtd_3d"
                     .into(),
             );
         }
-        let mut every_step = mesh.step_reads();
+        let mut every_step = mesh.map(GridMesh::step_reads).unwrap_or_default();
+        let wall_losses = mesh.map(GridMesh::wall_losses).unwrap_or_default();
         // A batch takes at least one step, whatever it reads.
-        let extra_reads = lumped.sheets.len() + 2 * mesh.wall_losses().len();
+        let extra_reads = lumped.sheets.len() + 2 * wall_losses.len();
         let gather_capacity =
             (4 * parts * (largest + every_step.len() + extra_reads)).max(GATHER_FLOOR);
         let groups = size.div_ceil(256).clamp(1, ENERGY_GROUPS);
@@ -934,7 +955,7 @@ impl Gpu {
         // balance takes.
         let beyond = |at: usize| (6 * size + at) as u32;
         let mut extras: Vec<u32> = (0..sheet_count).map(|k| beyond(free_at + k)).collect();
-        for k in mesh.wall_losses() {
+        for &k in &wall_losses {
             let at = surfaces[k] as usize;
             let state = at + 3 + 3 * lumped_words[at + 2] as usize;
             extras.extend([beyond(state + 1), beyond(state + 2)]);
@@ -1278,7 +1299,127 @@ impl Gpu {
             device,
             queue,
             current: None,
+            fields: fields_buffer,
+            coarse: None,
         })
+    }
+
+    /// Steps `coarse`, the coarse grid around this one, in this one's
+    /// batches, coupled to it by `lists`.
+    pub fn attach(&mut self, coarse: Gpu, lists: GpuLists) -> Result<(), String> {
+        if self.parts != 1 || coarse.parts != 1 {
+            return Err("subgridding takes one field set on the GPU".into());
+        }
+        if coarse.values > 0
+            || coarse.pipelines.keep.is_some()
+            || coarse.pipelines.walls_h.is_some()
+        {
+            return Err("subgridding on the GPU takes a background without dispersion".into());
+        }
+        let device = &self.device;
+        let constants: String = lists
+            .constants
+            .iter()
+            .map(|(name, value)| format!("const {name}: u32 = {value}u;\n"))
+            .collect();
+        let source = include_str!("subgrid/coupling.wgsl").replace("{CONSTANTS}", &constants);
+        let module = shader_module(device, "subgrid", source);
+        let storage = |label: &str, contents: &[u8]| {
+            use wgpu::util::DeviceExt;
+            let mut bytes = contents.to_vec();
+            bytes.resize(bytes.len().max(16), 0);
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        };
+        let count = |name: &str| {
+            lists
+                .constants
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(0, |&(_, value)| value)
+        };
+        let (ch, ns, nh) = (count("CH"), count("NS"), count("NH"));
+        let list = storage("subgrid list", bytemuck::cast_slice(&lists.words));
+        let weight = storage("subgrid weights", bytemuck::cast_slice(&lists.weights));
+        let before = storage("subgrid before", &vec![0u8; 4 * ns]);
+        let pull = storage("subgrid pull", &vec![0u8; 4 * nh]);
+        let entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("subgrid"),
+            entries: &[
+                entry(0, false),
+                entry(1, false),
+                entry(2, true),
+                entry(3, true),
+                entry(4, false),
+                entry(5, false),
+            ],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("subgrid"),
+            layout: &layout,
+            entries: &[&self.fields, &coarse.fields, &list, &weight, &before, &pull]
+                .iter()
+                .enumerate()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect::<Vec<_>>(),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("subgrid"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let kernels = [
+            ("after_h", ch + ns),
+            ("sums", nh),
+            ("surface", ns),
+            ("set_fine", nh),
+        ]
+        .into_iter()
+        .map(|(name, count)| {
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            (pipeline, count)
+        })
+        .collect();
+        // The staging buffers take the coarse grid's partial sums after the
+        // fine box's.
+        let bytes = self.partials_at() + 4 * (BATCH * (self.groups + coarse.groups)) as u64;
+        for set in &mut self.sets {
+            set.staging = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("staging"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        self.coarse = Some(Coarse {
+            gpu: Box::new(coarse),
+            bind_group,
+            kernels,
+        });
+        Ok(())
     }
 
     /// What one step's recording reads, given the taps it samples.
@@ -1409,6 +1550,24 @@ impl Gpu {
             return Err("a batch gathers more than the GPU's buffer holds".into());
         }
         self.queue.write_buffer(&buffers.steps, 0, &uniforms);
+        if let Some(coarse) = &self.coarse {
+            let mut uniforms = vec![0u8; STEP_STRIDE as usize * steps];
+            for (k, slot) in slots.iter().enumerate() {
+                let info = Step {
+                    k: k as u32,
+                    gather_offset: 0,
+                    gather_count: 0,
+                    energy_slot: slot.map_or(NONE, |slot| slot as u32),
+                    part: 0,
+                    pad: [0; 3],
+                };
+                let at = k * STEP_STRIDE as usize;
+                uniforms[at..at + std::mem::size_of::<Step>()]
+                    .copy_from_slice(bytemuck::bytes_of(&info));
+            }
+            self.queue
+                .write_buffer(&coarse.gpu.sets[set].steps, 0, &uniforms);
+        }
         if !indices.is_empty() {
             self.queue
                 .write_buffer(&buffers.gather_index, 0, bytemuck::cast_slice(&indices));
@@ -1451,14 +1610,53 @@ impl Gpu {
             for k in 0..steps {
                 // Each field set takes its range of the buffers and its
                 // entry of the steps' uniforms.
-                let mut bound = None;
-                let mut bind = |pass: &mut wgpu::ComputePass<'_>, part: usize| {
-                    if bound != Some(part) {
+                let bound = std::cell::Cell::new(None);
+                let bind = |pass: &mut wgpu::ComputePass<'_>, part: usize| {
+                    if bound.get() != Some(part) {
                         let offset = [((k * parts + part) as u64 * STEP_STRIDE) as u32];
                         pass.set_bind_group(0, &buffers.bind_groups[part], &offset);
-                        bound = Some(part);
+                        bound.set(Some(part));
                     }
                 };
+                // The coarse grid's update of `field` and the coupling's
+                // kernels `kernels` around it, which bind their own groups.
+                let coarse_step =
+                    |pass: &mut wgpu::ComputePass<'_>,
+                     stamp: &mut dyn FnMut(&mut wgpu::ComputePass<'_>, &'static str),
+                     electric: bool| {
+                        let Some(coarse) = &self.coarse else {
+                            return;
+                        };
+                        bound.set(None);
+                        let kernels =
+                            |pass: &mut wgpu::ComputePass<'_>, range: std::ops::Range<usize>| {
+                                pass.set_bind_group(0, &coarse.bind_group, &[]);
+                                for (pipeline, count) in &coarse.kernels[range] {
+                                    if *count > 0 {
+                                        pass.set_pipeline(pipeline);
+                                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                                    }
+                                }
+                            };
+                        let c = &coarse.gpu;
+                        let offset = [(k as u64 * STEP_STRIDE) as u32];
+                        pass.set_bind_group(0, &c.sets[set].bind_groups[0], &offset);
+                        let cp = &c.pipelines;
+                        pass.set_pipeline(if electric { &cp.update_e } else { &cp.update_h });
+                        let cg = self::grid(c.s);
+                        pass.dispatch_workgroups(cg[0], cg[1], cg[2]);
+                        for (pipeline, count) in if electric { &cp.copies_e } else { &cp.copies_h }
+                        {
+                            pass.set_pipeline(pipeline);
+                            pass.dispatch_workgroups(linear(*count), 1, 1);
+                        }
+                        if electric {
+                            kernels(pass, 1..4);
+                        } else {
+                            kernels(pass, 0..1);
+                        }
+                        stamp(pass, if electric { "coarse_e" } else { "coarse_h" });
+                    };
                 for part in 0..parts {
                     bind(&mut pass, part);
                     if let Some((pipeline, count)) = &p.solved_e {
@@ -1507,6 +1705,7 @@ impl Gpu {
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                     stamp(&mut pass, "wraps_h");
                 }
+                coarse_step(&mut pass, &mut stamp, false);
                 for part in 0..parts {
                     bind(&mut pass, part);
                     pass.set_pipeline(&p.update_e);
@@ -1539,6 +1738,16 @@ impl Gpu {
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                     stamp(&mut pass, "wraps_e");
                 }
+                coarse_step(&mut pass, &mut stamp, true);
+                if let (Some(coarse), Some(_)) = (&self.coarse, slots[k * parts]) {
+                    let c = &coarse.gpu;
+                    let offset = [(k as u64 * STEP_STRIDE) as u32];
+                    pass.set_bind_group(0, &c.sets[set].bind_groups[0], &offset);
+                    pass.set_pipeline(&c.pipelines.record);
+                    pass.dispatch_workgroups(c.groups as u32, 1, 1);
+                    bound.set(None);
+                    stamp(&mut pass, "coarse_energy");
+                }
                 for part in 0..parts {
                     let entry = k * parts + part;
                     let groups = if slots[entry].is_some() {
@@ -1562,6 +1771,21 @@ impl Gpu {
         }
         let gathered = 4 * indices.len() as u64;
         let partials = 4 * (slot * self.groups) as u64;
+        let coarse_partials = self
+            .coarse
+            .as_ref()
+            .map_or(0, |coarse| 4 * (slot * coarse.gpu.groups) as u64);
+        if let Some(coarse) = &self.coarse
+            && coarse_partials > 0
+        {
+            encoder.copy_buffer_to_buffer(
+                &coarse.gpu.sets[set].partials,
+                0,
+                &buffers.staging,
+                self.partials_at() + partials,
+                coarse_partials,
+            );
+        }
         if gathered > 0 {
             encoder.copy_buffer_to_buffer(&buffers.gathered, 0, &buffers.staging, 0, gathered);
         }
@@ -1585,6 +1809,7 @@ impl Gpu {
             slots,
             gathered,
             partials,
+            coarse_partials,
         })
     }
 
@@ -1611,6 +1836,7 @@ impl Gpu {
             slots: batch.slots,
             gathered: batch.gathered,
             partials: batch.partials,
+            coarse_partials: batch.coarse_partials,
         });
     }
 
@@ -1716,7 +1942,7 @@ impl Gpu {
         let failed = |error: wgpu::PollError| format!("the GPU failed: {error}");
         let staging = &self.sets[pending.set].staging;
         let end = if pending.partials > 0 {
-            self.partials_at() + pending.partials
+            self.partials_at() + pending.partials + pending.coarse_partials
         } else {
             pending.gathered
         };
@@ -1733,9 +1959,8 @@ impl Gpu {
                     bytemuck::cast_slice::<u8, f32>(&view[..pending.gathered as usize]).to_vec();
                 if pending.partials > 0 {
                     let at = self.partials_at() as usize;
-                    sums =
-                        bytemuck::cast_slice::<u8, f32>(&view[at..at + pending.partials as usize])
-                            .to_vec();
+                    let all = (pending.partials + pending.coarse_partials) as usize;
+                    sums = bytemuck::cast_slice::<u8, f32>(&view[at..at + all]).to_vec();
                 }
             }
             staging.unmap();
@@ -1743,15 +1968,23 @@ impl Gpu {
             self.device.poll(wait).map_err(failed)?;
         }
         let groups = self.groups;
+        let coarse_groups = self.coarse.as_ref().map_or(0, |coarse| coarse.gpu.groups);
+        let coarse_at = pending.partials as usize / 4;
         let energy = pending
             .slots
             .iter()
             .map(|slot| {
                 slot.map(|slot| {
-                    sums[slot * groups..(slot + 1) * groups]
+                    let fine: f64 = sums[slot * groups..(slot + 1) * groups]
                         .iter()
                         .map(|&value| value as f64)
-                        .sum()
+                        .sum();
+                    let at = coarse_at + slot * coarse_groups;
+                    let coarse: f64 = sums[at..at + coarse_groups]
+                        .iter()
+                        .map(|&value| value as f64)
+                        .sum();
+                    fine + coarse
                 })
             })
             .collect();

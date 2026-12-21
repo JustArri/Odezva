@@ -94,6 +94,29 @@ the stop checks counts such a point at its permittivity before the run,
 and leaves out nonlinear energy, so a run stopping on energy decay may
 end a check later or sooner than on the CPU.
 
+## Subgridding
+
+With `subgrid_ratio` above 1 the GPU steps the fine box and the coarse
+grid as the [CPU does](fdtd-3d.md#subgridding), refusing the same, and
+a dispersive background too. The coarse grid is a second set of the
+solver's buffers and kernels, stepped in the fine box's batches: after
+the fine box's H its H and then a kernel that holds the H the box
+covers and keeps the surface's E; after the fine box's E its E, then
+three kernels: the fine faces' sums around each fine edge of the
+surface, the coarse surface's E from them, and the fine surface's E
+interpolated. The coarse grid's energy is summed where the stop checks
+it. Its results agree with the CPU's to 10⁻⁶ in S₁₁ (a subgridded
+dipole).
+
+The gain is smaller than on the CPU, since each dispatch has a cost of
+its own whatever it does. On the slow point of the RFID tag at ratio 4,
+the step's GPU time is 88 µs against the full mesh's 113: the fine
+box's H update takes 6 µs against 44, but the coarse grid and the
+coupling add six dispatches and 50 µs. The run takes 5.6 s against
+6.1 s, with S₁₁ within 0.001 of the full mesh's. Stepping the coarse
+grid less often than the fine box, as local time steps would, is what
+would take that share down.
+
 ## Speed
 
 A dielectric sphere in an open box, 2 ns, on an RTX 3090 against 32

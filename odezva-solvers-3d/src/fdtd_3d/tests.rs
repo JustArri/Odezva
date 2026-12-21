@@ -5536,3 +5536,30 @@ fn subgridding_refuses_what_the_coarse_grid_does_not_carry() {
     .expect_err("a plane wave is refused");
     assert!(format!("{error:?}").contains("plane waves"), "{error:?}");
 }
+
+#[test]
+fn a_subgridded_dipole_runs_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let mut project = fed_dipole();
+    let setup = |id: &str| {
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "20")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+            .with("subgrid_ratio", "3")
+    };
+    let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+    let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    assert!(gpu.warnings.iter().any(|w| w.starts_with("subgridded")));
+    let ((_, _, a), (_, _, b)) = (s_matrix(&cpu), s_matrix(&gpu));
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!("S11 on the GPU off by up to {worst:.2e}");
+    assert!(worst < 2e-3, "S11 on the GPU is off by up to {worst}");
+}

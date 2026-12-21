@@ -427,8 +427,9 @@ The tests compare against analytic answers:
 
 A rectilinear mesh runs each line the model needs through the whole
 domain, so a small model fills whole slabs of it with fine cells. With
-`subgrid_ratio` above 1 the CPU solver steps the model in a fine box
-inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
+`subgrid_ratio` above 1 the solver, and
+[`fdtd_3d_gpu`](fdtd-3d-gpu.md#subgridding), steps the model in a fine
+box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
 
 1. The mesh is meshed as above. The box spans every object not of the
    background's material, the sheets, wires, elements and discrete
@@ -452,7 +453,7 @@ The run notes `subgridded: a fine box of … points in a coarse grid of
 reaches the domain's faces along x`: then it runs on the full mesh).
 Plane waves, waveguide ports, far fields, energy balances, monitors of
 the whole domain, periodic faces and a conducting or varying background
-are refused, and so is the GPU: the coarse grid does not carry them yet.
+are refused: the coarse grid does not carry them yet.
 The mesh answer gives the fine box's mesh.
 
 On the slow point of the RFID tag's study (442 k points, about 40 000
