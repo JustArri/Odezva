@@ -124,6 +124,7 @@ the stored one; nothing is stored or rerun:
 | `GET /api/jobs/{id}/results/{output_id}/network?parameters=z` | The impedance matrix, Ω |
 | `…/network?parameters=y` | The admittance matrix, S |
 | `…/network?parameters=s&reference_impedances=50,75` | The S-matrix renormalized to these impedances (Ω, comma-separated: one per terminal, or one for all) |
+| `…/network?parameters=s&reference_impedances=15-133.8j` | Against complex impedances, such as a chip's: power waves (Kurokawa), so Sᵢᵢ = (Z − R*)/(Z + R) for one port, zero at the conjugate match, and 1 − \|S\|² the share of power the load takes |
 
 Each is `[frequency, i, j]`, complex, over the S-matrix's frequencies and
 referred to its reference planes; JSON by default, `.npy` with
@@ -135,9 +136,14 @@ impedances are per square.
 - `not_found`: no such job or output, or the output has no S-matrix (a
   joint run's S-parameters are active S-parameters).
 - `invalid_request`: `parameters` other than `s`, `z` or `y`; a count of
-  impedances other than one or the terminals'; an impedance that is not a
-  positive number; or impedances with `z` or `y`, which do not depend on
-  them.
+  impedances other than one or the terminals'; an impedance that is not
+  a number with a positive real part (`50`, `15-133.8j`, `15 - j133.8`;
+  `i` serves for `j`); or impedances with `z` or `y`, which do not depend
+  on them.
+
+In the GUI, each port's impedance field under the S-parameters takes a
+complex value too. Touchstone files hold only real reference impedances,
+so against a complex one the downloads keep the ports' own.
 
 See the [design](design/network-parameters.md).
 

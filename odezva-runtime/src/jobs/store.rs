@@ -22,7 +22,7 @@ use crate::{
     jobs::{
         Job, JobId, JobSpec, JobState,
         adapt::{AdaptOutcome, Adaptation, PassState},
-        network::{NetworkParameters, convert_each},
+        network::{NetworkParameters, convert_each, power_waves},
         npy,
         packed::Footer,
         resonances::{Resonances, Span, fit_time_signal},
@@ -675,7 +675,7 @@ impl JobStore {
         output: OutputId,
         point: Option<usize>,
         parameters: NetworkParameters,
-        reference_impedances: Option<&[f64]>,
+        reference_impedances: Option<&[Complex]>,
     ) -> Result<Array, StoreError> {
         let StoredSMatrix {
             matrix,
@@ -684,14 +684,25 @@ impl JobStore {
             references,
         } = self.s_matrix(id, output, point)?;
         let count = matrix.terminals.len();
-        let to = impedances(reference_impedances, count)?;
+        let to = complex_impedances(reference_impedances, count)?;
         if to.is_some() && parameters != NetworkParameters::S {
             return Err(StoreError::Invalid(
                 "reference impedances apply to S-parameters only; Z and Y do not depend on them"
                     .to_owned(),
             ));
         }
-        let converted = convert_each(&values, &references, parameters, to.as_deref());
+        let converted = match to {
+            // Complex ones refer S as power waves: a chip's match.
+            Some(load) if load.iter().any(|z| z.im != 0.0) => values
+                .chunks(count * count)
+                .zip(&references)
+                .flat_map(|(s, reference)| power_waves(s, reference, &load))
+                .collect(),
+            to => {
+                let to: Option<Vec<f64>> = to.map(|to| to.iter().map(|z| z.re).collect());
+                convert_each(&values, &references, parameters, to.as_deref())
+            }
+        };
         Ok(Array::new(
             vec![frequencies.len(), count, count],
             parameters.unit(),
@@ -1629,6 +1640,36 @@ struct StoredSMatrix {
 
 /// `given` checked against `count` terminals; one value stands for every
 /// terminal.
+/// As [`impedances`], for complex ones: real parts above 0.
+fn complex_impedances(
+    given: Option<&[Complex]>,
+    count: usize,
+) -> Result<Option<Vec<Complex>>, StoreError> {
+    let Some(given) = given else {
+        return Ok(None);
+    };
+    let impedances = match given.len() {
+        1 => vec![given[0]; count],
+        n if n == count => given.to_vec(),
+        n => {
+            return Err(StoreError::Invalid(format!(
+                "{n} reference impedances for {count} terminals; give one per terminal or one \
+                 for all"
+            )));
+        }
+    };
+    if let Some(bad) = impedances
+        .iter()
+        .find(|z| !(z.re.is_finite() && z.im.is_finite() && z.re > 0.0))
+    {
+        return Err(StoreError::Invalid(format!(
+            "reference impedance {} {:+} j Ω needs a positive real part",
+            bad.re, bad.im
+        )));
+    }
+    Ok(Some(impedances))
+}
+
 fn impedances(given: Option<&[f64]>, count: usize) -> Result<Option<Vec<f64>>, StoreError> {
     let Some(given) = given else {
         return Ok(None);

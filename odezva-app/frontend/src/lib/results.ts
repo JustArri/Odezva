@@ -1,3 +1,4 @@
+import { impedanceQuery, type Impedance } from '$lib/impedance';
 import { ApiError, OfflineError } from '$lib/api/fetch';
 import { parseNpy, type NpyArray } from '$lib/api/npy';
 import { jobServiceUrl } from '$lib/api/services';
@@ -116,17 +117,17 @@ async function fetchJson<T>(url: string): Promise<T> {
 }
 
 /** An S-parameters output's matrix in the form `parameters`, `[frequency, i, j]`; for S,
- * renormalized to `impedances` (Ω, one per terminal) when given; in a sweep job, point
- * `point`'s. */
+ * renormalized to `impedances` (Ω, one per terminal; complex ones as power waves) when given;
+ * in a sweep job, point `point`'s. */
 export function loadNetwork(
     job: JobId,
     output: OutputId,
     parameters: NetworkParameters,
-    impedances?: number[],
+    impedances?: Impedance[],
     point?: number | null
 ): Promise<NpyArray> {
     const query = new URLSearchParams({ parameters });
-    if (impedances) query.set('reference_impedances', impedances.join(','));
+    if (impedances) query.set('reference_impedances', impedances.map(impedanceQuery).join(','));
     if (point != null) query.set('point', String(point));
     return cached(`${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/network?${query}`);
 }

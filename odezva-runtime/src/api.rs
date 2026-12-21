@@ -408,7 +408,9 @@ struct NetworkQuery {
     #[param(inline)]
     parameters: NetworkParameters,
     /// For `s` only: Ω, one per terminal in the S-matrix's order or one
-    /// for all, comma-separated, such as `50,75`. Absent: the result's own.
+    /// for all, comma-separated, such as `50,75`. A complex one, such as
+    /// `15-133.8j` (a chip's), refers S as power waves: zero at the
+    /// conjugate match. Absent: the result's own.
     reference_impedances: Option<String>,
     /// In a sweep job, the point whose S-matrix it is; required there.
     point: Option<usize>,
@@ -477,6 +479,60 @@ struct MdifQuery {
     /// `Hz`, `kHz`, `MHz` or `GHz`. Absent: the project's, GHz for THz.
     #[param(value_type = Option<String>)]
     frequency_unit: Option<FrequencyUnit>,
+}
+
+/// One impedance: `50`, `15-133.8j`, `15-j133.8`, `-133.8j` (an `i` serves
+/// too), spaces allowed.
+fn parse_impedance(text: &str) -> Option<crate::jobs::results::Complex> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let units = text.matches(['j', 'i']).count();
+    if units == 0 {
+        return text
+            .parse()
+            .ok()
+            .map(|re| crate::jobs::results::Complex::new(re, 0.0));
+    }
+    if units > 1 {
+        return None;
+    }
+    // The unit may stand before or after the imaginary part's number.
+    let body = text.replace(['j', 'i'], "");
+    let bytes = body.as_bytes();
+    // The last sign that is not an exponent's or the first character.
+    let split = (1..bytes.len())
+        .rev()
+        .find(|&k| matches!(bytes[k], b'+' | b'-') && !matches!(bytes[k - 1], b'e' | b'E'));
+    let (re, im) = match split {
+        Some(k) => (body[..k].parse().ok()?, &body[k..]),
+        None => (0.0, body.as_str()),
+    };
+    let im = match im {
+        "" | "+" => 1.0,
+        "-" => -1.0,
+        im => im.parse().ok()?,
+    };
+    Some(crate::jobs::results::Complex::new(re, im))
+}
+
+/// Comma-separated impedances, complex or real, or `invalid_request`.
+fn complex_impedance_list(
+    text: Option<String>,
+) -> JobResult<Option<Vec<crate::jobs::results::Complex>>> {
+    text.map(|text| {
+        text.split(',')
+            .map(parse_impedance)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                JobApiError::new(
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "reference impedances '{text}' are not comma-separated impedances, such \
+                         as 50 or 15-133.8j"
+                    ),
+                )
+            })
+    })
+    .transpose()
 }
 
 /// Comma-separated numbers, or `invalid_request`.
@@ -1341,7 +1397,7 @@ async fn network(
     }): Query<NetworkQuery>,
     headers: HeaderMap,
 ) -> JobResult<Response> {
-    let impedances = impedance_list(reference_impedances)?;
+    let impedances = complex_impedance_list(reference_impedances)?;
     let array = blocking(&state, move |jobs| {
         Ok(jobs
             .store()
@@ -1659,4 +1715,29 @@ fn accepts_npy(headers: &HeaderMap) -> bool {
         .get(header::ACCEPT)
         .and_then(|accept| accept.to_str().ok())
         .is_some_and(|accept| accept.contains("application/x-npy"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::results::Complex;
+
+    /// Impedances are read as engineers write them.
+    #[test]
+    fn impedances_parse_real_and_complex() {
+        let z = |re, im| Some(Complex::new(re, im));
+        for (text, expected) in [
+            ("50", z(50.0, 0.0)),
+            ("15-133.8j", z(15.0, -133.8)),
+            ("15 - j133.8", z(15.0, -133.8)),
+            ("15+133.8i", z(15.0, 133.8)),
+            ("-133.8j", z(0.0, -133.8)),
+            ("1e2-1e-1j", z(100.0, -0.1)),
+            ("j", z(0.0, 1.0)),
+            ("50x", None),
+            ("1j2j", None),
+        ] {
+            assert_eq!(parse_impedance(text), expected, "{text}");
+        }
+    }
 }
