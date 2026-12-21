@@ -20,6 +20,7 @@ mod port;
 mod sampling;
 mod source;
 mod space;
+pub mod subgrid;
 mod surfaces;
 #[cfg(test)]
 mod tests;
