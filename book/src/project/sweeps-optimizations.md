@@ -125,6 +125,15 @@ cell's number to a state, but they move poorly over states. A run's
 points carry each mask's value; the GUI draws them as small grids, and
 **Apply to the project** sets the masks with the parameters.
 
+For example, a 2D monopole over a ground strip, its arm an 8 × 8 mask of
+3 mm PEC pixels mirrored about the feed (32 free cells), resonates near
+5.2 GHz with every pixel there. Asked for S11 below −10 dB over
+3.0–3.4 GHz, a genetic run of 392 points (85 s on a GPU, four runs side
+by side) meandered the arm and moved the resonance to 3.15 GHz, with
+S11 from −11 to −5 dB over the band. A 2D discrete port's impedance
+holds for 1 m along y, so the port here is 0.025 Ω: the arm's radiation
+resistance over that length.
+
 In the GUI, **Duplicate** copies an optimization, and **Copy** and
 **Paste** beside it, and beside its parameters and goals, carry them as
 JSON, in the API's shape: between projects, or to edit them as text.
