@@ -104,7 +104,9 @@ and blue z, each lettered at its tip.
 - **Click** a solid to select it in the geometry section; the selected
   one is tinted and outlined, and a selected group or boolean tints all
   that is in it. Of things meeting where you click, such as a sheet on a
-  substrate's face, the smaller one is picked. A click on empty space
+  substrate's face, the smaller one is picked. Clicking the same thing
+  again selects what holds it, then what holds that, and after the
+  outermost the thing itself again. A click on empty space
   clears the selection. Where
   things overlap, press and hold still for a moment: a list of every node
   under the pointer, nearest first, each followed by the groups, mirrors,
