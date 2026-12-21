@@ -103,13 +103,17 @@ and blue z, each lettered at its tip.
   domain again.
 - **Click** a solid to select it in the geometry section; the selected
   one is tinted and outlined, and a selected group or boolean tints all
-  that is in it. A click on empty space clears the selection. Where
+  that is in it. Of things meeting where you click, such as a sheet on a
+  substrate's face, the smaller one is picked. A click on empty space
+  clears the selection. Where
   things overlap, press and hold still for a moment: a list of every node
   under the pointer, nearest first, opens to pick from (Escape closes it).
 - *Focus* (the crosshair), or **F**, turns the view about the selection:
   it moves the point the view turns about to the selection's middle,
   keeping the distance and the direction. An operand, drawn only as part
   of its boolean, is focused by its own box.
+- *Axes* (the three arrows) shows or hides the axes at the domain's
+  corner; they are shown at first.
 - *Orthographic* (the box) switches between perspective and orthographic
   projection, keeping what the view shows at the point it turns about;
   in orthographic projection the wheel zooms without moving the view.
