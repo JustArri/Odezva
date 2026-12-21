@@ -137,6 +137,13 @@
         if (free) return update(target, { parameters: [...target.parameters, bounds(free.name)] });
     }
 
+    /** The points the search's first batch asks for, as the job service counts them. */
+    const firstBatch = (target: OptimizationInfo) => {
+        const n = target.parameters.length;
+        if (target.algorithm === 'nelder_mead') return n + 1;
+        return Math.max(2, target.batch ?? 4 + Math.floor(3 * Math.log(Math.max(n, 1))));
+    };
+
     /** Whether the solver of `target`'s setup can keep a mesh fixed. */
     const keepsMesh = (target: OptimizationInfo) =>
         solverById(
@@ -874,6 +881,12 @@
                                 )} />
                         </label>
                     </div>
+                    {#if target.drive !== 'external' && (target.budget ?? 100) < firstBatch(target)}
+                        <p class="text-warn text-xs">
+                            The search's first batch takes {firstBatch(target)} points: a budget below
+                            that cannot run.
+                        </p>
+                    {/if}
                 </section>
 
                 <section class="grid gap-2">

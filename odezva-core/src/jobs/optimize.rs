@@ -50,6 +50,22 @@ impl Algorithm {
             Algorithm::CmaEs => Box::new(CmaEs::new(start, batch, tolerance, seed)),
         }
     }
+
+    /// The points its first batch asks for over `n` parameters: Nelder–
+    /// Mead's starting simplex, or CMA-ES's population.
+    pub fn first_batch(self, n: usize, batch: Option<usize>) -> usize {
+        match self {
+            Algorithm::NelderMead => n + 1,
+            Algorithm::CmaEs => population(n, batch),
+        }
+    }
+}
+
+/// CMA-ES's population: `batch`, by default 4 + 3 ln n; at least 2.
+fn population(n: usize, batch: Option<usize>) -> usize {
+    batch
+        .unwrap_or(4 + (3.0 * (n as f64).ln()).floor() as usize)
+        .max(2)
 }
 
 fn clamp(point: &mut [f64]) {
@@ -348,7 +364,7 @@ impl CmaEs {
         clamp(&mut start);
         let n = start.len().max(1);
         let nf = n as f64;
-        let lambda = batch.unwrap_or(4 + (3.0 * nf.ln()).floor() as usize).max(2);
+        let lambda = population(n, batch);
         let mu = lambda / 2;
         let raw: Vec<f64> = (0..mu)
             .map(|i| ((lambda as f64 + 1.0) / 2.0).ln() - ((i + 1) as f64).ln())
