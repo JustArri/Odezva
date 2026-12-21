@@ -248,7 +248,8 @@ impl Solver for Fdtd3dGpu {
             blocks, probes and monitors."
             .into();
         // It steps in single precision on the GPU.
-        info.settings.retain(|setting| setting.key != "precision");
+        info.settings
+            .retain(|setting| setting.key != "precision" && setting.key != "subgrid_steps");
         // A run of a few hundred thousand cells keeps an RTX 3090 busy:
         // four runs sharing it took 48 s each where one alone took 29 s.
         info.gpu = crate::data::capability::GpuUse::Whole;
@@ -820,6 +821,22 @@ fn settings() -> Vec<SettingSpec> {
         .max(10.0, true)
         .grouped("Subgridding")
         .described("How far the fine box reaches past the model, in the background's cells."),
+        SettingSpec::choice(
+            "subgrid_steps",
+            "Subgrid time steps",
+            &[
+                ("shared", "Shared: both at the fine box's"),
+                ("local", "Local: the coarse grid at its own"),
+            ],
+        )
+        .grouped("Subgridding")
+        .described(
+            "Local steps the coarse grid several of the fine box's steps at once, as its larger \
+             cells allow, solving a small system on the box's surface each time and adding the \
+             box's response to it, so that the energy is kept; the box then reaches a few more \
+             of its cells past the model. It pays only where the coarse grid's steps cost far \
+             more than the box's response near its surface.",
+        ),
         SettingSpec::integer("pml_cells", "PML cells", 12)
             .min(4.0, true)
             .max(100.0, true)
@@ -1513,6 +1530,10 @@ impl<'a> Problem<'a> {
         }
         let lines: [Line; 3] = axes.try_into().expect("three axes");
         let ratio = settings.integer("subgrid_ratio").max(0) as usize;
+        let local = (ratio > 1
+            && settings.has("subgrid_steps")
+            && settings.choice("subgrid_steps") == "local")
+            .then_some(ratio);
         let mut notes = Vec::new();
         let boxed = if ratio > 1 {
             subgrid::refuse(model, &materials)?;
@@ -1522,6 +1543,7 @@ impl<'a> Problem<'a> {
                 &lines,
                 reach,
                 margin,
+                local.map_or(0, |ratio| ratio + 3),
                 (near, near * max_cell_far),
                 ratio,
                 &line_settings,
@@ -1573,13 +1595,14 @@ impl<'a> Problem<'a> {
         let mut space = Space::new(input, lines, &materials, &space_settings, COURANT)?;
         let outer = match coarse_lines {
             Some((coarse, origin, extent)) => {
-                let outer = subgrid::outer(
+                let (outer, local_note) = subgrid::outer(
                     input,
                     &space,
                     coarse,
                     (origin, extent),
                     &mut materials,
                     &space_settings,
+                    (local, COURANT),
                 )?;
                 let note = format!(
                     "subgridded: a fine box of {} points in a coarse grid of {}",
@@ -1588,6 +1611,10 @@ impl<'a> Problem<'a> {
                 );
                 tracing::info!("{note}; {}", outer.describe());
                 notes.push(note);
+                if let Some(local_note) = local_note {
+                    tracing::info!("{local_note}");
+                    notes.push(local_note);
+                }
                 Some(outer)
             }
             None => None,
@@ -2393,9 +2420,11 @@ impl<'a> Problem<'a> {
         let mut fields = Fields::new(space, precision);
         let mut general = General::new(input, space, &self.materials).map_err(failed)?;
         let mut outer_run = match &self.outer {
-            Some(outer) if opened.is_none() => {
-                Some(outer.run(General::new(input, &outer.space, &self.materials).map_err(failed)?))
-            }
+            Some(outer) if opened.is_none() => Some(outer.run(
+                General::new(input, &outer.space, &self.materials).map_err(failed)?,
+                space,
+                precision,
+            )),
             _ => None,
         };
         let outer_energy = |run: &Option<subgrid::coupling::OuterRun>| match (&self.outer, run) {
@@ -2778,6 +2807,9 @@ impl<'a> Problem<'a> {
                     }
                 }
             } else {
+                if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
+                    outer.begin(run, &mut fields, n).map_err(failed)?;
+                }
                 general
                     .half_step(space, &self.materials, time - dt / 2.0)
                     .map_err(failed)?;
@@ -2796,7 +2828,7 @@ impl<'a> Problem<'a> {
                     })
                     .map_err(failed)?;
                 if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
-                    outer.step_h(run).map_err(failed)?;
+                    outer.step_h(run, &mut fields).map_err(failed)?;
                 }
                 if let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
                     part.general
@@ -2844,7 +2876,7 @@ impl<'a> Problem<'a> {
                     })
                     .map_err(failed)?;
                 if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
-                    outer.step_e(run, &mut fields).map_err(failed)?;
+                    outer.step_e(run, space, &mut fields, n).map_err(failed)?;
                 }
                 if let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
                     part.general

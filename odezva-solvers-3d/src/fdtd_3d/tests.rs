@@ -5475,7 +5475,7 @@ fn fed_dipole() -> Project {
     project
 }
 
-fn dipole_run(project: &mut Project, ratio: &str) -> Results<Array> {
+fn dipole_run(project: &mut Project, ratio: &str, steps: &str) -> Results<Array> {
     run_setup(
         project,
         SolverSetup::new("fdtd_3d")
@@ -5483,6 +5483,7 @@ fn dipole_run(project: &mut Project, ratio: &str) -> Results<Array> {
             .with_choice("stop", "energy_decay")
             .with("level_db", "-50")
             .with("subgrid_ratio", ratio)
+            .with_choice("subgrid_steps", steps)
             .with_diagnostic("mesh"),
     )
     .unwrap()
@@ -5492,10 +5493,10 @@ fn dipole_run(project: &mut Project, ratio: &str) -> Results<Array> {
 fn a_subgridded_dipole_matches_as_on_the_fully_fine_grid() {
     let mut project = fed_dipole();
     let started = std::time::Instant::now();
-    let fine = dipole_run(&mut project, "0");
+    let fine = dipole_run(&mut project, "0", "shared");
     let fine_time = started.elapsed();
     let started = std::time::Instant::now();
-    let sub = dipole_run(&mut project, "3");
+    let sub = dipole_run(&mut project, "3", "shared");
     let sub_time = started.elapsed();
     eprintln!(
         "notes: {:?}; fully fine cells {}",
@@ -5551,7 +5552,12 @@ fn a_subgridded_dipole_runs_on_the_gpu_as_on_the_cpu() {
             .with("level_db", "-50")
             .with("subgrid_ratio", "3")
     };
-    let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+    let cpu = run_on(
+        &mut project,
+        setup("fdtd_3d").with_choice("subgrid_steps", "shared"),
+        &Fdtd3d,
+    )
+    .unwrap();
     let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
     assert!(gpu.warnings.iter().any(|w| w.starts_with("subgridded")));
     let ((_, _, a), (_, _, b)) = (s_matrix(&cpu), s_matrix(&gpu));
@@ -5562,4 +5568,39 @@ fn a_subgridded_dipole_runs_on_the_gpu_as_on_the_cpu() {
         .fold(0.0, f64::max);
     eprintln!("S11 on the GPU off by up to {worst:.2e}");
     assert!(worst < 2e-3, "S11 on the GPU is off by up to {worst}");
+}
+
+#[test]
+fn a_dipole_with_local_time_steps_matches_as_on_the_fully_fine_grid() {
+    let mut project = fed_dipole();
+    let fine = dipole_run(&mut project, "0", "shared");
+    let started = std::time::Instant::now();
+    let shared = dipole_run(&mut project, "3", "shared");
+    let shared_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let local = dipole_run(&mut project, "3", "local");
+    let local_time = started.elapsed();
+    eprintln!("notes: {:?}", local.warnings);
+    assert!(
+        local
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("local time steps:"))
+    );
+    let (_, _, a) = s_matrix(&fine);
+    let apart = |b: &Results<Array>| {
+        let (_, _, b) = s_matrix(b);
+        a.iter()
+            .zip(&b)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0, f64::max)
+    };
+    let (shared_apart, local_apart) = (apart(&shared), apart(&local));
+    eprintln!(
+        "S11 against the fully fine grid's: shared steps {shared_apart:.4} in {:.1} s, local \
+         {local_apart:.4} in {:.1} s",
+        shared_time.as_secs_f64(),
+        local_time.as_secs_f64()
+    );
+    assert!(local_apart < 0.05, "{local_apart}");
 }

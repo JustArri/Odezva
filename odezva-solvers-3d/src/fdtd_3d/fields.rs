@@ -309,6 +309,23 @@ impl Fields {
         Ok(())
     }
 
+    /// Steps E or H only within `depth` points of the grid's faces: the
+    /// fine box's shell, which holds the background alone, for a trial
+    /// of what reaches its surface.
+    pub fn update_shell(&mut self, space: &Space, electric: bool, depth: usize) {
+        arrays!(&mut self.storage, arrays => arrays.update_in(space, electric, Some(depth)));
+    }
+
+    /// Adds these values within `depth` points of the grid's faces to
+    /// `to`'s, leaving 0 here.
+    pub fn drain_shell(&mut self, to: &mut Fields, space: &Space, depth: usize) {
+        match (&mut self.storage, &mut to.storage) {
+            (Storage::Double(from), Storage::Double(to)) => from.drain_shell(to, space, depth),
+            (Storage::Single(from), Storage::Single(to)) => from.drain_shell(to, space, depth),
+            _ => panic!("a shell drained between precisions"),
+        }
+    }
+
     /// The energy in the grid, J: ½ ε E² + ½ μ H² over every point's dual
     /// cell, general points with their values as they are now and the
     /// energy of nonlinear ones.
@@ -340,6 +357,11 @@ impl<T: Real> Arrays<T> {
     /// points, so that the loops have no branches and vectorize. The
     /// arithmetic is that of one point at a time, in the same order.
     fn update(&mut self, space: &Space, electric: bool) {
+        self.update_in(space, electric, None);
+    }
+
+    /// As `update`, within `shell` points of the faces if given.
+    fn update_in(&mut self, space: &Space, electric: bool, shell: Option<usize>) {
         let layout = space.layout;
         let planes = layout.s[2];
         let tasks = (space.pool.threads() * 2).min(planes).max(1);
@@ -354,6 +376,38 @@ impl<T: Real> Arrays<T> {
             .into_iter()
             .map(|component| RowPlan::new(space, component, electric, &psi))
             .collect();
+        if let Some(depth) = shell {
+            // A shell's planes differ in their work: threads take its rows.
+            let units: Vec<(usize, usize, usize, std::ops::Range<usize>)> = rows
+                .iter()
+                .enumerate()
+                .flat_map(|(r, plan)| {
+                    plan.z.clone().flat_map(move |pz| {
+                        plan.y.clone().flat_map(move |py| {
+                            stretches(&plan.x, &plan.y, &plan.z, [py, pz], Some(depth))
+                                .map(move |xs| (r, py, pz, xs))
+                        })
+                    })
+                })
+                .collect();
+            let tasks = space.pool.threads().max(1).min(units.len().max(1));
+            let task = |k: usize| {
+                let mut dv = vec![T::default(); layout.s[0]];
+                let mut dw = vec![T::default(); layout.s[0]];
+                let n = units.len();
+                for (r, py, pz, xs) in units[k * n / tasks..(k + 1) * n / tasks].iter().cloned() {
+                    // SAFETY: each row of a component is one unit's, and no
+                    // task writes the other field.
+                    unsafe { rows[r].row(space, coefficients, f, [py, pz], xs, &mut dv, &mut dw) };
+                }
+            };
+            if tasks == 1 {
+                task(0);
+            } else {
+                space.pool.run(tasks, &task);
+            }
+            return;
+        }
         let task = |k: usize| {
             let (z0, z1) = (k * planes / tasks, (k + 1) * planes / tasks);
             let mut dv = vec![T::default(); layout.s[0]];
@@ -366,7 +420,54 @@ impl<T: Real> Arrays<T> {
                     for py in plan.y.clone() {
                         // SAFETY: only this task writes plane pz, and no
                         // task writes the other field.
-                        unsafe { plan.row(space, coefficients, f, [py, pz], &mut dv, &mut dw) };
+                        unsafe {
+                            let xs = plan.x.clone();
+                            plan.row(space, coefficients, f, [py, pz], xs, &mut dv, &mut dw)
+                        };
+                    }
+                }
+            }
+        };
+        if tasks == 1 {
+            task(0);
+        } else {
+            space.pool.run(tasks, &task);
+        }
+    }
+
+    fn drain_shell(&mut self, to: &mut Self, space: &Space, depth: usize) {
+        let layout = space.layout;
+        let size = layout.size();
+        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        let mut units = Vec::new();
+        for component in Component::ALL {
+            let lattice = component.lattice();
+            let spans: [std::ops::Range<usize>; 3] =
+                std::array::from_fn(|axis| span(lattice[axis], n[axis]));
+            let base = component.index() * size;
+            for pz in spans[2].clone() {
+                for py in spans[1].clone() {
+                    for xs in stretches(&spans[0], &spans[1], &spans[2], [py, pz], Some(depth)) {
+                        let first = base + layout.at([xs.start, py, pz]);
+                        units.push(first..first + xs.len());
+                    }
+                }
+            }
+        }
+        let (from, into) = (Shared(self.f.as_mut_ptr()), Shared(to.f.as_mut_ptr()));
+        let tasks = space.pool.threads().max(1).min(units.len().max(1));
+        let task = |k: usize| {
+            let n = units.len();
+            for range in &units[k * n / tasks..(k + 1) * n / tasks] {
+                // SAFETY: the units are disjoint stretches of both arrays.
+                unsafe {
+                    let from =
+                        std::slice::from_raw_parts_mut(from.get().add(range.start), range.len());
+                    let to =
+                        std::slice::from_raw_parts_mut(into.get().add(range.start), range.len());
+                    for (to, from) in to.iter_mut().zip(from) {
+                        *to += *from;
+                        *from = T::default();
                     }
                 }
             }
@@ -481,6 +582,25 @@ impl<T: Real> Arrays<T> {
     }
 }
 
+/// The stretches of the row at (py, pz) to step: the whole of `x`, or with
+/// `shell`, its points within that many of the spans' ends.
+fn stretches(
+    x: &std::ops::Range<usize>,
+    y: &std::ops::Range<usize>,
+    z: &std::ops::Range<usize>,
+    [py, pz]: [usize; 2],
+    shell: Option<usize>,
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let near =
+        |span: &std::ops::Range<usize>, p: usize, d: usize| p < span.start + d || p + d >= span.end;
+    let parts = match shell {
+        None => [Some(x.clone()), None],
+        Some(d) if near(y, py, d) || near(z, pz, d) || x.len() <= 2 * d => [Some(x.clone()), None],
+        Some(d) => [Some(x.start..x.start + d), Some(x.end - d..x.end)],
+    };
+    parts.into_iter().flatten()
+}
+
 /// Where ψ of the derivative along `axis` lies, at the axis' PML point
 /// `slab` of `count`: the other two axes inside, with z outermost.
 #[inline]
@@ -583,28 +703,30 @@ impl<T: Real> RowPlan<T> {
         }
     }
 
-    /// Steps the row at (py, pz), `dv` and `dw` scratch rows.
+    /// Steps the row at (py, pz) over `xs`, `dv` and `dw` scratch rows.
     ///
     /// # Safety
     ///
     /// No other thread may write the row or its ψ, nor the other field.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     unsafe fn row(
         &self,
         space: &Space,
         coefficients: &Coefficients<T>,
         f: Shared<T>,
         [py, pz]: [usize; 2],
+        xs: std::ops::Range<usize>,
         dv: &mut [T],
         dw: &mut [T],
     ) {
         let layout = space.layout;
-        let (x0, len) = (self.x.start, self.x.len());
+        let (x0, len) = (xs.start, xs.len());
         let first = layout.at([x0, py, pz]);
         let (dv, dw) = (&mut dv[..len], &mut dw[..len]);
         unsafe {
-            self.derivative(&self.v, space, coefficients, f, first, [py, pz], dv);
-            self.derivative(&self.w, space, coefficients, f, first, [py, pz], dw);
+            self.derivative(&self.v, space, coefficients, f, first, [x0, py, pz], dv);
+            self.derivative(&self.w, space, coefficients, f, first, [x0, py, pz], dw);
             let target = std::slice::from_raw_parts_mut(f.get().add(self.base + first), len);
             let places = &space.places[self.base + first..self.base + first + len];
             let table = &coefficients.ab;
@@ -635,11 +757,11 @@ impl<T: Real> RowPlan<T> {
         coefficients: &Coefficients<T>,
         f: Shared<T>,
         first: usize,
-        [py, pz]: [usize; 2],
+        [x0, py, pz]: [usize; 3],
         out: &mut [T],
     ) {
         let len = out.len();
-        let (x0, s) = (self.x.start, space.layout.s);
+        let s = space.layout.s;
         // The higher and lower points of each difference.
         let (high, low) = match self.electric {
             true => (d.field + first, d.field + first - d.stride),

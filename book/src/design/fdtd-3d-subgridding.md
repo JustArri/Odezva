@@ -276,7 +276,7 @@ loaded cavity with the box refined by 3:
 The lowest resonance is 11.0849 GHz, against 11.0907 fully fine and
 11.0760 with both grids at the fine step.
 
-**What it would cost in the solver.** q₀ needs the fine box run from its
+**What it would cost in the solver** (estimated before it was built; see below for what it did cost). q₀ needs the fine box run from its
 current state before eⁿ⁺¹ is known. Only a shell about p fine cells deep
 reaches the surface's pull within a coarse step, so a trial run of that
 shell suffices; the shell must hold only the background (the margin's
@@ -289,6 +289,63 @@ full mesh's 71 s. On the GPU the shell's two dispatches per substep and
 the solve's iterations cost about what the coarse grid's skipped
 dispatches save, so it would gain little there.
 
+## Phase 4 in the CPU solver
+
+Built as the `subgrid_steps` setting, `shared` by default, `local` on
+request; the GPU steps both grids together. Per coarse step:
+
+1. Before the fine box's first substep: the coarse grid's H and E steps
+   but the surface's fine part (e*), and the hanging voltages held at
+   P (eⁿ + x̂)/2, with x̂ = 2eⁿ − eⁿ⁻¹ foreseen.
+2. The fine box's p substeps, as ever, summing its pull by the trapezoid.
+3. After the last: eⁿ⁺¹ solved from K x = D (e* + F Pᵀ q − x̂) + K x̂, by
+   conjugate gradients from x̂. Here K = D − ½ diag(l) Pᵀ R P, with
+   D = l/F and F the coarse surface's step per unit of its faces' sum.
+4. The fine box's response from rest to its surface held at
+   P (eⁿ⁺¹ − x̂)/2 over the same p substeps, added to its fields and
+   pull. It spreads from the surface a point per substep, so only that
+   shell is stepped (`Fields::update_shell`).
+5. The coarse surface's E from the corrected pull.
+
+The result is exactly the trajectory of the surface held at
+P (eⁿ + eⁿ⁺¹)/2, so the energy argument of the prototype holds; x̂ only
+sets how large the correction is. K comes from the response to each
+coarse edge of the surface, probing edges at once when they lie farther
+apart than the response reaches. It is symmetric to 10⁻¹⁷ on both cases
+below, which the build checks. The box reaches `ratio + 3` of its own
+cells past the model, so that the response's shell holds only the
+background. p is as many fine steps as fit the coarse grid's own limit,
+`ratio` at most.
+
+Measured on 32 threads:
+
+| Case | Shared | Local | p | S₁₁ vs fully fine |
+|---|---|---|---|---|
+| Fed dipole, ratio 3 (coarse 237 k, fine 7 k points) | 2.3 s | 2.9 s | 2 | 0.0005 → 0.0004 |
+| RFID tag, slow point, ratio 4 (coarse 113 k; fine 74 k shared, 80 k local) | 42.5 s | 50 s | 4 | within 0.001 |
+
+On the tag the coarse grid's steps fell from about 24 s to 7.4 s. The
+local steps' own work took more:
+- 17 s for the response's shell updates;
+- 4.1 s for the solves (6 iterations each, 9 956 of them);
+- 3 s to build K (1 522 probes);
+- 2 s to drain the response into the fields;
+- 1.2 s for the right-hand sides.
+
+The box is flat, so a shell a few cells deep is most of it. Its shell
+updates are short row segments, each costing more per point than a full
+row: one took 190 µs against a full update's 150. On the dipole, each
+coarse step's fixed costs (thread dispatches, the solve) outweigh the
+coarse grid's halved steps.
+
+**Verdict.** Stable and accurate, but not faster where it was tried. At
+best, with the shell's work in proportion to its points, a threaded
+solve and fewer probes, the tag would take some 36 to 39 s against 42.5,
+for this much machinery. It would pay where the coarse grid's steps
+dwarf the box's response near its surface: a small, chunky box deep in
+a large domain, with p large.
+
+## Choices
 
 - **Structured blocks over a sparse system**: the experiment's sparse
   stepping took 20 to 40 ns per cell on one thread against the stencil's
