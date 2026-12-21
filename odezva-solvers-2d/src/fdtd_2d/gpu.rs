@@ -153,6 +153,25 @@ pub(super) fn global(size: usize, component: Component, index: usize) -> u32 {
     (component.index() * size + index) as u32
 }
 
+/// Our shader, compiled without wgpu's checks of every index into a
+/// buffer, which took a fifth of the 3D update's time: every index the
+/// kernels form is in range by construction, as a run with the checks,
+/// `ODEZVA_GPU_CHECKED` set, shows when one is suspected.
+fn shader_module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderModule {
+    let descriptor = wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    };
+    if std::env::var_os("ODEZVA_GPU_CHECKED").is_some() {
+        return device.create_shader_module(descriptor);
+    }
+    // SAFETY: the kernels index only within their buffers, and their
+    // loops are bounded.
+    unsafe {
+        device.create_shader_module_trusted(descriptor, wgpu::ShaderRuntimeChecks::unchecked())
+    }
+}
+
 /// The GPU the solver steps on: the one `choice` names among those of
 /// its backend (see [`odezva_solver::gpu::choose`]), else a discrete one
 /// first; never a CPU's software one.
@@ -397,10 +416,7 @@ impl Engine {
             .replace("{JE}", &targets_e.len().to_string())
             .replace("{BATCH}", &BATCH.to_string())
             .replace("{EW}", &groups.to_string());
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fdtd_2d"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
+        let module = shader_module(&device, "fdtd_2d", source);
 
         let entry = |binding: u32, kind: wgpu::BufferBindingType, dynamic: bool| {
             wgpu::BindGroupLayoutEntry {
