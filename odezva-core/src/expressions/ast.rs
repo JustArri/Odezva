@@ -269,6 +269,8 @@ pub enum VarKind {
     K,
     /// The copy's number in a mirror, polar or symmetric node.
     N,
+    /// The copy's state in a masked array.
+    M,
 }
 
 impl std::fmt::Display for VarKind {
@@ -288,6 +290,7 @@ impl VarKind {
             VarKind::J => "j",
             VarKind::K => "k",
             VarKind::N => "n",
+            VarKind::M => "m",
         }
     }
 }
@@ -308,6 +311,7 @@ impl FromStr for VarKind {
             "j" => Ok(Self::J),
             "k" => Ok(Self::K),
             "n" => Ok(Self::N),
+            "m" => Ok(Self::M),
             _ => Err(UnknownVariable),
         }
     }

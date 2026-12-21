@@ -511,6 +511,7 @@ pub fn copy_variables<T: FieldSet<ExprField>>(stored: &T, engine: &Engine) -> Va
             j: used.j || mine.j,
             k: used.k || mine.k,
             n: used.n || mine.n,
+            m: used.m || mine.m,
             ..used
         };
     }

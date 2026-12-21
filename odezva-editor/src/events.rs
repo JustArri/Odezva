@@ -4,6 +4,7 @@ use odezva_core::data::{
     element::{ElementId, ElementInfo},
     excitation::{ExcitationId, ExcitationInfo},
     field::ExprInfo,
+    mask::{MaskId, MaskInfo},
     material::{MaterialId, MaterialInfo},
     model::Model,
     node::{NodeId, NodeInfo},
@@ -118,6 +119,11 @@ pub enum ProjectChangeKind {
     Setups {
         updated: Vec<SetupInfo>,
         deleted: Vec<SetupId>,
+    },
+    /// Masks created or changed, with their full new state, and deleted.
+    Masks {
+        updated: Vec<MaskInfo>,
+        deleted: Vec<MaskId>,
     },
     /// Sweeps created or changed, with their full new state, and deleted.
     Sweeps {

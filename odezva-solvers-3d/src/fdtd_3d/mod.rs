@@ -1308,6 +1308,7 @@ impl<'a> Problem<'a> {
             }
             targets.extend(rules.targets(axis, (start, end)));
             breakpoints.extend(edges.breakpoints(axis));
+            breakpoints.extend(model.mask_planes.along(axis));
             breakpoints.extend(
                 path_ends
                     .iter()

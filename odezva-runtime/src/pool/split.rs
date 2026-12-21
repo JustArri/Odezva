@@ -1501,6 +1501,7 @@ mod tests {
         let fixture = start(test_solver(0), 1);
         let project = project(SolverSetup::new("test_time_domain"), None);
         let search = |algorithm| Search {
+            masks: Vec::new(),
             algorithm,
             parameters: vec![OptimizedParameter {
                 parameter: "length".into(),
@@ -1550,6 +1551,7 @@ mod tests {
         let manager = &fixture.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
         let search = Search {
+            masks: Vec::new(),
             algorithm: Algorithm::NelderMead,
             parameters: vec![OptimizedParameter {
                 parameter: "length".into(),
@@ -2363,6 +2365,7 @@ mod tests {
         let manager = &fixture.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
         let search = |algorithm, assisted| Search {
+            masks: Vec::new(),
             algorithm,
             parameters: vec![OptimizedParameter {
                 parameter: "length".into(),
@@ -2471,6 +2474,92 @@ mod tests {
         ended(manager, id);
     }
 
+    /// A genetic search varies a mask's cells with a parameter; the mask
+    /// goes to each point as its value, and no genome runs twice.
+    #[test]
+    fn a_genetic_search_varies_a_mask() {
+        use crate::jobs::{
+            goals::Told,
+            optimize::Algorithm,
+            study::{EvaluationState, Search, SearchedMask},
+        };
+        use odezva_core::data::{
+            mask::{Mask, Symmetry},
+            optimization::OptimizedParameter,
+        };
+        let fixture = start(test_solver(0), 4);
+        let manager = &fixture.manager;
+        let mut project = project(SolverSetup::new("test_time_domain"), None);
+        project
+            .create_mask(Mask::full("cells", vec![6], 2, Symmetry::None))
+            .unwrap();
+        let search = Search {
+            algorithm: Algorithm::Genetic,
+            parameters: vec![OptimizedParameter {
+                parameter: "length".into(),
+                min: 50.0,
+                max: 150.0,
+                start: None,
+            }],
+            masks: vec![SearchedMask {
+                mask: "cells".into(),
+                levels: 2,
+                start: "111111".into(),
+            }],
+            batch: Some(8),
+            tolerance: 1e-3,
+            assisted: false,
+            seed: 3,
+        };
+        // Lowest at the pattern 010110 and a length of 100.
+        let cost = |values: &[ParameterValue]| {
+            let length: f64 = values[0].value.parse().unwrap();
+            let wrong = values[1]
+                .value
+                .chars()
+                .zip("010110".chars())
+                .filter(|(a, b)| a != b)
+                .count();
+            wrong as f64 + ((length - 100.0) / 100.0).abs()
+        };
+        let job = manager
+            .study(
+                &study_spec(&project, Vec::new(), Some(160), Some(search)),
+                &[],
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let study = loop {
+            let study = manager.study_record(job.id).unwrap();
+            if manager.job(job.id).unwrap().is_finished() {
+                break study;
+            }
+            for (index, evaluation) in study.evaluations.iter().enumerate() {
+                if let EvaluationState::Waiting { cost: true, .. } = evaluation.state {
+                    let value = cost(&evaluation.values);
+                    manager
+                        .tell(job.id, index, Told::new(), Some(value))
+                        .unwrap();
+                }
+            }
+            assert!(Instant::now() < deadline, "{study:#?}");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        finished(manager, job.id);
+        assert_eq!(study.evaluations[0].values[1].value, "111111");
+        let best = &study.evaluations[study.best.unwrap()];
+        assert_eq!(best.values[1].value, "010110", "{:?}", best.values);
+        let mut genomes = std::collections::HashSet::new();
+        for evaluation in &study.evaluations {
+            let length: f64 = evaluation.values[0].value.parse().unwrap();
+            let key = (
+                evaluation.values[1].value.clone(),
+                (length * 1e6).round() as i64,
+            );
+            assert!(genomes.insert(key), "{:?} ran twice", evaluation.values);
+        }
+    }
+
     #[test]
     fn a_cancelled_study_continues_from_its_best_point() {
         use crate::jobs::{
@@ -2483,6 +2572,7 @@ mod tests {
         let manager = &fixture.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
         let search = Search {
+            masks: Vec::new(),
             algorithm: Algorithm::NelderMead,
             parameters: vec![OptimizedParameter {
                 parameter: "length".into(),

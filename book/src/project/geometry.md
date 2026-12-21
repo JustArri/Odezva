@@ -563,6 +563,43 @@ reduce a run by it. `GET /geometry/copies` gives each node whose own
 fields use the indices with its fields for every copy, as the GUI draws
 them.
 
+### Masks and cell states
+
+An array may give each copy a **state**: `"cells"` names a
+[mask](parameters.md#masks) whose size is the array's counts, or gives
+`states`, an expression in `$i`, `$j` and `$k`, such as a
+checkerboard `"2 * fract(($i + $j) / 2)"`:
+
+```json
+{ "kind": "array", "name": "patch",
+  "steps": [{ "count": "8", "step": { "x": "1" } },
+            { "count": "8", "step": { "z": "1" } }],
+  "cells": { "mask": "pixels", "corners": { "kind": "join", "width": "0.1" } },
+  "children": [ { "kind": "object", "name": "pixel", "material": 1,
+                  "shape": { "type": "box", "min": { "x": "0", "z": "0" },
+                             "max": { "x": "1", "z": "1" } } } ] }
+```
+
+- A copy in state 0 is left out, with its elements and outputs;
+  `"absent": false` keeps it, for coding metasurfaces whose every cell
+  is there.
+- `$m` is a copy's state in its contents' fields, as `$i` is its
+  place: a load `"C0 + $m * dC"`, a patch turned `"90 * $m"`.
+- A mask's size other than the counts, or a state below 0, is an issue
+  on the array; states are rounded to whole numbers.
+- `corners` handles cells that meet only at a corner, a contact of no
+  width whose current depends on the mesh. `join` adds a square of
+  metal `width` across at each such corner (an edge in 3D), so diagonal
+  neighbors connect; `separate` cuts one out, so they never touch.
+  Without it they stay as drawn. Sheets take `join` only.
+- The mesh does not move when a cell flips: a masked array is meshed
+  as if every copy were there, in its top state, so the cost of a
+  search changes by the cells alone. The model lists those lines in
+  `mask_planes`, and the FDTD solvers mesh through them.
+- `GET /geometry/cells` gives each array's copy states, as the GUI
+  uses them: the views draw left-out copies as dashed outlines (faint
+  edges in 3D).
+
 **Elements** whose `parent` is a copy node, or in one, copy with it.
 Each copy is named by its place: `load[3]` in a polar node, `load[2,1]`
 in a two-direction array, `load[1][5]` for a symmetric cell in a row,
@@ -592,7 +629,8 @@ they are, as under a parent's transform. Drives grade by copy
 ([setups](setups.md#solving-excitations-together)).
 
 In the GUI, select nodes and pick *Repeat the selection* to put them in a new copy
-node; the views draw every copy.
+node; the views draw every copy. An array's **Cells** picks a mask or a
+state expression, whether state 0 is left out, and the diagonal corners.
 
 ## Anchors
 

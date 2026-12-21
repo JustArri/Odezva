@@ -18,6 +18,7 @@ use crate::{
         excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch, Excitations},
         field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
         geometry::{Anchor, Point},
+        mask::{Mask, MaskId, MaskInfo, MaskPatch, Masks},
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
         mesh::{self, MeshData, MeshFile, MeshFiles, MeshImport, MeshImported, MeshReimport},
         model::Model,
@@ -153,6 +154,12 @@ pub enum ProjectError {
     #[error("{0}")]
     InvalidSweep(String),
 
+    #[error("mask {0} not found")]
+    MaskNotFound(MaskId),
+
+    #[error("{0}")]
+    InvalidMask(String),
+
     #[error("optimization {0} not found")]
     OptimizationNotFound(OptimizationId),
 
@@ -269,6 +276,9 @@ pub struct ProjectDefinition {
     pub(crate) excitations: Excitations,
     pub(crate) outputs: Outputs,
     pub(crate) setups: Setups,
+    /// Grids of cell states that masked arrays read.
+    #[serde(default, skip_serializing_if = "Masks::is_empty")]
+    pub(crate) masks: Masks,
     /// Parameter sweeps, each running a setup at several points.
     #[serde(default, skip_serializing_if = "Sweeps::is_empty")]
     pub(crate) sweeps: Sweeps,
@@ -318,6 +328,9 @@ pub struct NextIds {
 
     #[serde(skip_serializing_if = "is_zero")]
     pub optimizations: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub masks: usize,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -426,6 +439,7 @@ impl ProjectDefinition {
             setups: self.setups.items.next_id(),
             sweeps: self.sweeps.items.next_id(),
             optimizations: self.optimizations.items.next_id(),
+            masks: self.masks.items.next_id(),
         }
     }
 
@@ -441,8 +455,15 @@ impl ProjectDefinition {
         self.setups.items.resume_from(next.setups)?;
         self.sweeps.items.resume_from(next.sweeps)?;
         self.optimizations.items.resume_from(next.optimizations)?;
+        self.masks.items.resume_from(next.masks)?;
         self.next_ids = self.counted_next_ids();
         Ok(())
+    }
+
+    /// Whether `name` is a parameter's or a mask's: a value sweeps and
+    /// optimizations may vary.
+    pub(crate) fn has_value_name(&self, name: &str) -> bool {
+        self.expressions.parameter_id(name).is_some() || self.masks.by_name(name).is_some()
     }
 
     /// Whether the entity a setup may leave out exists.
@@ -1119,6 +1140,12 @@ impl ProjectDefinition {
         self.outputs.validate(self.domain.dimension())?;
         self.validate_places()?;
         self.setups.validate()?;
+        self.masks.validate()?;
+        for (_, mask) in self.masks.iter() {
+            if self.expressions.parameter_id(&mask.name).is_some() {
+                return Err(format!("mask '{}' has the name of a parameter", mask.name));
+            }
+        }
         self.sweeps.validate()?;
         for (_, sweep) in self.sweeps.iter() {
             if self.setups.get(sweep.setup).is_none() {
@@ -1130,10 +1157,10 @@ impl ProjectDefinition {
             if let Some(swept) = sweep
                 .parameters
                 .iter()
-                .find(|swept| self.expressions.parameter_id(&swept.parameter).is_none())
+                .find(|swept| !self.has_value_name(&swept.parameter))
             {
                 return Err(format!(
-                    "sweep '{}' sweeps `{}`, which is no parameter",
+                    "sweep '{}' sweeps `{}`, which is no parameter or mask",
                     sweep.name, swept.parameter
                 ));
             }
@@ -1162,6 +1189,16 @@ impl ProjectDefinition {
                 return Err(format!(
                     "optimization '{}' varies `{}`, which is no parameter",
                     optimization.name, varied.parameter
+                ));
+            }
+            if let Some(varied) = optimization
+                .masks
+                .iter()
+                .find(|varied| self.masks.by_name(&varied.mask).is_none())
+            {
+                return Err(format!(
+                    "optimization '{}' varies `{}`, which is no mask",
+                    optimization.name, varied.mask
                 ));
             }
         }
@@ -1359,6 +1396,7 @@ impl Project {
             excitations: Excitations::default(),
             outputs: Outputs::default(),
             setups: Setups::default(),
+            masks: Masks::default(),
             sweeps: Sweeps::default(),
             optimizations: Optimizations::default(),
             boards: BoardFiles::default(),
@@ -1589,6 +1627,7 @@ impl Project {
         description: String,
         expression: String,
     ) -> Result<(ParameterId, ParameterChanges), ProjectError> {
+        self.check_parameter_name(&name)?;
         let (id, changes) =
             self.definition
                 .expressions
@@ -1614,6 +1653,7 @@ impl Project {
             .map(|parameter| parameter.name().to_owned());
         let mut changes = match update.name {
             Some(name) => {
+                self.check_parameter_name(&name)?;
                 let changes = self
                     .definition
                     .expressions
@@ -1643,6 +1683,17 @@ impl Project {
         }
 
         Ok(self.finish_parameter_edit(changes))
+    }
+
+    /// A parameter's name must not be a mask's.
+    fn check_parameter_name(&self, name: &str) -> Result<(), ProjectError> {
+        if self.definition.masks.by_name(name.trim()).is_some() {
+            return Err(ProjectError::DuplicateName {
+                collection: "mask",
+                name: name.trim().to_owned(),
+            });
+        }
+        Ok(())
     }
 
     pub fn delete_parameter(&mut self, id: ParameterId) -> Result<ParameterChanges, ProjectError> {
@@ -1798,10 +1849,17 @@ impl Project {
     }
 
     /// The nodes whose fields use copy indices, with their fields per copy.
+    /// Each masked array's copy states.
+    pub fn cell_states(&self) -> Vec<crate::data::node::ArrayCells> {
+        self.definition
+            .geometry
+            .cell_states(&self.definition.expressions, &self.definition.masks)
+    }
+
     pub fn graded_copies(&self) -> Vec<NodeCopies> {
         self.definition
             .geometry
-            .graded_copies(&self.definition.expressions)
+            .graded_copies(&self.definition.expressions, &self.definition.masks)
     }
 
     fn subtree(&self, parent: Option<NodeId>) -> Vec<NodeTree> {
@@ -2573,18 +2631,85 @@ impl Project {
             )));
         }
         for swept in &sweep.parameters {
-            if self
-                .definition
-                .expressions
-                .parameter_id(&swept.parameter)
-                .is_none()
-            {
+            if !self.definition.has_value_name(&swept.parameter) {
                 return Err(ProjectError::InvalidSweep(format!(
-                    "there is no parameter `{}`",
+                    "there is no parameter or mask `{}`",
                     swept.parameter
                 )));
             }
         }
+        Ok(())
+    }
+
+    pub fn masks(&self) -> Vec<MaskInfo> {
+        self.definition.masks.infos()
+    }
+
+    pub fn mask(&self, id: MaskId) -> Option<MaskInfo> {
+        self.definition.masks.info(id)
+    }
+
+    /// A mask's name must not be a parameter's: sweeps and optimizations
+    /// name both alike.
+    fn check_mask_name(&self, name: &str) -> Result<(), ProjectError> {
+        if self
+            .definition
+            .expressions
+            .parameter_id(name.trim())
+            .is_some()
+        {
+            return Err(ProjectError::DuplicateName {
+                collection: "parameter",
+                name: name.trim().to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn create_mask(&mut self, mask: Mask) -> Result<MaskId, ProjectError> {
+        self.check_mask_name(&mask.name)?;
+        let id = self.definition.masks.create(mask)?;
+        self.finish_entity_edit(&ChangeSet::default());
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing. A rename follows into the
+    /// arrays, sweeps and optimizations that name the mask.
+    pub fn update_mask(&mut self, id: MaskId, patch: MaskPatch) -> Result<(), ProjectError> {
+        if let Some(name) = &patch.name {
+            self.check_mask_name(name)?;
+        }
+        let mask = self.definition.masks.patched(id, &patch)?;
+        let old = self.definition.masks.get(id).expect("patched").name.clone();
+        if mask.name != old {
+            self.definition.geometry.rename_mask(&old, &mask.name);
+            self.definition.sweeps.rename_parameter(&old, &mask.name);
+            self.definition
+                .optimizations
+                .rename_parameter(&old, &mask.name);
+        }
+        self.definition.masks.replace(id, mask);
+        self.finish_entity_edit(&ChangeSet::default());
+        Ok(())
+    }
+
+    pub fn delete_mask(&mut self, id: MaskId) -> Result<(), ProjectError> {
+        let mask = self
+            .definition
+            .masks
+            .get(id)
+            .ok_or(ProjectError::MaskNotFound(id))?;
+        let mut users = self.definition.geometry.using_mask(&mask.name);
+        users.extend(self.definition.sweeps.using_parameter(&mask.name));
+        users.extend(self.definition.optimizations.using_parameter(&mask.name));
+        if !users.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: format!("mask '{}'", mask.name),
+                users,
+            });
+        }
+        self.definition.masks.delete(id)?;
+        self.finish_entity_edit(&ChangeSet::default());
         Ok(())
     }
 
@@ -2655,6 +2780,14 @@ impl Project {
                 return Err(ProjectError::InvalidOptimization(format!(
                     "there is no parameter `{}`",
                     varied.parameter
+                )));
+            }
+        }
+        for varied in &optimization.masks {
+            if self.definition.masks.by_name(&varied.mask).is_none() {
+                return Err(ProjectError::InvalidOptimization(format!(
+                    "there is no mask `{}`",
+                    varied.mask
                 )));
             }
         }
@@ -3086,7 +3219,7 @@ mod tests {
         assert_ne!(spec.project.fingerprint(), project.fingerprint());
 
         for (values, refused) in [
-            (vec![value("x", "1")], "there is no parameter `x`"),
+            (vec![value("x", "1")], "there is no parameter or mask `x`"),
             (vec![value("w", "1"), value("w", "2")], "`w` is given twice"),
             (vec![value("w", "1 +")], "`w`: "),
         ] {
@@ -3208,7 +3341,7 @@ mod tests {
         assert_eq!((band.start.value(), band.end.value()), (2e9, 3e9));
         assert_eq!(goals[0].target, (-10.0).into());
         assert_eq!(goals[1].target, 2.4e9.into());
-        let search = StudySpec::search(stored).unwrap();
+        let search = StudySpec::search(&project, stored).unwrap();
         assert!(search.assisted);
         assert_eq!(search.start(), vec![(0.5 - 0.1) / 0.9]);
         let values = search.values(&[1.0]);
@@ -4923,6 +5056,7 @@ mod tests {
         let mut row = NodeInput::new(
             "row",
             NodeKind::Array {
+                cells: None,
                 steps: vec![LatticeStep {
                     count: "3".into(),
                     step: Point::z("10".into()),
@@ -6681,6 +6815,7 @@ mod tests {
                 NodeInput::new(
                     "row",
                     NodeKind::Array {
+                        cells: None,
                         steps: vec![LatticeStep {
                             count: "2".into(),
                             step: Point::new(Some("15".into()), None, None),
@@ -6979,6 +7114,7 @@ mod tests {
                 ..NodeInput::new(
                     "holes",
                     NodeKind::Array {
+                        cells: None,
                         steps: vec![crate::data::copies::LatticeStep {
                             count: "2".into(),
                             step: Point::new(Some("4".into()), None, None),
@@ -7397,6 +7533,7 @@ mod tests {
                 NodeInput::new(
                     "row",
                     NodeKind::Array {
+                        cells: None,
                         steps: vec![LatticeStep {
                             count: "3".into(),
                             step: Point::new(Some("10".into()), None, None),
@@ -7478,6 +7615,244 @@ mod tests {
     }
 
     #[test]
+    fn cells_meeting_at_a_corner_are_joined_or_separated() {
+        use crate::data::{
+            copies::{Cells, CornerKind, Corners, LatticeStep},
+            node::NodeKind,
+        };
+
+        let mut project = project_2d();
+        let step = |x: Option<&str>, z: Option<&str>| LatticeStep {
+            count: "2".into(),
+            step: Point::new(x.map(Into::into), None, z.map(Into::into)),
+        };
+        let cells = |kind: Option<CornerKind>| Cells {
+            mask: None,
+            states: Some("1 - 2 * fract(($i + $j) / 2)".into()),
+            absent: true,
+            corners: kind.map(|kind| Corners {
+                kind,
+                width: "0.2".into(),
+            }),
+        };
+        // Cells (0, 0) and (1, 1): squares meeting at (1, 1) mm.
+        let grid = project
+            .create_node(
+                NodeInput::new(
+                    "grid",
+                    NodeKind::Array {
+                        steps: vec![step(Some("1"), None), step(None, Some("1"))],
+                        cells: Some(cells(None)),
+                    },
+                )
+                .with_children(vec![NodeInput::object(
+                    "pixel",
+                    PEC,
+                    Shape::rectangle(("0", "0"), ("1", "1")),
+                )]),
+            )
+            .unwrap();
+        let pixel = project.resolve_node(&"grid/pixel".into()).unwrap();
+        let at = |project: &mut Project, x: Real, z: Real| {
+            project.update_model();
+            project.content_at(Point::xz(x, z)).node
+        };
+        assert_eq!(at(&mut project, 0.95, 0.95), Some(pixel));
+        assert_eq!(at(&mut project, 1.05, 0.95), None);
+        for (kind, bridged, corner) in [
+            (CornerKind::Join, Some(pixel), Some(pixel)),
+            (CornerKind::Separate, None, None),
+        ] {
+            project
+                .update_node(
+                    grid,
+                    NodePatch {
+                        cells: Some(Some(cells(Some(kind)))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(project.update_model().is_valid());
+            assert_eq!(at(&mut project, 1.05, 0.95), bridged, "{kind:?}");
+            assert_eq!(at(&mut project, 0.95, 0.95), corner, "{kind:?}");
+            assert_eq!(at(&mut project, 0.5, 0.5), Some(pixel), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn masks_leave_out_copies_and_set_their_states() {
+        use crate::data::{
+            anchors::Placing,
+            copies::{Cells, LatticeStep},
+            mask::{Mask, MaskPatch, Symmetry},
+            node::NodeKind,
+        };
+
+        let mut project = project_2d();
+        let xz = |x: &str, z: &str| Point::xz(x.to_owned(), z.to_owned());
+        // A 3 × 2 grid of 1 mm cells, 2 mm apart, whose states make each
+        // cell taller and grade its load.
+        let mask = project
+            .create_mask(Mask {
+                name: "pixels".into(),
+                size: vec![3, 2],
+                levels: 3,
+                symmetry: Symmetry::None,
+                value: "102 012".into(),
+            })
+            .unwrap();
+        assert_eq!(project.mask(mask).unwrap().mask.value, "102012");
+        let step = |x: Option<&str>, z: Option<&str>| LatticeStep {
+            count: if x.is_some() { "3" } else { "2" }.into(),
+            step: Point::new(x.map(Into::into), None, z.map(Into::into)),
+        };
+        let grid = project
+            .create_node(
+                NodeInput::new(
+                    "grid",
+                    NodeKind::Array {
+                        steps: vec![step(Some("2"), None), step(None, Some("2"))],
+                        cells: Some(Cells {
+                            mask: Some("pixels".into()),
+                            states: None,
+                            absent: true,
+                            corners: None,
+                        }),
+                    },
+                )
+                .with_children(vec![NodeInput::object(
+                    "pixel",
+                    PEC,
+                    Shape::rectangle(("0", "0"), ("1", "0.5 * $m")),
+                )]),
+            )
+            .unwrap();
+        project
+            .create_element(ElementInput {
+                placing: Placing {
+                    parent: Some(grid.into()),
+                    gap: false,
+                },
+                name: "load".into(),
+                position: xz("0.5", "0.1"),
+                end: None,
+                circuit: Circuit::resistor("10 * $m"),
+            })
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        let copies = &model.copies[0];
+        assert!(copies.pattern);
+        let listed: Vec<_> = copies
+            .copies
+            .iter()
+            .map(|copy| (copy.index.clone(), copy.state))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (vec![0, 0], 1),
+                (vec![1, 1], 1),
+                (vec![2, 0], 2),
+                (vec![2, 1], 2)
+            ]
+        );
+        let names: Vec<_> = model.elements.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["load[0,0]", "load[1,1]", "load[2,0]", "load[2,1]"]);
+        let Circuit::Rlc { resistance, .. } = &model.elements[2].circuit else {
+            panic!("an RLC load");
+        };
+        assert_eq!(resistance.as_ref().and_then(|r| r.constant()), Some(20.0));
+        let pixel = project.resolve_node(&"grid/pixel".into()).unwrap();
+        let at = |project: &Project, x: Real, z: Real| project.content_at(Point::xz(x, z)).node;
+        // Cell (2, 0) is in state 2: 1 mm tall; cell (1, 0) is left out.
+        assert_eq!(at(&project, 4.5, 0.9), Some(pixel));
+        assert_eq!(at(&project, 2.5, 0.2), None);
+        assert_eq!(project.graded_copies()[0].copies.len(), 4);
+        // The mesh sees every cell, at its top state's 1 mm height.
+        let planes = &model.mask_planes;
+        assert_eq!(planes.x, [0.0, 1e-3, 2e-3, 3e-3, 4e-3, 5e-3]);
+        assert_eq!(planes.z, [0.0, 1e-3, 2e-3, 3e-3]);
+
+        // Masks and parameters share names; a mask in use stays.
+        assert!(
+            project
+                .create_parameter("pixels".into(), String::new(), "1".into())
+                .is_err()
+        );
+        assert!(matches!(
+            project.delete_mask(mask),
+            Err(ProjectError::InUse { .. })
+        ));
+        // A rename follows into the array.
+        project
+            .update_mask(
+                mask,
+                MaskPatch {
+                    name: Some("cells".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(project.node(grid).unwrap().kind.mask(), Some("cells"));
+
+        // A job's values set the mask, as a sweep's point does.
+        let mut spec = crate::jobs::JobSpec {
+            project: serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap(),
+            setup: SetupId(0),
+            project_id: None,
+            excitations: None,
+            part_of: None,
+            band: None,
+            values: Some(vec![crate::jobs::ParameterValue {
+                parameter: "cells".into(),
+                value: "111 111".into(),
+            }]),
+            mesh_lines: None,
+        };
+        assert_eq!(spec.build_model().copies[0].copies.len(), 6);
+        spec.values.as_mut().unwrap()[0].value = "11".into();
+        assert!(spec.project().is_err());
+
+        // Without a mask, states from the indices: a checkerboard.
+        project
+            .update_node(
+                grid,
+                NodePatch {
+                    cells: Some(Some(Cells {
+                        mask: None,
+                        states: Some("2 * fract(($i + $j) / 2)".into()),
+                        absent: true,
+                        corners: None,
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.copies[0].copies.len(), 3);
+        // A mask whose size is not the array's is an issue.
+        project
+            .update_node(
+                grid,
+                NodePatch {
+                    cells: Some(Some(Cells {
+                        mask: Some("cells".into()),
+                        states: None,
+                        absent: false,
+                        corners: None,
+                    })),
+                    steps: Some(vec![step(Some("2"), None)]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!project.update_model().is_valid());
+    }
+
+    #[test]
     fn copy_nodes_copy_objects_as_one_union_and_elements_by_name() {
         use crate::data::{
             anchors::Placing,
@@ -7550,6 +7925,7 @@ mod tests {
             .create_node(NodeInput::new(
                 "row",
                 NodeKind::Array {
+                    cells: None,
                     steps: vec![LatticeStep {
                         count: "3".into(),
                         step: Point::new(Some("10".into()), None, None),

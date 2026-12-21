@@ -15,6 +15,7 @@ pub mod facets;
 pub mod field;
 pub mod geometry;
 pub mod kicad;
+pub mod mask;
 pub mod material;
 pub mod material_map;
 pub mod material_response;

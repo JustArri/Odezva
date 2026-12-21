@@ -24,6 +24,7 @@ mod domain;
 mod elements;
 mod excitations;
 mod geometry;
+mod masks;
 mod materials;
 mod model;
 mod optimizations;
@@ -135,6 +136,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(tagged(excitations::router(), "excitations"))
                 .merge(tagged(outputs::router(), "outputs"))
                 .merge(tagged(setups::router(), "setups"))
+                .merge(tagged(masks::router(), "masks"))
                 .merge(tagged(sweeps::router(), "sweeps"))
                 .merge(tagged(optimizations::router(), "optimizations"))
                 .merge(tagged(model::router(), "model")),
@@ -176,6 +178,7 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::OutputNotFound(_)
         | ProjectError::SetupNotFound(_)
         | ProjectError::SweepNotFound(_)
+        | ProjectError::MaskNotFound(_)
         | ProjectError::OptimizationNotFound(_)
         | ProjectError::Engine(
             EngineError::InvalidParameterId | EngineError::InvalidExpressionId,
@@ -507,6 +510,7 @@ mod tests {
             "/api/projects/{project_id}/geometry/{node_id}",
             "/api/projects/{project_id}/geometry/tree",
             "/api/projects/{project_id}/geometry/copies",
+            "/api/projects/{project_id}/geometry/cells",
             "/api/projects/{project_id}/geometry/edits",
             "/api/projects/{project_id}/geometry/at",
             "/api/projects/{project_id}/elements/{element_id}",
@@ -516,6 +520,7 @@ mod tests {
             "/api/projects/{project_id}/outputs/{output_id}",
             "/api/projects/{project_id}/setups/{setup_id}",
             "/api/projects/{project_id}/setups/{setup_id}/job-spec",
+            "/api/projects/{project_id}/masks/{mask_id}",
             "/api/projects/{project_id}/sweeps/{sweep_id}",
             "/api/projects/{project_id}/sweeps/{sweep_id}/sweep-spec",
             "/api/projects/{project_id}/optimizations/{optimization_id}",

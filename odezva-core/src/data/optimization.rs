@@ -23,8 +23,13 @@ pub struct Optimization {
     pub name: String,
     /// The setup each point runs.
     pub setup: SetupId,
-    /// The parameters it varies, at least one, each once.
+    /// The parameters it varies, each once; with masks, perhaps none.
+    #[serde(default)]
     pub parameters: Vec<OptimizedParameter>,
+    /// The masks it varies, each once: every free cell, from the mask's
+    /// value in the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<OptimizedMask>,
     /// What scores a point; frequencies in the project's unit. With none,
     /// the client tells each point's cost.
     #[serde(default)]
@@ -97,6 +102,15 @@ pub struct OptimizedParameter {
     pub start: Option<f64>,
 }
 
+/// A mask an optimization varies.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptimizedMask {
+    /// The mask's name.
+    pub mask: String,
+}
+
 /// Who chooses the points.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,8 +139,20 @@ impl Optimization {
     /// Checks what it holds on its own: the bounds, budget, batch,
     /// tolerance and weights.
     pub fn check(&self) -> Result<(), String> {
-        if self.parameters.is_empty() {
-            return Err("an optimization varies at least one parameter".into());
+        if self.parameters.is_empty() && self.masks.is_empty() {
+            return Err("an optimization varies at least one parameter or mask".into());
+        }
+        for (index, varied) in self.masks.iter().enumerate() {
+            if self.masks[..index]
+                .iter()
+                .any(|other| other.mask == varied.mask)
+                || self
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.parameter == varied.mask)
+            {
+                return Err(format!("`{}` is varied twice", varied.mask));
+            }
         }
         for (index, parameter) in self.parameters.iter().enumerate() {
             let name = &parameter.parameter;
@@ -198,6 +224,7 @@ pub struct OptimizationPatch {
     pub name: Option<String>,
     pub setup: Option<SetupId>,
     pub parameters: Option<Vec<OptimizedParameter>>,
+    pub masks: Option<Vec<OptimizedMask>>,
     pub goals: Option<Vec<Goal>>,
     pub algorithm: Option<Algorithm>,
     pub drive: Option<Drive>,
@@ -289,7 +316,8 @@ impl Optimizations {
             .collect()
     }
 
-    /// Names of the optimizations that vary `parameter`.
+    /// Names of the optimizations that vary `parameter`, or the mask of
+    /// that name.
     pub fn using_parameter(&self, parameter: &str) -> Vec<String> {
         self.iter()
             .filter(|(_, optimization)| {
@@ -297,6 +325,10 @@ impl Optimizations {
                     .parameters
                     .iter()
                     .any(|varied| varied.parameter == parameter)
+                    || optimization
+                        .masks
+                        .iter()
+                        .any(|varied| varied.mask == parameter)
             })
             .map(|(_, optimization)| format!("optimization '{}'", optimization.name))
             .collect()
@@ -309,6 +341,11 @@ impl Optimizations {
             for varied in &mut optimization.parameters {
                 if varied.parameter == old {
                     varied.parameter = new.to_owned();
+                }
+            }
+            for varied in &mut optimization.masks {
+                if varied.mask == old {
+                    varied.mask = new.to_owned();
                 }
             }
         }
@@ -344,6 +381,9 @@ impl Optimizations {
         }
         if let Some(parameters) = patch.parameters {
             optimization.parameters = parameters;
+        }
+        if let Some(masks) = patch.masks {
+            optimization.masks = masks;
         }
         if let Some(goals) = patch.goals {
             optimization.goals = goals;

@@ -71,6 +71,13 @@ pub struct CopyIndex {
     pub k: u32,
     #[serde(default)]
     pub n: u32,
+    /// The state a masked array gives the copy.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub m: u32,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 impl CopyIndex {
@@ -79,6 +86,7 @@ impl CopyIndex {
         j: 0,
         k: 0,
         n: 0,
+        m: 0,
     };
 
     pub fn is_zero(&self) -> bool {
@@ -92,6 +100,7 @@ impl CopyIndex {
             VarKind::J => Some(self.j),
             VarKind::K => Some(self.k),
             VarKind::N => Some(self.n),
+            VarKind::M => Some(self.m),
             _ => None,
         }
     }
@@ -104,6 +113,7 @@ impl CopyIndex {
             j: if used.j { self.j } else { 0 },
             k: if used.k { self.k } else { 0 },
             n: if used.n { self.n } else { 0 },
+            m: if used.m { self.m } else { 0 },
         }
     }
 }

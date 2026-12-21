@@ -820,6 +820,7 @@ impl<'a> Problem<'a> {
                     .iter()
                     .filter_map(|point| if axis == 0 { point.x } else { point.z }),
             );
+            breakpoints.extend(model.mask_planes.along(if axis == 0 { 0 } else { 2 }));
             let mut targets = vec![Target {
                 start,
                 end,

@@ -357,7 +357,7 @@ impl<'a> Compiler<'a> {
                 VarKind::X => Instruction::LoadX,
                 VarKind::Y => Instruction::LoadY,
                 VarKind::Z => Instruction::LoadZ,
-                VarKind::I | VarKind::J | VarKind::K | VarKind::N => {
+                VarKind::I | VarKind::J | VarKind::K | VarKind::N | VarKind::M => {
                     unreachable!("copy indices are replaced by constants before compiling")
                 }
             }),

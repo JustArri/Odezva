@@ -31,16 +31,22 @@ pub enum Algorithm {
     NelderMead,
     /// CMA-ES: more parameters, a batch at a time, noisy costs.
     CmaEs,
+    /// A genetic algorithm: masks' cells, alone or with parameters, a
+    /// population at a time.
+    Genetic,
 }
 
 impl Algorithm {
-    /// The algorithm, starting at `start` in the unit box. `batch` sets
-    /// CMA-ES's population, by default 4 + 3 ln n; `tolerance` the size,
-    /// as a fraction of the box, below which it has converged; `seed` its
-    /// random numbers.
+    /// The algorithm, starting at `start` in the unit box. `levels` gives
+    /// each coordinate's states, `None` for a number: a coordinate of `k`
+    /// states is state `s` from `s / k` to `(s + 1) / k`. `batch` sets
+    /// CMA-ES's and the genetic algorithm's population; `tolerance` the
+    /// size, as a fraction of the box, below which it has converged;
+    /// `seed` its random numbers.
     pub fn start(
         self,
         start: Vec<f64>,
+        levels: Vec<Option<u32>>,
         batch: Option<usize>,
         tolerance: f64,
         seed: u64,
@@ -48,6 +54,7 @@ impl Algorithm {
         match self {
             Algorithm::NelderMead => Box::new(NelderMead::new(start, tolerance)),
             Algorithm::CmaEs => Box::new(CmaEs::new(start, batch, tolerance, seed)),
+            Algorithm::Genetic => Box::new(Genetic::new(start, levels, batch, tolerance, seed)),
         }
     }
 
@@ -57,8 +64,24 @@ impl Algorithm {
         match self {
             Algorithm::NelderMead => n + 1,
             Algorithm::CmaEs => population(n, batch),
+            Algorithm::Genetic => genetic_population(n, batch),
         }
     }
+}
+
+/// The genetic algorithm's population: `batch`, by default twice CMA-ES's.
+fn genetic_population(n: usize, batch: Option<usize>) -> usize {
+    batch.unwrap_or(2 * population(n, None)).max(4)
+}
+
+/// State `state` of `levels` as a coordinate: its bin's middle.
+pub fn state_coordinate(state: u32, levels: u32) -> f64 {
+    (state as f64 + 0.5) / levels as f64
+}
+
+/// A coordinate's state of `levels`.
+pub fn coordinate_state(t: f64, levels: u32) -> u32 {
+    ((t.clamp(0.0, 1.0) * levels as f64).floor() as u32).min(levels - 1)
 }
 
 /// CMA-ES's population: `batch`, by default 4 + 3 ln n; at least 2.
@@ -588,6 +611,209 @@ fn eigen(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
     (v, values)
 }
 
+//--------------------------------------------------------------------------------------------------
+
+/// A genetic algorithm over the unit box, whose coordinates are states
+/// (masks' cells) or numbers. Each generation breeds a population from the
+/// best found so far: parents by tournament, two-point crossover, so that
+/// runs of neighboring cells stay together, and mutation that changes a
+/// few states and moves numbers by a Gaussian step. The best of parents and
+/// children survive. A genome it has already scored is not asked again.
+pub struct Genetic {
+    levels: Vec<Option<u32>>,
+    size: usize,
+    /// The best so far, cheapest first, at most `size`.
+    population: Vec<(Vec<f64>, f64)>,
+    /// Costs of the genomes scored, by key.
+    known: std::collections::HashMap<Vec<i64>, f64>,
+    start: Option<Vec<f64>>,
+    waiting: bool,
+    tolerance: f64,
+    random: Random,
+}
+
+impl Genetic {
+    pub fn new(
+        mut start: Vec<f64>,
+        mut levels: Vec<Option<u32>>,
+        batch: Option<usize>,
+        tolerance: f64,
+        seed: u64,
+    ) -> Self {
+        clamp(&mut start);
+        levels.resize(start.len(), None);
+        let size = genetic_population(start.len().max(1), batch);
+        let mut genetic = Self {
+            levels,
+            size,
+            population: Vec::new(),
+            known: std::collections::HashMap::new(),
+            start: None,
+            waiting: false,
+            tolerance,
+            random: Random(seed),
+        };
+        genetic.start = Some(genetic.snapped(start));
+        genetic
+    }
+
+    /// `point` with each state's coordinate at its bin's middle.
+    fn snapped(&self, mut point: Vec<f64>) -> Vec<f64> {
+        for (t, levels) in point.iter_mut().zip(&self.levels) {
+            if let Some(levels) = *levels {
+                *t = state_coordinate(coordinate_state(*t, levels), levels);
+            }
+        }
+        point
+    }
+
+    /// A genome's key: states as they are, numbers to 1e-9.
+    fn key(&self, point: &[f64]) -> Vec<i64> {
+        point
+            .iter()
+            .zip(&self.levels)
+            .map(|(&t, levels)| match *levels {
+                Some(levels) => coordinate_state(t, levels) as i64,
+                None => (t * 1e9).round() as i64,
+            })
+            .collect()
+    }
+
+    fn random_point(&mut self) -> Vec<f64> {
+        let point: Vec<f64> = (0..self.levels.len())
+            .map(|_| self.random.uniform())
+            .collect();
+        self.snapped(point)
+    }
+
+    /// A parent by a tournament of two.
+    fn parent(&mut self) -> Vec<f64> {
+        let n = self.population.len();
+        let a = (self.random.next() % n as u64) as usize;
+        let b = (self.random.next() % n as u64) as usize;
+        self.population[a.min(b)].0.clone()
+    }
+
+    fn child(&mut self) -> Vec<f64> {
+        let n = self.levels.len();
+        let (mother, father) = (self.parent(), self.parent());
+        let (mut cut_a, mut cut_b) = (
+            (self.random.next() % (n as u64 + 1)) as usize,
+            (self.random.next() % (n as u64 + 1)) as usize,
+        );
+        if cut_a > cut_b {
+            std::mem::swap(&mut cut_a, &mut cut_b);
+        }
+        let mut child: Vec<f64> = (0..n)
+            .map(|k| {
+                if (cut_a..cut_b).contains(&k) {
+                    father[k]
+                } else {
+                    mother[k]
+                }
+            })
+            .collect();
+        // Each coordinate mutates with chance 1/n; at least one does.
+        let forced = (self.random.next() % n.max(1) as u64) as usize;
+        for k in 0..n {
+            if k != forced && self.random.uniform() > 1.0 / n as f64 {
+                continue;
+            }
+            child[k] = match self.levels[k] {
+                Some(levels) => {
+                    let now = coordinate_state(child[k], levels);
+                    let step = 1 + (self.random.next() % (levels as u64 - 1)) as u32;
+                    state_coordinate((now + step) % levels, levels)
+                }
+                None => (child[k] + 0.1 * self.random.normal()).clamp(0.0, 1.0),
+            };
+        }
+        child
+    }
+
+    fn remember(&mut self, point: Vec<f64>, cost: f64) {
+        let point = self.snapped(point);
+        let key = self.key(&point);
+        if self.known.insert(key.clone(), cost).is_some() {
+            let found =
+                (0..self.population.len()).find(|&k| self.key(&self.population[k].0) == key);
+            if let Some(k) = found {
+                self.population[k].1 = cost;
+            }
+        } else {
+            self.population.push((point, cost));
+        }
+        self.population.sort_by(|a, b| a.1.total_cmp(&b.1));
+        self.population.truncate(self.size);
+    }
+}
+
+impl Optimizer for Genetic {
+    fn ask(&mut self) -> Vec<Vec<f64>> {
+        if self.waiting {
+            return Vec::new();
+        }
+        self.waiting = true;
+        let mut batch: Vec<Vec<f64>> = Vec::new();
+        let mut keys = std::collections::HashSet::new();
+        if let Some(start) = self.start.take() {
+            keys.insert(self.key(&start));
+            batch.push(start);
+        }
+        let mut attempts = 0;
+        while batch.len() < self.size && attempts < 50 * self.size {
+            attempts += 1;
+            let point = if self.population.len() < 2 {
+                self.random_point()
+            } else {
+                self.child()
+            };
+            let key = self.key(&point);
+            if self.known.contains_key(&key) || !keys.insert(key) {
+                continue;
+            }
+            batch.push(point);
+        }
+        if batch.is_empty() {
+            // Every genome near has been scored: nothing new to ask.
+            self.waiting = false;
+        }
+        batch
+    }
+
+    fn tell(&mut self, batch: Vec<(Vec<f64>, f64)>) {
+        if !self.waiting {
+            return;
+        }
+        self.waiting = false;
+        for (point, cost) in batch {
+            self.remember(point, cost);
+        }
+    }
+
+    fn observe(&mut self, point: &[f64], cost: f64) {
+        self.remember(point.to_vec(), cost);
+    }
+
+    /// When the population is one genome, its numbers within the tolerance.
+    fn converged(&self) -> bool {
+        if self.population.len() < self.size.min(2) || self.waiting {
+            return false;
+        }
+        let best = &self.population[0].0;
+        self.population.iter().all(|(point, _)| {
+            point
+                .iter()
+                .zip(best)
+                .zip(&self.levels)
+                .all(|((a, b), levels)| match levels {
+                    Some(levels) => coordinate_state(*a, *levels) == coordinate_state(*b, *levels),
+                    None => (a - b).abs() <= self.tolerance,
+                })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,6 +922,46 @@ mod tests {
         let mut cma = CmaEs::new(vec![0.9, 0.9], Some(12), 1e-7, 11);
         let (point, cost, _) = run(&mut cma, failing, 8000);
         assert!(cost < 1e-6, "{cost} at {point:?}");
+    }
+
+    #[test]
+    fn the_genetic_algorithm_finds_a_hidden_mask() {
+        // 24 on/off cells and a number: the cost counts the cells that
+        // differ from a pattern, plus the number's distance from 0.3.
+        let target: Vec<u32> = (0..24).map(|k| ((k * 7 + 3) % 5 < 2) as u32).collect();
+        let mut levels = vec![Some(2); 24];
+        levels.push(None);
+        let cost = |p: &[f64]| {
+            let wrong = target
+                .iter()
+                .zip(p)
+                .filter(|(state, t)| coordinate_state(**t, 2) != **state)
+                .count();
+            wrong as f64 + (p[24] - 0.3).abs()
+        };
+        let mut genetic = Genetic::new(vec![0.0; 25], levels, None, 1e-3, 5);
+        let first = genetic.ask();
+        assert_eq!(first[0][0], 0.25, "states sit at their bins' middles");
+        genetic.tell(first.into_iter().map(|p| (p.clone(), cost(&p))).collect());
+        let (point, best, used) = run(&mut genetic, cost, 6000);
+        assert!(best < 0.05, "{best} at {point:?} after {used}");
+        // Asked genomes are never asked again.
+        let mut seen = std::collections::HashSet::new();
+        let mut again = Genetic::new(vec![0.5; 4], vec![Some(2); 4], Some(8), 1e-3, 1);
+        for _ in 0..4 {
+            let batch = again.ask();
+            for point in &batch {
+                assert!(seen.insert(again.key(point)), "{point:?} asked twice");
+            }
+            again.tell(
+                batch
+                    .into_iter()
+                    .map(|p| (p.clone(), p.iter().sum()))
+                    .collect(),
+            );
+        }
+        // Sixteen genomes in all; once asked, it asks for nothing.
+        assert!(seen.len() <= 16);
     }
 
     #[test]

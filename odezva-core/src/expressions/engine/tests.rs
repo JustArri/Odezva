@@ -1196,6 +1196,7 @@ fn copy_indices_preview_copy_zero_and_evaluate_per_copy() {
         j: 1,
         k: 0,
         n: 2,
+        m: 0,
     };
     assert_eq!(
         engine.value_at(graded, copy),
