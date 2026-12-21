@@ -116,3 +116,22 @@ place in the table of coefficients takes 16 bits where the table has
 no more than 65 536 entries, 32 otherwise. The shape of its workgroups
 changes it by less than 5 %; on small grids the step's many small
 dispatches cost more than its points.
+
+A run logs where its stepping went with its `stepped` line
+(`ODEZVA_LOG=info`): its updates a second, and the time spent preparing
+batches on the CPU, waiting for the GPU and on the CPU's own steps. With
+`ODEZVA_GPU_PROFILE` set, it times every kernel of one batch in 50 with
+GPU timestamps (where the GPU has them inside passes) and logs each
+kernel's time per step.
+
+A flexible-PCB RFID tag (661 k cells, 127 745 steps, a 0.15 ps step set
+by its 50 µm film), alone on the RTX 3090, steps in 29 s at 3.1 billion
+updates a second, the GPU busy the whole time. Of its 227 µs a step, the
+H and E updates take 94 and 91 µs, some 7 billion points a second each,
+and the conductors' walls, lossy surfaces, sheets and the recording's
+gather 15, 13, 6 and 9 µs. Preparing batches takes 66 µs of CPU a step,
+hidden while the GPU steps the batch before.
+
+Runs that share one GPU are not faster: two of that tag together take
+67 s, and four, as a job service with four workers on one GPU runs
+them, some 48 s a run instead of 29.
