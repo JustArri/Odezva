@@ -236,6 +236,11 @@ its chosen nodes and tags (added from *Add geometry…*, removed by their
 ×), its step, cells across, edge step and buffer (empty leaves one out)
 and *Ignore*. *Add a rule* adds an empty one.
 
+**Mesh passes**, under the mesh preview for solvers with cells per
+wavelength, runs [mesh passes](../jobs.md#mesh-passes) of the setup with
+the factor, tolerance and passes given; the job's details then list each
+pass, and *Use* writes a pass's settings into the setup.
+
 **Diagnostics** lists the solver's diagnostics as checkboxes, each with what
 it holds, whether it comes per run or once per job, and what it costs. The
 solver's settings for them (the 1D FDTD's material sampling step) sit

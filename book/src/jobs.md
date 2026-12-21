@@ -180,6 +180,48 @@ Job { …, excitations, part_of }                      each part
 Splitting pays for runs that take long, 3D ones above all. A 1D or small
 2D run takes less time than following its parts.
 
+## Mesh passes
+
+`POST /api/jobs/adapt` refines a setup's mesh by passes, as CST's
+adaptive mesh refinement does for its transient solver: the job runs
+again and again, each pass finer, until its S-parameters stop moving.
+
+```
+POST /api/jobs/adapt  { spec: JobSpec, settings?: { factor, tolerance, min_passes, max_passes } }
+GET  /api/jobs/{id}/adaptation   the record
+
+Job { …, adapt: true, parts: [{ job, values }] }   the passes' job
+```
+
+- Each pass multiplies the setup's `cells_per_wavelength`,
+  `cells_per_radius` and `edge_refinement` (those its solver has; one at
+  0, off, stays off; one the setup leaves out starts at its default) by
+  `factor` once more: the first pass runs the setup as it is. Values
+  keep four significant digits.
+- After each pass from the second, the record gets its **change**: the
+  largest |ΔS| from the pass before, over every S-parameter output, term
+  and frequency. The passes have **settled** once a change is at most
+  `tolerance`, after at least `min_passes`; they stop **unsettled** at
+  `max_passes`, and **stopped** when a pass fails or is cancelled.
+- Defaults: factor 1.3, tolerance 0.02, 2 to 5 passes; the factor lies
+  above 1 and up to 4, and passes run from 2 to 10. A project without an
+  S-parameter output is refused (`400`).
+- The passes run one after another on the service asked, each a job of
+  its own with the passes' job in `part_of`, listed in `parts` as it
+  starts, labeled with its settings in `values`. The record lists each
+  pass's settings, state, change and error, and the outcome.
+- Once they end, the job's results are the passes' as a
+  [sweep's](design/parameter-sweeps.md) points, so their S-parameters
+  can be plotted against each other. The job fails when a pass did.
+- Cancelling or deleting the job does so to its passes; a restart ends
+  the record as stopped.
+- The GUI runs them from a setup's Mesh section (*Mesh passes*), and the
+  job's details list the passes, each with a *Use* button that writes its
+  settings into the setup.
+
+A pass's mesh grows about factor³ in 3D, and its time step shrinks with
+its cells: with factor 1.3, each pass takes about three times the last.
+
 ## Outdated jobs
 
 A job records the project's **fingerprint** (a hash of its saved form) at

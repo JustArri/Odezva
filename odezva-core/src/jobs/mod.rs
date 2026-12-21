@@ -2,6 +2,7 @@
 //! ([`JobSpec`]), what a job looks like, and its results. Running jobs is
 //! `odezva-runtime`'s. See `book/src/design/project-model.md`, "Services".
 
+pub mod adapt;
 pub mod bands;
 pub mod goals;
 pub mod network;
@@ -594,6 +595,12 @@ pub struct Job {
     /// and its record is the study, not results.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub study: bool,
+
+    /// For adaptive mesh passes: its passes are `parts`, each a point
+    /// whose values are its raised settings, run one after another; its
+    /// record is the adaptation, and its results the passes'.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adapt: bool,
 }
 
 /// What a split job divides among its parts.
@@ -685,6 +692,7 @@ impl Job {
             band: spec.band,
             values: spec.values.clone(),
             study: false,
+            adapt: false,
         })
     }
 

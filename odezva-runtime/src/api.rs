@@ -32,6 +32,7 @@ use odezva_core::{
     jobs::{
         Combination, Job, JobId, JobSpec, ParameterValue, PointSplit, SplitBy, SubmitError,
         SweepSpec,
+        adapt::{AdaptSpec, Adaptation},
         goals::{Goal, GoalReport, Told},
         network::NetworkParameters,
         npy,
@@ -91,6 +92,8 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(combine_job))
         .routes(routes!(split_job))
         .routes(routes!(sweep_job))
+        .routes(routes!(adapt_job))
+        .routes(routes!(adaptation))
         .routes(routes!(start_study))
         .routes(routes!(study))
         .routes(routes!(evaluate))
@@ -864,6 +867,60 @@ async fn sweep_job(
     })
     .await?;
     Ok((StatusCode::CREATED, Json(job)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/adapt",
+    request_body = AdaptSpec,
+    description = "Runs adaptive mesh passes of a setup: its job again and again on this \
+        service's workers, each pass with the setup's cells per wavelength, cells per radius and \
+        metal edge refinement (those its solver has, one at 0 left off) multiplied by `factor` \
+        once more, until the largest |ΔS| from the pass before, over every S-parameter output \
+        and frequency, is at most `tolerance`, after at least `min_passes` passes and at most \
+        `max_passes`. Returns the job: running, its passes as `parts` as they start, each \
+        labeled with its raised settings in `values`. Its record (`adaptation`) gives each \
+        pass's settings, state and change, and the outcome: `settled` (the last pass's \
+        settings are the ones to use), `unsettled` or `stopped`. Once the passes end, its \
+        results are the passes' as a sweep's points. Cancelling or deleting it does so to its \
+        passes too.",
+    responses(
+        (status = CREATED, body = Job, description = "The job, with its first pass about to start"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Settings out of range, the spec has `excitations`, `band` or `values`, the project has no S-parameter output, or the solver has no cells per wavelength"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The spec or its project is not valid, or the project has no such setup"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run; `issues` says why"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn adapt_job(
+    State(state): State<RuntimeState>,
+    Json(body): Json<AdaptSpec>,
+) -> JobResult<(StatusCode, Json<Job>)> {
+    let job = blocking(&state, move |jobs| jobs.adapt(&body)).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/adaptation",
+    params(JobPath),
+    description = "Adaptive mesh passes' record: the settings, the raised settings as the setup \
+        has them, each pass with its settings, state and largest |ΔS| from the pass before, and \
+        the outcome once they have ended.",
+    responses(
+        (status = OK, body = Adaptation, description = "The record"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The job has no mesh passes"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+    ),
+)]
+async fn adaptation(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<Json<Adaptation>> {
+    let record = blocking(&state, move |jobs| jobs.adaptation_record(job_id)).await?;
+    Ok(Json(record))
 }
 
 //--------------------------------------------------------------------------------------------------

@@ -11,6 +11,8 @@ import type {
     SweepId
 } from '$lib/generated/editor/models';
 import type {
+    AdaptSettings,
+    Adaptation,
     CombineBody,
     DiagnosticResultArray,
     Job,
@@ -309,6 +311,36 @@ export async function runOptimization(
         }
         throw error;
     }
+}
+
+/**
+ * Runs adaptive mesh passes of a setup on the least busy job service that
+ * hosts its solver. Throws `RunRefused` with the issues when the setup
+ * cannot run.
+ */
+export async function runMeshPasses(
+    project: ProjectId,
+    setup: SetupId,
+    settings: AdaptSettings
+): Promise<Job> {
+    try {
+        const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+        const url = target(spec);
+        const job = ok(await api.adaptJob({ spec, settings }, on(url))).data;
+        setJobHome(job.id, url);
+        return job;
+    } catch (error) {
+        if (error instanceof ApiError && error.code === 'not_runnable') {
+            const body = error.body as ErrorBody;
+            throw new RunRefused(body.message, body.issues ?? []);
+        }
+        throw error;
+    }
+}
+
+/** Adaptive mesh passes' record, from their job's service. */
+export async function adaptationRecord(job: JobId): Promise<Adaptation> {
+    return ok(await api.adaptation(job)).data;
 }
 
 /** A study's record, from its job's service. */
