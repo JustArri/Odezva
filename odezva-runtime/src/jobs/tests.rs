@@ -453,8 +453,9 @@ fn the_store_keeps_jobs_and_results() {
         );
     }
     let to = [50.0, 75.0];
+    let real = to.map(|r| Complex::new(r, 0.0));
     let renormalized = store
-        .network(job.id, s.output, None, NetworkParameters::S, Some(&to))
+        .network(job.id, s.output, None, NetworkParameters::S, Some(&real))
         .unwrap();
     let ArrayData::Complex(renormalized) = renormalized.data else {
         panic!("complex values expected");
@@ -463,13 +464,33 @@ fn the_store_keeps_jobs_and_results() {
         let expected = (reference[i] - to[i]) / (reference[i] + to[i]);
         assert!((renormalized[3 * i] - Complex::new(expected, 0.0)).abs() < 1e-9);
     }
+    // Against complex loads, as power waves: (R − L*)/(R + L).
+    let load = [Complex::new(15.0, -133.8), Complex::new(50.0, 20.0)];
+    let waves = store
+        .network(job.id, s.output, None, NetworkParameters::S, Some(&load))
+        .unwrap();
+    let ArrayData::Complex(waves) = waves.data else {
+        panic!("complex values expected");
+    };
+    for i in 0..2 {
+        let r = Complex::new(reference[i], 0.0);
+        let expected = (r - load[i].conj()) / (r + load[i]);
+        assert!((waves[3 * i] - expected).abs() < 1e-9, "power wave {i}");
+    }
+    let c = |values: &[f64]| {
+        values
+            .iter()
+            .map(|&r| Complex::new(r, 0.0))
+            .collect::<Vec<_>>()
+    };
     for (parameters, impedances) in [
-        (NetworkParameters::S, &[50.0, 75.0, 100.0][..]),
-        (NetworkParameters::S, &[50.0, -1.0][..]),
-        (NetworkParameters::Z, &to[..]),
+        (NetworkParameters::S, c(&[50.0, 75.0, 100.0])),
+        (NetworkParameters::S, c(&[50.0, -1.0])),
+        (NetworkParameters::S, vec![Complex::new(0.0, 50.0)]),
+        (NetworkParameters::Z, real.to_vec()),
     ] {
         assert!(matches!(
-            store.network(job.id, s.output, None, parameters, Some(impedances)),
+            store.network(job.id, s.output, None, parameters, Some(&impedances)),
             Err(StoreError::Invalid(_))
         ));
     }

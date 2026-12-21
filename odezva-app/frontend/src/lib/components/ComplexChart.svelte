@@ -1,4 +1,5 @@
 <script lang="ts" module>
+    import { formatImpedance } from '$lib/impedance';
     import type { ComplexSeries, ComplexView } from '$lib/complexViews';
 
     export interface ComplexCurve {
@@ -6,8 +7,8 @@
         values: ComplexSeries;
         /** A reflection coefficient, which VSWR and impedance apply to. */
         reflection?: boolean;
-        /** The impedance a reflection is referred to, Ω. */
-        reference?: number;
+        /** The impedance a reflection is referred to, Ω: complex for power waves. */
+        reference?: number | { re: number; im: number };
         dash?: boolean;
     }
 
@@ -347,9 +348,13 @@
         {/if}
         {#if view === 'impedance'}
             <p class="text-muted text-xs">
-                Z = Z₀ (1 + S) / (1 − S), Z₀ being the impedance the reflection is referred to:
+                Z = Z₀ (1 + S) / (1 − S), Z₀ being the impedance the reflection is referred to, or
+                for power waves against a complex Z₀, Z = (Z₀* + S Z₀) / (1 − S):
                 {reflections
-                    .map((curve) => `${curve.label} ${formatNumber(curve.reference ?? 50)} Ω`)
+                    .map((curve) => {
+                        const z = curve.reference ?? 50;
+                        return `${curve.label} ${typeof z === 'number' ? formatNumber(z) : formatImpedance(z)} Ω`;
+                    })
                     .join(', ')}.
             </p>
         {/if}

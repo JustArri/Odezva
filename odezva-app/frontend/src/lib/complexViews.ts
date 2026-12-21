@@ -123,16 +123,22 @@ export function vswr(values: ComplexSeries): Float64Array {
 
 /** Z = Z₀ (1 + Γ) / (1 − Γ), the impedance a reflection coefficient Γ
  * referred to `reference` (Ω) stands for. */
-export function impedance(values: ComplexSeries, reference: number): ComplexSeries {
+export function impedance(
+    values: ComplexSeries,
+    reference: number | { re: number; im: number }
+): ComplexSeries {
+    // As power waves against R: Z = (R* + S R) / (1 − S); R real gives R (1 + S) / (1 − S).
+    const [r, x] = typeof reference === 'number' ? [reference, 0] : [reference.re, reference.im];
     const count = values.re.length;
     const re = new Float64Array(count);
     const im = new Float64Array(count);
     for (let i = 0; i < count; i++) {
-        const [a, b] = [1 + values.re[i], values.im[i]];
-        const [c, d] = [1 - values.re[i], -values.im[i]];
+        const [s, t] = [values.re[i], values.im[i]];
+        const [a, b] = [r + s * r - t * x, -x + s * x + t * r];
+        const [c, d] = [1 - s, -t];
         const denominator = c * c + d * d;
-        re[i] = denominator === 0 ? NaN : (reference * (a * c + b * d)) / denominator;
-        im[i] = denominator === 0 ? NaN : (reference * (b * c - a * d)) / denominator;
+        re[i] = denominator === 0 ? NaN : (a * c + b * d) / denominator;
+        im[i] = denominator === 0 ? NaN : (b * c - a * d) / denominator;
     }
     return { re, im };
 }

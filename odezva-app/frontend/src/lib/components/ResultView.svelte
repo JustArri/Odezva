@@ -1,4 +1,11 @@
 <script lang="ts">
+    import {
+        formatImpedance,
+        parseImpedance,
+        real,
+        sameImpedance,
+        type Impedance
+    } from '$lib/impedance';
     import type { Snippet } from 'svelte';
     import { terminalLabel } from '$lib/excitations';
     import { copyNumberName } from '$lib/copies';
@@ -1082,7 +1089,7 @@
 
     // The S-matrix's form shown, and for S the impedances it is renormalized to.
     let network = $state<'s' | 'z' | 'y'>('s');
-    let renormalized = $state<number[] | null>(null);
+    let renormalized = $state<Impedance[] | null>(null);
     const networkNames = { s: 'S', z: 'Z', y: 'Y' } as const;
 
     /** The renormalization asked for, if it fits the shown S-matrix. */
@@ -1090,10 +1097,12 @@
         const data = result.data;
         if (data.type !== 's_matrix' || network !== 's' || !renormalized) return null;
         return renormalized.length === data.terminals.length &&
-            renormalized.some((r, i) => r !== data.reference_impedances[i])
+            renormalized.some((r, i) => !sameImpedance(r, real(data.reference_impedances[i])))
             ? renormalized
             : null;
     });
+    /** A complex target: power waves, which Touchstone files cannot hold. */
+    const complexTarget = $derived(target?.some((z) => z.im !== 0) ?? false);
 
     // The matrix in the shown form, when it is not the stored S-matrix.
     let networkArray = $state.raw<NpyArray | null>(null);
@@ -1192,7 +1201,7 @@
                 result.output,
                 network,
                 touchstoneFormat,
-                target ?? undefined,
+                complexTarget ? undefined : target?.map((z) => z.re),
                 result.point
             );
         } catch (error) {
@@ -1208,7 +1217,7 @@
                 result.output,
                 network,
                 touchstoneFormat,
-                target ?? undefined
+                complexTarget ? undefined : target?.map((z) => z.re)
             );
         } catch (error) {
             exportError = errorMessage(error);
@@ -1216,9 +1225,10 @@
     }
 
     function setImpedance(defaults: number[], index: number, text: string) {
-        const value = Number(text);
-        if (!(Number.isFinite(value) && value > 0)) return;
-        const current = renormalized?.length === defaults.length ? renormalized : defaults;
+        const value = parseImpedance(text);
+        if (!value) return;
+        const current =
+            renormalized?.length === defaults.length ? renormalized : defaults.map(real);
         renormalized = current.map((r, i) => (i === index ? value : r));
     }
 
@@ -1696,7 +1706,7 @@
         {@const chosen = entries ?? ports.map((_, i) => `${i},0`)}
         {@const frequencyCount = arrays.frequencies.data.length}
         {@const name = networkNames[network]}
-        {@const references = target ?? data.reference_impedances}
+        {@const references = target ?? data.reference_impedances.map(real)}
         {@const values = network === 's' && !target ? arrays.values : networkArray}
         <div class="grid gap-2">
             <div class="flex flex-wrap items-center gap-3 text-xs">
@@ -1815,10 +1825,10 @@
                         {index + 1} = {terminalLabel(details, port)}
                         {#if network === 's'}
                             <input
-                                class="control w-20 py-0.5 text-xs"
-                                inputmode="decimal"
+                                class="control w-28 py-0.5 text-xs"
                                 aria-label="Reference impedance of port {index + 1}"
-                                value={formatValue(references[index])}
+                                title="Real, such as 50, or complex, such as 15-133.8j: S is then the power wave reflected at that load, zero at its conjugate match"
+                                value={formatImpedance(references[index])}
                                 onchange={(event) =>
                                     setImpedance(
                                         data.reference_impedances,
@@ -1845,7 +1855,9 @@
             {#if network === 's' && target}
                 <p class="text-muted text-xs">
                     Renormalized after the run from the ports’ reference impedances; the stored
-                    result and its downloads stay as the run made them.
+                    result stays as the run made them.{complexTarget
+                        ? ' Against a complex impedance S is the power wave reflected at that load (Kurokawa), zero at its conjugate match. Touchstone files hold only real reference impedances, so the downloads keep the ports’ own.'
+                        : ''}
                 </p>
             {/if}
             {#if arrays.line_impedances}
