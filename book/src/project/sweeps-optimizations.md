@@ -185,7 +185,9 @@ in the GUI, for solvers that can) meshes the search's start point, or
 the project as it is when the client drives, once as the study starts,
 and every point keeps those lines (`mesh_lines` in its job spec). A point
 adds the lines its own geometry needs: an edge that moved gets a line,
-and a kept line closer to it than the minimum cell gives way. A cell
+and a kept line closer to it than half its own cell (or the minimum
+cell) gives way, so that no sliver of a cell beside a moved edge
+shortens the time step. A cell
 larger than the point's materials allow, such as where a finer part
 moved to, is filled as usual. A point with the start's values meshes
 exactly as the start did. Verify runs mesh as usual, since they judge

@@ -151,8 +151,9 @@ fn allowed(targets: &[Target], settings: &LineSettings, x: f64) -> f64 {
 
 /// Mesh lines over `[start, end]` that keep `fixed`, another mesh's lines,
 /// such as an optimization's start point's: every breakpoint goes in, a
-/// kept line closer than the minimum cell size to one giving way to it,
-/// and only a cell larger than the targets allow is filled, as
+/// kept line closer to one than half its own cell (or the minimum cell
+/// size) giving way to it, so that no sliver of a cell shortens the time
+/// step, and only a cell larger than the targets allow is filled, as
 /// [`mesh_lines`] fills it. A mesh of the geometry `fixed` was made for is
 /// `fixed` again; one of moved geometry differs only around what moved.
 pub fn fixed_mesh_lines(
@@ -183,22 +184,28 @@ pub fn fixed_mesh_lines(
         own.pop();
     }
     own.push(end);
-    // Kept lines clear of every breakpoint and of each other.
-    let near_own = |p: f64| {
+    // Kept lines clear of every breakpoint, by half their smaller cell.
+    let near_own = |p: f64, clear: f64| {
         let at = own.partition_point(|&q| q < p);
         [at.checked_sub(1), Some(at)]
             .into_iter()
             .flatten()
             .filter_map(|index| own.get(index))
-            .any(|&q| (q - p).abs() < floor)
+            .any(|&q| (q - p).abs() < clear)
     };
+    let mut sorted: Vec<f64> = fixed.to_vec();
+    sorted.sort_by(f64::total_cmp);
     let mut merged = own.clone();
-    merged.extend(
-        fixed
-            .iter()
-            .copied()
-            .filter(|&p| p > start && p < end && !near_own(p)),
-    );
+    merged.extend(sorted.iter().enumerate().filter_map(|(k, &p)| {
+        let cell = [k.checked_sub(1), Some(k + 1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| sorted.get(index))
+            .map(|&q| (q - p).abs())
+            .fold(f64::INFINITY, f64::min);
+        let clear = (cell / 2.0).max(floor);
+        (p > start && p < end && !near_own(p, clear)).then_some(p)
+    }));
     merged.sort_by(f64::total_cmp);
     let mut kept = vec![start];
     for &p in &merged[1..] {
@@ -431,6 +438,40 @@ mod tests {
         .unwrap();
         let fresh: Vec<f64> = fresh.into_iter().filter(|&p| away(p)).collect();
         assert_ne!(fresh, kept);
+    }
+
+    /// A breakpoint that moved to just beside a kept line takes its place
+    /// rather than leaving a sliver of a cell.
+    #[test]
+    fn a_fixed_mesh_leaves_no_sliver_beside_a_moved_edge() {
+        let targets = block_targets(2.0, 2.37);
+        let first = mesh_lines((0.0, 10.0), &[2.0, 2.37, 6.1], &targets, &settings()).unwrap();
+        // Beside a kept line far from the block, where cells are large.
+        let kept = *first.iter().find(|&&p| p > 4.0).expect("a line past 4");
+        let cell = first
+            .windows(2)
+            .find(|pair| pair[0] == kept)
+            .map(|pair| pair[1] - pair[0])
+            .expect("a cell after it");
+        let moved = kept + 0.1 * cell;
+        let lines = fixed_mesh_lines(
+            (0.0, 10.0),
+            &first,
+            &[2.0, 2.37, 6.1, moved],
+            &targets,
+            &settings(),
+        )
+        .unwrap();
+        assert!(lines.contains(&moved));
+        assert!(!lines.contains(&kept));
+        let near = lines
+            .windows(2)
+            .filter(|pair| {
+                (pair[0] - moved).abs() < 2.0 * cell || (pair[1] - moved).abs() < 2.0 * cell
+            })
+            .map(|pair| pair[1] - pair[0])
+            .fold(f64::INFINITY, f64::min);
+        assert!(near >= 0.5 * cell * 0.999, "{near} against {cell}");
     }
 
     /// A kept cell the targets no longer allow, such as where a finer
