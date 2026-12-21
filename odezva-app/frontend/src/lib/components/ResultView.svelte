@@ -1844,62 +1844,77 @@
                     {/snippet}
                 </ComplexChart>
             {/if}
-            <div class="text-muted flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-                {#each ports as port, index (index)}
-                    <span class="inline-flex items-center gap-1.5">
-                        {#if network === 's'}
-                            Reference impedance of port {index + 1} ({terminalLabel(
-                                details,
-                                port
-                            )}):
-                        {:else}
-                            Port {index + 1} = {terminalLabel(details, port)}
-                        {/if}
-                        {#if network === 's' && hasLoad(index)}
-                            <span class="text-faint">its load, at each frequency</span>
-                        {:else if network === 's'}
-                            <input
-                                class="control w-28 py-0.5 text-xs"
-                                aria-label="Reference impedance of port {index + 1}"
-                                title="Real, such as 50, or complex, such as 15-133.8j: S is then the power wave reflected at that load, zero at its conjugate match"
-                                value={formatImpedance(references[index])}
-                                onchange={(event) =>
-                                    setImpedance(
-                                        data.reference_impedances,
-                                        index,
-                                        event.currentTarget.value
-                                    )} />
-                            Ω
-                        {:else}
-                            <span class="text-faint">
-                                ({formatValue(data.reference_impedances[index])} Ω)
-                            </span>
-                        {/if}
-                    </span>
-                {/each}
-                {#if network === 's' && (target || loadsShown)}
-                    <button
-                        type="button"
-                        class="btn btn-secondary btn-sm"
-                        title="The impedances the run was referred to"
-                        onclick={() => {
-                            renormalized = null;
-                            toLoads = false;
-                        }}>
-                        The ports’ own
-                    </button>
-                {/if}
-                {#if network === 's' && data.load_impedances && !loadsShown}
-                    <button
-                        type="button"
-                        class="btn btn-secondary btn-sm"
-                        onclick={() => {
-                            renormalized = null;
-                            toLoads = true;
-                        }}>
-                        Their loads
-                    </button>
-                {/if}
+            <div class="grid gap-1">
+                <div class="flex flex-wrap items-center gap-2">
+                    <h4 class="eyebrow">
+                        {network === 's' ? 'Reference impedances' : 'Ports'}
+                    </h4>
+                    {#if network === 's' && (target || loadsShown)}
+                        <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            title="The impedances the run was referred to"
+                            onclick={() => {
+                                renormalized = null;
+                                toLoads = false;
+                            }}>
+                            The ports’ own
+                        </button>
+                    {/if}
+                    {#if network === 's' && data.load_impedances && !loadsShown}
+                        <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            title="Each port's load, such as a chip, at each frequency"
+                            onclick={() => {
+                                renormalized = null;
+                                toLoads = true;
+                            }}>
+                            Their loads
+                        </button>
+                    {/if}
+                </div>
+                <table class="w-fit text-xs tabular-nums">
+                    <thead class="text-muted text-left">
+                        <tr>
+                            <th class="pr-4 font-normal">Port</th>
+                            <th class="pr-4 font-normal">Name</th>
+                            <th class="font-normal">
+                                {network === 's' ? 'S referred to' : 'Port impedance'}
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {#each ports as port, index (index)}
+                            <tr>
+                                <td class="pr-4">{index + 1}</td>
+                                <td class="pr-4">{terminalLabel(details, port)}</td>
+                                <td class="py-0.5">
+                                    {#if network === 's' && hasLoad(index)}
+                                        <span class="text-muted">Its load, at each frequency</span>
+                                    {:else if network === 's'}
+                                        <span class="inline-flex items-center gap-1.5">
+                                            <input
+                                                class="control w-28 py-0.5 text-xs"
+                                                aria-label="Reference impedance of port {index + 1}"
+                                                title="Real, such as 50, or complex, such as 15-133.8j: S is then the power wave reflected at that load, zero at its conjugate match"
+                                                value={formatImpedance(references[index])}
+                                                onchange={(event) =>
+                                                    setImpedance(
+                                                        data.reference_impedances,
+                                                        index,
+                                                        event.currentTarget.value
+                                                    )} />
+                                            Ω
+                                        </span>
+                                    {:else}
+                                        {formatValue(data.reference_impedances[index])} Ω
+                                    {/if}
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
             </div>
             {#if loadsShown}
                 <p class="text-muted text-xs">
