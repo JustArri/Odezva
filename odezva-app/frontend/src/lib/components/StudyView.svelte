@@ -113,9 +113,16 @@
             []
     );
 
-    // Each scored point's cost against one parameter.
+    // Each scored point's cost against one parameter; a mask has no one number.
+    const numeric = $derived(
+        names.filter(
+            (name) =>
+                !study?.search?.masks?.some((m) => m.mask === name) &&
+                !store.details?.masks.some((m) => m.name === name)
+        )
+    );
     let against = $state<string | null>(null);
-    const parameter = $derived(against ?? names[0] ?? null);
+    const parameter = $derived(against ?? numeric[0] ?? null);
     const scatter = $derived.by(() => {
         if (!study || parameter == null) return null;
         const rows = study.evaluations
@@ -182,6 +189,12 @@
         return lowest;
     });
 
+    const algorithmLabels: Record<string, string> = {
+        nelder_mead: 'Nelder–Mead',
+        cma_es: 'CMA-ES',
+        genetic: 'Genetic'
+    };
+
     /** A mask's value as every cell's state, drawn on the project's mask of that name. */
     function maskCells(name: string, value: string) {
         const mask = store.details?.masks.find((entry) => entry.name === name);
@@ -200,7 +213,7 @@
         const unverified = study?.verify != null && point.verified?.cost == null;
         const answer = await ask(
             stop ? `Stop the run and apply point ${index + 1}?` : `Apply point ${index + 1}?`,
-            `${stop ? 'Its running points are cancelled, and the' : 'The'} project's parameters become ${list}.${unverified ? ' The point is not verified.' : ''} Undo brings them back.`,
+            `${stop ? 'Its running points are cancelled, and the' : 'The'} project's ${point.values.some((v) => maskCells(v.parameter, v.value)) ? 'values' : 'parameters'} become ${list}.${unverified ? ' The point is not verified.' : ''} Undo brings them back.`,
             [{ label: stop ? 'Stop and apply' : 'Apply', value: 'apply' }]
         );
         if (answer !== 'apply') return;
@@ -251,7 +264,7 @@
             {#if study.search}
                 <dt class="text-muted">Search</dt>
                 <dd>
-                    {study.search.algorithm === 'cma_es' ? 'CMA-ES' : 'Nelder–Mead'}{study.search
+                    {algorithmLabels[study.search.algorithm] ?? study.search.algorithm}{study.search
                         .assisted
                         ? ', assisted'
                         : ''}{study.converged ? ' · converged' : ''}
@@ -297,13 +310,13 @@
             <div class="grid gap-1">
                 <div class="flex items-center gap-2">
                     <h5 class="label">Cost against</h5>
-                    {#if names.length > 1}
+                    {#if numeric.length > 1}
                         <select
                             class="control h-7 text-xs"
                             aria-label="Cost against"
                             value={parameter}
                             onchange={(event) => (against = event.currentTarget.value)}>
-                            {#each names as name (name)}
+                            {#each numeric as name (name)}
                                 <option value={name}>{name}</option>
                             {/each}
                         </select>
@@ -326,7 +339,7 @@
                 <ul class="text-xs">
                     {#each best.values as value (value.parameter)}
                         {@const cells = maskCells(value.parameter, value.value)}
-                        <li class="flex items-center gap-2">
+                        <li class="flex flex-wrap items-center gap-2">
                             {#if cells}
                                 <span class="font-mono">{value.parameter} =</span>
                                 <MaskGrid
@@ -334,7 +347,9 @@
                                     states={cells.states}
                                     levels={cells.mask.levels ?? 2}
                                     cell={8} />
-                                <span class="text-muted font-mono">{value.value}</span>
+                                <span class="text-muted min-w-0 font-mono break-all">
+                                    {value.value}
+                                </span>
                             {:else}
                                 <span class="font-mono" title={value.value}>
                                     {value.parameter} = {formatPoint(value.value)}
