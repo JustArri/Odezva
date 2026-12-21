@@ -513,3 +513,70 @@ impl Outer {
         )
     }
 }
+
+/// The coupling's lists for the GPU: indices in `words`, weights in
+/// `weights`, and where each list starts in them, named as the shader
+/// names them.
+pub(in super::super) struct GpuLists {
+    pub words: Vec<u32>,
+    pub weights: Vec<f32>,
+    pub constants: Vec<(&'static str, usize)>,
+}
+
+impl Outer {
+    pub fn gpu_lists(&self) -> GpuLists {
+        let mut words: Vec<u32> = Vec::new();
+        let mut weights: Vec<f32> = Vec::new();
+        let mut constants = Vec::new();
+        let mut put = |name: &'static str, list: Vec<u32>, words: &mut Vec<u32>| {
+            constants.push((name, words.len()));
+            words.extend(list);
+        };
+        let indices = |list: &[usize]| list.iter().map(|&i| i as u32).collect::<Vec<_>>();
+        put("CH_AT", indices(&self.covered_h), &mut words);
+        put("CE_AT", indices(&self.covered_e), &mut words);
+        let names = [
+            [
+                "S_INDEX_AT",
+                "S_FACE_START_AT",
+                "S_FACE_AT",
+                "S_LINK_START_AT",
+                "S_LINK_AT",
+            ],
+            [
+                "H_INDEX_AT",
+                "H_FACE_START_AT",
+                "H_FACE_AT",
+                "H_LINK_START_AT",
+                "H_LINK_AT",
+            ],
+        ];
+        for (names, flat) in names.into_iter().zip([&self.surface, &self.hanging]) {
+            put(names[0], indices(&flat.index), &mut words);
+            put(names[1], flat.faces.start.clone(), &mut words);
+            put(names[2], flat.faces.at.clone(), &mut words);
+            put(names[3], flat.links.start.clone(), &mut words);
+            put(names[4], flat.links.at.clone(), &mut words);
+        }
+        let mut put_weights = |name: &'static str, list: &[f64]| {
+            constants.push((name, weights.len()));
+            weights.extend(list.iter().map(|&w| w as f32));
+        };
+        put_weights("S_FACTOR_AT", &self.surface.factor);
+        put_weights("S_FACE_W_AT", &self.surface.faces.weight);
+        put_weights("S_LINK_W_AT", &self.surface.links.weight);
+        put_weights("H_FACE_W_AT", &self.hanging.faces.weight);
+        put_weights("H_LINK_W_AT", &self.hanging.links.weight);
+        constants.extend([
+            ("CH", self.covered_h.len()),
+            ("CE", self.covered_e.len()),
+            ("NS", self.surface.index.len()),
+            ("NH", self.hanging.index.len()),
+        ]);
+        GpuLists {
+            words,
+            weights,
+            constants,
+        }
+    }
+}

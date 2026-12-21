@@ -5,8 +5,8 @@ recommendations from yesterday"), following the verdict of the
 [FIT experiment](fit-subgridding.md): subgridded blocks inside the 3D
 FDTD, each a structured stencil, coupled at the box faces by the
 experiment's constrained interpolation; local time steps later. Phases
-1 and 2 are built: see [phase 1 as built](#phase-1-as-built) and
-[phase 2 as built](#phase-2-as-built).
+1 to 3 are built: see [phase 1](#phase-1-as-built),
+[phase 2](#phase-2-as-built) and [phase 3 as built](#phase-3-as-built).
 
 ## Why
 
@@ -198,6 +198,30 @@ mostly PML (24 of its 61 lines along x), which costs more per point,
 and its update takes 24 s against the box's 13. With a margin of 2 cells
 the tag's resonance and S₁₁ agree with the full mesh's (S₁₁ within
 0.001); with 1, 2 MHz lower.
+
+## Phase 3 as built
+
+`fdtd_3d_gpu` subgrids too ([solver](../solvers/fdtd-3d-gpu.md#subgridding)).
+The coarse grid is a second instance of the GPU engine, built from its
+`Space` with no recording mesh, corrections or elements, and attached to
+the fine box's (`Gpu::attach`). Its kernels are encoded in the fine
+box's batches, step by step, with the coupling's own small module and
+bind group: `after_h` holds the covered H and keeps the surface's E,
+`sums` takes the fine faces around each fine edge of the surface,
+`surface` steps the coarse surface's E and `set_fine` interpolates the
+fine surface's E. The coarse E inside the box is not held on the GPU:
+every H around it is held at 0, so it stays 0. The coarse grid's energy
+partial sums are copied after the fine box's and added where the stop
+reads them.
+
+What it measured: folding `sums` into `surface` made the coupling
+slower (2 600 threads each walking its fine edges' faces against 19 000
+short ones), so they stay two kernels. At ratio 4 on the RFID tag the
+step's GPU time fell from 113 to 88 µs, the run from 6.1 to 5.6 s: the
+fine box's updates shrink as the CPU's do, but each of the coarse
+grid's six dispatches costs some 5 µs whatever it does. Phase 4's local
+time steps would step the coarse grid every `ratio` steps, taking most
+of its share.
 
 ## Choices
 

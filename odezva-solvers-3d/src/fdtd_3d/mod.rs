@@ -315,11 +315,6 @@ fn solve(
             .unwrap_or_else(|_| Err("opening the GPU failed".into()))
     });
     let problem = problem.map_err(SolverError::Failed)?;
-    if problem.outer.is_some() && matches!(device, Device::Gpu) {
-        return Err(SolverError::Failed(
-            "subgridding runs on the CPU solver for now".into(),
-        ));
-    }
     let mut results = Results::default();
     results.warnings.extend(problem.notes.clone());
     results.warnings.extend(problem.ports.warnings.clone());
@@ -811,9 +806,9 @@ fn settings() -> Vec<SettingSpec> {
             .described(
                 "Off at 0 or 1. Otherwise the model's cells form a fine box in a coarse grid, whose \
                  cells group up to this many fine ones per axis, no larger than the background \
-                 asks: the lines the model needs no longer run through the whole domain. On the \
-                 CPU, with discrete ports, elements, probes, voltages, currents and monitors \
-                 with regions, all inside the box.",
+                 asks: the lines the model needs no longer run through the whole domain. With \
+                 discrete ports, elements, probes, voltages, currents and monitors with regions, \
+                 all inside the box.",
             ),
         SettingSpec::number(
             "subgrid_margin",
@@ -2398,10 +2393,10 @@ impl<'a> Problem<'a> {
         let mut fields = Fields::new(space, precision);
         let mut general = General::new(input, space, &self.materials).map_err(failed)?;
         let mut outer_run = match &self.outer {
-            Some(outer) => {
+            Some(outer) if opened.is_none() => {
                 Some(outer.run(General::new(input, &outer.space, &self.materials).map_err(failed)?))
             }
-            None => None,
+            _ => None,
         };
         let outer_energy = |run: &Option<subgrid::coupling::OuterRun>| match (&self.outer, run) {
             (Some(outer), Some(run)) => outer.energy(run),
@@ -2509,12 +2504,35 @@ impl<'a> Problem<'a> {
                     &incident,
                     &launched,
                     &slots,
-                    mesh,
+                    Some(mesh),
                     &general,
                     &lumped,
                     bloch.as_ref().map(|(bloch, ..)| (bloch, &bloch_waves[..])),
                 )
                 .map_err(failed)?;
+                let mut gpu = gpu;
+                if let Some(outer) = &self.outer {
+                    let general =
+                        General::new(input, &outer.space, &self.materials).map_err(failed)?;
+                    let coarse = gpu::Gpu::new(
+                        opened,
+                        &outer.space,
+                        &Corrections::default(),
+                        &[],
+                        &[],
+                        &[],
+                        None,
+                        &general,
+                        &gpu::Lumped {
+                            sheets: Vec::new(),
+                            first: Vec::new(),
+                            varies: Vec::new(),
+                        },
+                        None,
+                    )
+                    .map_err(failed)?;
+                    gpu.attach(coarse, outer.gpu_lists()).map_err(failed)?;
+                }
                 tracing::info!("stepping on the GPU {}", gpu.adapter);
                 Some(gpu)
             }
