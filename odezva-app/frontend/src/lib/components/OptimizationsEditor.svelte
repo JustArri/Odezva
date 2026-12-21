@@ -11,8 +11,8 @@
         Measure,
         Operator,
         OptimizationInfo,
-        OptimizedParameter,
-        Span
+        Number as GoalNumber,
+        OptimizedParameter
     } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { RunRefused, runOptimization } from '$lib/state/jobs.svelte';
@@ -158,7 +158,10 @@
     }
 
     /** A fresh measure of `kind`, keeping the band. */
-    function measure(kind: Measure['type'], band?: Span | null): Measure {
+    function measure(
+        kind: Measure['type'],
+        band?: { start: GoalNumber; end: GoalNumber } | null
+    ): Measure {
         switch (kind) {
             case 'network':
                 return { type: 'network', row: 0, column: 0, part: 'db', band };
@@ -266,6 +269,30 @@
             busy = false;
         }
     }
+
+    /**
+     * A text input taking a number or an expression of the parameters, evaluated at each
+     * point with its values; empty commits null.
+     */
+    const goalNumberField = (
+        value: GoalNumber | null | undefined,
+        commit: (value: GoalNumber | null) => void
+    ) => ({
+        value: value ?? '',
+        title: 'A number, or an expression of the parameters, evaluated at each point with its values',
+        onchange: (event: Event) => {
+            const text = (event.currentTarget as HTMLInputElement).value.trim();
+            if (text === '') return commit(null);
+            const next = Number(text);
+            commit(Number.isFinite(next) ? next : text);
+        }
+    });
+
+    /** The smaller of two band ends, when both are numbers; else the first. */
+    const lower = (a: GoalNumber, b: GoalNumber) =>
+        typeof a === 'number' && typeof b === 'number' ? Math.min(a, b) : a;
+    const upper = (a: GoalNumber, b: GoalNumber) =>
+        typeof a === 'number' && typeof b === 'number' ? Math.max(a, b) : a;
 
     /** A number input that commits finite values; empty commits `empty`. */
     const numberField = (
@@ -750,58 +777,48 @@
                                         <span class="label">Band ({frequencyUnit})</span>
                                         <span class="flex gap-1">
                                             <input
-                                                class="control w-20"
-                                                type="number"
+                                                class="control w-24"
                                                 aria-label="Band start"
                                                 placeholder="all"
-                                                {...numberField(
-                                                    m.band?.start,
-                                                    (start) =>
-                                                        setGoal(target, index, {
-                                                            ...goal,
-                                                            measure: {
-                                                                ...m,
-                                                                band:
-                                                                    start == null
-                                                                        ? null
-                                                                        : {
-                                                                              start,
-                                                                              end: Math.max(
-                                                                                  start,
-                                                                                  m.band?.end ??
-                                                                                      start
-                                                                              )
-                                                                          }
-                                                            }
-                                                        }),
-                                                    null
+                                                {...goalNumberField(m.band?.start, (start) =>
+                                                    setGoal(target, index, {
+                                                        ...goal,
+                                                        measure: {
+                                                            ...m,
+                                                            band:
+                                                                start == null
+                                                                    ? null
+                                                                    : {
+                                                                          start,
+                                                                          end: upper(
+                                                                              m.band?.end ?? start,
+                                                                              start
+                                                                          )
+                                                                      }
+                                                        }
+                                                    })
                                                 )} />
                                             <input
-                                                class="control w-20"
-                                                type="number"
+                                                class="control w-24"
                                                 aria-label="Band end"
                                                 placeholder="all"
-                                                {...numberField(
-                                                    m.band?.end,
-                                                    (end) =>
-                                                        setGoal(target, index, {
-                                                            ...goal,
-                                                            measure: {
-                                                                ...m,
-                                                                band:
-                                                                    end == null
-                                                                        ? null
-                                                                        : {
-                                                                              start: Math.min(
-                                                                                  end,
-                                                                                  m.band?.start ??
-                                                                                      end
-                                                                              ),
+                                                {...goalNumberField(m.band?.end, (end) =>
+                                                    setGoal(target, index, {
+                                                        ...goal,
+                                                        measure: {
+                                                            ...m,
+                                                            band:
+                                                                end == null
+                                                                    ? null
+                                                                    : {
+                                                                          start: lower(
+                                                                              m.band?.start ?? end,
                                                                               end
-                                                                          }
-                                                            }
-                                                        }),
-                                                    null
+                                                                          ),
+                                                                          end
+                                                                      }
+                                                        }
+                                                    })
                                                 )} />
                                         </span>
                                     </label>
@@ -825,10 +842,12 @@
                                     <label class="flex flex-col gap-1">
                                         <span class="label">Target</span>
                                         <input
-                                            class="control w-24"
-                                            type="number"
-                                            {...numberField(goal.target ?? 0, (value) =>
-                                                setGoal(target, index, { ...goal, target: value! })
+                                            class="control w-28"
+                                            {...goalNumberField(goal.target ?? 0, (value) =>
+                                                setGoal(target, index, {
+                                                    ...goal,
+                                                    target: value ?? 0
+                                                })
                                             )} />
                                     </label>
                                 {/if}

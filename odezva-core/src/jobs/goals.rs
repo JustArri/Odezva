@@ -3,11 +3,71 @@
 //! `book/src/design/optimization.md`.
 
 use crate::{
-    data::output::OutputId,
+    data::{field::Quantity, output::OutputId, project::Project},
     jobs::{network::NetworkParameters, resonances::Span, results::Complex},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// A number, or an expression of the project's parameters evaluated at
+/// each point with the point's values, in the project's units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Number {
+    Value(f64),
+    Expression(String),
+}
+
+impl Number {
+    /// Its value; NaN for an expression not yet evaluated.
+    pub fn value(&self) -> f64 {
+        match self {
+            Number::Value(value) => *value,
+            Number::Expression(_) => f64::NAN,
+        }
+    }
+}
+
+impl Default for Number {
+    fn default() -> Self {
+        Number::Value(0.0)
+    }
+}
+
+impl From<f64> for Number {
+    fn from(value: f64) -> Self {
+        Number::Value(value)
+    }
+}
+
+/// The frequencies a goal measures over: numbers in Hz, or expressions
+/// in the project's frequency unit.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Band {
+    pub start: Number,
+    pub end: Number,
+}
+
+impl Band {
+    /// Its span, once its ends are numbers.
+    pub fn span(&self) -> Span {
+        Span {
+            start: self.start.value(),
+            end: self.end.value(),
+        }
+    }
+}
+
+impl From<Span> for Band {
+    fn from(span: Span) -> Self {
+        Band {
+            start: span.start.into(),
+            end: span.end.into(),
+        }
+    }
+}
 
 /// What a goal measures. Frequencies are in Hz; a band picks the stored
 /// frequencies within it and the values interpolated at its ends, so a
@@ -49,7 +109,7 @@ pub enum Measure {
         #[serde(default)]
         part: Part,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        band: Option<Span>,
+        band: Option<Band>,
     },
     /// A far-field output's pattern in one direction, dBi, over the
     /// frequencies it was recorded at; interpolated between the pattern's
@@ -63,7 +123,7 @@ pub enum Measure {
         #[serde(default)]
         quantity: Pattern,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        band: Option<Span>,
+        band: Option<Band>,
     },
     /// The strongest resonance fitted to one of an output's time signals:
     /// its frequency (Hz) or its Q.
@@ -75,7 +135,7 @@ pub enum Measure {
         #[serde(default)]
         column: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        band: Option<Span>,
+        band: Option<Band>,
         #[serde(default)]
         quantity: ResonanceQuantity,
     },
@@ -169,7 +229,7 @@ pub struct Goal {
     pub operator: Operator,
     /// In the measure's unit; ignored by `minimize` and `maximize`.
     #[serde(default)]
-    pub target: f64,
+    pub target: Number,
     #[serde(default = "one")]
     pub weight: f64,
 }
@@ -227,7 +287,10 @@ pub fn score(goal: &Goal, values: &[f64]) -> Result<GoalValue, String> {
     }
     let min = values.iter().copied().fold(f64::INFINITY, f64::min);
     let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let target = goal.target;
+    let target = goal.target.value();
+    if !target.is_finite() && !matches!(goal.operator, Operator::Minimize | Operator::Maximize) {
+        return Err(format!("the target {:?} is not a number", goal.target));
+    }
     let miss = |value: f64| match goal.operator {
         Operator::Below => (value - target).max(0.0),
         Operator::Above => (target - value).max(0.0),
@@ -296,6 +359,103 @@ pub fn targets_only(goals: &[Goal]) -> bool {
                 Operator::Below | Operator::Above | Operator::Equal
             )
         })
+}
+
+impl Goal {
+    /// Its band and, where the measure's unit is a frequency, its target.
+    fn frequencies(&mut self) -> (Option<&mut Band>, Option<&mut Number>) {
+        match &mut self.measure {
+            Measure::Network { band, .. } | Measure::FarField { band, .. } => (band.as_mut(), None),
+            Measure::Resonance { band, quantity, .. } => {
+                let target =
+                    (*quantity == ResonanceQuantity::Frequency).then_some(&mut self.target);
+                (band.as_mut(), target)
+            }
+            Measure::Told { .. } => (None, None),
+        }
+    }
+
+    /// Whether a number of it is an expression.
+    pub fn has_expressions(&self) -> bool {
+        let band = |band: &Option<Band>| {
+            band.as_ref().is_some_and(|band| {
+                matches!(band.start, Number::Expression(_))
+                    || matches!(band.end, Number::Expression(_))
+            })
+        };
+        matches!(self.target, Number::Expression(_))
+            || match &self.measure {
+                Measure::Network { band: b, .. }
+                | Measure::FarField { band: b, .. }
+                | Measure::Resonance { band: b, .. } => band(b),
+                Measure::Told { .. } => false,
+            }
+    }
+
+    /// Its frequencies, numbers given in a unit `scale` Hz, in Hz; its
+    /// expressions kept.
+    pub fn in_hertz(&self, scale: f64) -> Goal {
+        let mut goal = self.clone();
+        let (band, target) = goal.frequencies();
+        let numbers = band
+            .into_iter()
+            .flat_map(|band| [&mut band.start, &mut band.end])
+            .chain(target);
+        for number in numbers {
+            if let Number::Value(value) = number {
+                *value *= scale;
+            }
+        }
+        goal
+    }
+
+    /// It with its expressions evaluated in `project` (a point's snapshot,
+    /// its values applied), frequencies in Hz.
+    pub fn evaluated(&self, project: &Project) -> Result<Goal, String> {
+        let mut goal = self.clone();
+        if !goal.has_expressions() {
+            return Ok(goal);
+        }
+        let scale = project.units().si_factor(Quantity::Frequency);
+        let mut engine = project.definition().expressions.clone();
+        let mut evaluate = |source: &str| -> Result<f64, String> {
+            let (id, _) = engine.create_expression(source.to_owned());
+            engine.evaluate_pending();
+            match engine
+                .expression(id)
+                .and_then(|expression| expression.evaluation())
+            {
+                Some(Ok(value)) if value.is_finite() => Ok(value),
+                Some(Ok(value)) => Err(format!("`{source}` is {value}")),
+                Some(Err(error)) => Err(format!("`{source}`: {error}")),
+                None => Err(format!("`{source}` has no value")),
+            }
+        };
+        let frequency_target = matches!(
+            goal.measure,
+            Measure::Resonance {
+                quantity: ResonanceQuantity::Frequency,
+                ..
+            }
+        );
+        if let Number::Expression(source) = &goal.target {
+            let value = evaluate(source)?;
+            goal.target = Number::Value(if frequency_target {
+                value * scale
+            } else {
+                value
+            });
+        }
+        let (band, _) = goal.frequencies();
+        if let Some(band) = band {
+            for end in [&mut band.start, &mut band.end] {
+                if let Number::Expression(source) = end {
+                    *end = Number::Value(evaluate(source)? * scale);
+                }
+            }
+        }
+        Ok(goal)
+    }
 }
 
 /// The goals' values and their cost.
@@ -403,7 +563,7 @@ mod tests {
         Goal {
             measure: Measure::Told { name: "x".into() },
             operator,
-            target,
+            target: target.into(),
             weight,
         }
     }

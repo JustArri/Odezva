@@ -6,8 +6,8 @@ use super::{
 use crate::jobs::{
     JobId,
     goals::{
-        Goal, GoalReport, Measure, Pattern, ResonanceQuantity, Told, in_band, pattern_at, report,
-        score,
+        Band, Goal, GoalReport, Measure, Pattern, ResonanceQuantity, Told, in_band, pattern_at,
+        report, score,
     },
     network::{NetworkParameters, convert_each, power_waves},
     results::{ArrayData, Complex, OutputData},
@@ -24,12 +24,38 @@ impl JobStore {
         goals: &[Goal],
         told: &Told,
     ) -> Result<GoalReport, StoreError> {
+        // Expressions take the values of the job's own point.
+        let spec;
+        let project = match goals.iter().any(Goal::has_expressions) {
+            false => None,
+            true if point.is_some() => {
+                return Err(StoreError::Invalid(
+                    "goals with expressions are measured on a point's own job, not a sweep's"
+                        .into(),
+                ));
+            }
+            true => {
+                spec = self.spec(id)?;
+                Some(
+                    spec.project()
+                        .map_err(|error| StoreError::Invalid(error.to_string()))?,
+                )
+            }
+        };
         let values = goals
             .iter()
             .enumerate()
             .map(|(index, goal)| {
                 let failed =
                     |message: String| StoreError::Invalid(format!("goal {index}: {message}"));
+                let evaluated;
+                let goal = match &project {
+                    Some(project) => {
+                        evaluated = goal.evaluated(project).map_err(failed)?;
+                        &evaluated
+                    }
+                    None => goal,
+                };
                 let values = self
                     .measure(id, point, &goal.measure, told)
                     .map_err(|error| match error {
@@ -112,7 +138,7 @@ impl JobStore {
                         (frequency, measured)
                     })
                     .collect();
-                in_band(&samples, *band).map_err(StoreError::Invalid)
+                in_band(&samples, band.as_ref().map(Band::span)).map_err(StoreError::Invalid)
             }
             Measure::FarField {
                 output,
@@ -165,7 +191,7 @@ impl JobStore {
                     )));
                 }
                 samples.sort_by(|a, b| a.0.total_cmp(&b.0));
-                in_band(&samples, *band).map_err(StoreError::Invalid)
+                in_band(&samples, band.as_ref().map(Band::span)).map_err(StoreError::Invalid)
             }
             Measure::Resonance {
                 output,
@@ -177,8 +203,8 @@ impl JobStore {
                 let request = ResonanceRequest {
                     dataset: dataset.clone(),
                     column: *column,
-                    band_start: band.map(|band| band.start),
-                    band_end: band.map(|band| band.end),
+                    band_start: band.as_ref().map(|band| band.start.value()),
+                    band_end: band.as_ref().map(|band| band.end.value()),
                     window_start: None,
                     point,
                 };

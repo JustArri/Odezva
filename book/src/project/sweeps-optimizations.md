@@ -51,7 +51,14 @@ goals. A goal holds a measure against a target:
 
 Each goal has a band in the project's frequency unit (a single
 frequency when its start and end are the same), an operator (`below`,
-`above`, `equal`, `minimize`, `maximize`), a target and a weight. A
+`above`, `equal`, `minimize`, `maximize`), a target and a weight. The
+target and the band's ends are numbers or expressions of the project's
+parameters, such as `"target": "-10 - margin"` or `"start": "f0 * 0.98"`.
+An expression is evaluated at each point with that point's values, so a
+band can follow a parameter the optimization varies. A run whose goal
+expressions do not evaluate with the project's own values is refused
+(`400`). In the GUI the fields take either. Charts mark only goals whose
+target and band are numbers, since an expression has no one value. A
 point's cost adds up each goal's weight times its squared RMS miss
 over the band. `minimize` adds the weighted largest value and
 `maximize` subtracts the smallest.

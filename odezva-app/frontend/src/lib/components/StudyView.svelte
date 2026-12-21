@@ -53,6 +53,10 @@
         };
     });
 
+    /** A goal's number, or its expression as written. */
+    const goalNumber = (value: number | string) =>
+        typeof value === 'number' ? formatValue(value) : value;
+
     const best = $derived(study?.best != null ? study.evaluations[study.best] : null);
 
     /** Why it took no more points, in words; a client's run ends at its budget unrecorded. */
@@ -343,7 +347,7 @@
                                         <span class="text-muted">
                                             {operator}{operator !== 'minimize' &&
                                             operator !== 'maximize'
-                                                ? ` ${formatValue(study.goals[index]?.target ?? 0)}`
+                                                ? ` ${goalNumber(study.goals[index]?.target ?? 0)}`
                                                 : ''}
                                         </span>
                                     </td>

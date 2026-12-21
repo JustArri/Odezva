@@ -242,5 +242,6 @@ async fn job_spec(
             ..ErrorBody::new(ErrorCode::NotRunnable, message)
         }),
         SubmitError::Snapshot(_) | SubmitError::Value { .. } => ApiError::internal(message),
+        SubmitError::Goal { .. } => ApiError::new(ErrorCode::InvalidRequest, message),
     })
 }

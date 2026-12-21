@@ -10,7 +10,7 @@ use crate::{
     },
     jobs::{
         JobId, JobSpec, ParameterValue, SubmitError,
-        goals::{self, Goal, GoalReport, Measure, ResonanceQuantity, Told, targets_only},
+        goals::{self, Goal, GoalReport, Measure, Told, targets_only},
         optimize::Algorithm,
     },
 };
@@ -141,6 +141,12 @@ impl StudySpec {
             .optimizations
             .get(id)
             .ok_or(SubmitError::OptimizationNotFound(id))?;
+        // Expressions are evaluated at each point; one that fails with the
+        // project's own values would fail there too.
+        for (index, goal) in optimization.goals.iter().enumerate() {
+            goal.evaluated(project)
+                .map_err(|message| SubmitError::Goal { index, message })?;
+        }
         Ok(Self {
             spec: JobSpec::new(project, optimization.setup, project_id)?,
             goals: Self::goals(project, optimization),
@@ -164,7 +170,7 @@ impl StudySpec {
         optimization
             .goals
             .iter()
-            .map(|goal| in_hertz(goal, scale))
+            .map(|goal| goal.in_hertz(scale))
             .collect()
     }
 
@@ -182,29 +188,6 @@ impl StudySpec {
             }),
         }
     }
-}
-
-/// `goal` with its frequencies, given in a unit `scale` Hz, in Hz.
-fn in_hertz(goal: &Goal, scale: f64) -> Goal {
-    let mut goal = goal.clone();
-    let band = match &mut goal.measure {
-        Measure::Network { band, .. }
-        | Measure::FarField { band, .. }
-        | Measure::Resonance { band, .. } => band,
-        Measure::Told { .. } => return goal,
-    };
-    if let Some(band) = band {
-        band.start *= scale;
-        band.end *= scale;
-    }
-    if let Measure::Resonance {
-        quantity: ResonanceQuantity::Frequency,
-        ..
-    } = goal.measure
-    {
-        goal.target *= scale;
-    }
-    goal
 }
 
 /// A study's evaluations, in the order they were asked for.
