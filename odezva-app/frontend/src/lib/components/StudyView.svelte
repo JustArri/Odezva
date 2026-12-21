@@ -54,6 +54,32 @@
     });
 
     const best = $derived(study?.best != null ? study.evaluations[study.best] : null);
+
+    /** Why it took no more points, in words; a client's run ends at its budget unrecorded. */
+    const stopReason = $derived.by(() => {
+        const stop = study?.stopped;
+        switch (stop?.type) {
+            case 'budget':
+                return `its budget of ${study!.budget} points ran out`;
+            case 'batch':
+                return `the search's next batch of ${stop.needed} points did not fit the ${stop.room} the budget left`;
+            case 'converged':
+                return `the search converged: it shrank below its tolerance of ${study!.search?.tolerance}`;
+            case 'met':
+                return 'a point met every goal';
+            case 'closed':
+                return 'closed by hand';
+            case 'failed':
+                return `the search's points could not run: ${stop.error}`;
+            case 'interrupted':
+                return 'its job service stopped';
+        }
+        if (job.state.type === 'running') return null;
+        if (study?.budget != null && study.evaluations.length >= study.budget) {
+            return `its budget of ${study.budget} points ran out`;
+        }
+        return study?.closed ? (study.converged ? 'the search converged' : 'closed') : null;
+    });
     /** The best point's goals as verified, or as its own setup measured them. */
     const shown = $derived(best?.verified?.report ?? best?.report);
     const costs = $derived(
@@ -193,6 +219,10 @@
                     ? ` of at most ${study.budget}`
                     : ''}
             </dd>
+            {#if stopReason}
+                <dt class="text-muted">Stopped</dt>
+                <dd>{stopReason}</dd>
+            {/if}
             {#if study.search}
                 <dt class="text-muted">Search</dt>
                 <dd>

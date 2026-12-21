@@ -1184,6 +1184,7 @@ mod tests {
             search,
             verify: None,
             fixed_mesh: false,
+            optimization: None,
         }
     }
 
@@ -1532,6 +1533,77 @@ mod tests {
             Some(search(Algorithm::NelderMead)),
         );
         fixture.manager.study(&taken, &[]).unwrap();
+    }
+
+    /// Rerunning a study starts it again with the same goals, budget and
+    /// search, labeled with the same optimization; rerunning mesh passes
+    /// runs them again with the same settings.
+    #[test]
+    fn studies_and_mesh_passes_rerun_as_they_ran() {
+        use crate::jobs::{
+            adapt::{AdaptSettings, AdaptSpec},
+            optimize::Algorithm,
+            study::Search,
+        };
+        use odezva_core::data::optimization::{OptimizationId, OptimizedParameter};
+        let fixture = start(test_solver(0), 2);
+        let manager = &fixture.manager;
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let search = Search {
+            algorithm: Algorithm::NelderMead,
+            parameters: vec![OptimizedParameter {
+                parameter: "length".into(),
+                min: 50.0,
+                max: 150.0,
+                start: None,
+            }],
+            batch: None,
+            tolerance: 0.01,
+            assisted: false,
+            seed: 7,
+        };
+        let mut request = study_spec(&project, Vec::new(), Some(2), Some(search.clone()));
+        request.optimization = Some(OptimizationId(3));
+        let first = manager.study(&request, &[]).unwrap();
+        assert_eq!(first.optimization, Some(OptimizationId(3)));
+        let again = manager.rerun(first.id).unwrap();
+        let closed = manager.close_study(again.id).unwrap();
+        assert_eq!(closed.stopped, Some(crate::jobs::study::Stop::Closed));
+        assert!(again.study && again.id != first.id);
+        assert_eq!(again.optimization, Some(OptimizationId(3)));
+        let record = manager.study_record(again.id).unwrap();
+        assert_eq!((record.budget, record.search), (Some(2), Some(search)));
+        // The first's two points are its whole budget.
+        ended(manager, first.id);
+        let stopped = manager.study_record(first.id).unwrap().stopped;
+        assert_eq!(stopped, Some(crate::jobs::study::Stop::Budget));
+
+        let fdtd = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 1);
+        let project = super::tests::project(
+            SolverSetup::new("fdtd_1d").with("cells_per_wavelength", "10"),
+            Some("50"),
+        );
+        let settings = AdaptSettings {
+            factor: 2.0,
+            tolerance: 10.0,
+            min_passes: 2,
+            max_passes: 2,
+        };
+        let passes = fdtd
+            .manager
+            .adapt(&AdaptSpec {
+                spec: spec(&project),
+                settings,
+            })
+            .unwrap();
+        ended(&fdtd.manager, passes.id);
+        let again = fdtd.manager.rerun(passes.id).unwrap();
+        assert!(again.adapt);
+        assert_eq!(
+            fdtd.manager.adaptation_record(again.id).unwrap().settings,
+            settings
+        );
+        ended(&fdtd.manager, again.id);
     }
 
     /// A study keeps a mesh fixed only on a solver that can.
@@ -2128,7 +2200,6 @@ mod tests {
             manager.study_record(plain.id),
             Err(JobsError::NotStudy(_))
         ));
-        assert!(manager.rerun(id).is_err());
     }
 
     /// Serves `manager`'s API on a free port of this machine, on `runtime`;

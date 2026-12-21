@@ -473,6 +473,9 @@ impl JobStore {
         }
         study.proposal = None;
         study.closed = true;
+        study
+            .stopped
+            .get_or_insert(odezva_core::jobs::study::Stop::Interrupted);
         self.save_study(id, &study)
     }
 

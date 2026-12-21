@@ -15,7 +15,9 @@ use crate::{
         goals::{Goal, GoalReport, Told},
         optimize::Optimizer,
         solver::check_supported,
-        study::{Evaluation, EvaluationState, Search, Study, StudySpec, Verified},
+        study::{
+            Evaluation, EvaluationState, Search, Stop, Study, StudySpec, Verified, VerifySpec,
+        },
     },
 };
 use chrono::Utc;
@@ -208,6 +210,7 @@ impl JobManager {
         let spec = &spec;
 
         job.study = true;
+        job.optimization = request.optimization;
         job.parts = Some(Vec::new());
         job.state = JobState::Running {
             started_at: Utc::now(),
@@ -241,6 +244,30 @@ impl JobManager {
             considered: HashSet::new(),
         };
         self.open_study(job, open, true)
+    }
+
+    /// Study `old` again from the start: its snapshot, goals, budget,
+    /// search, verify setup and fixed mesh, on its job services.
+    pub(crate) fn rerun_study(&self, old: &Job) -> Result<Job, JobsError> {
+        let id = old.id;
+        let study = self.store.study(id)?;
+        let mut spec = self.store.spec(id)?;
+        let fixed_mesh = spec.mesh_lines.take().is_some();
+        let verify = match (study.verify, self.store.verify_spec(id)?) {
+            (Some(count), Some(spec)) => Some(VerifySpec { spec, count }),
+            _ => None,
+        };
+        let services = self.store.services(id)?;
+        let request = StudySpec {
+            spec,
+            goals: study.goals,
+            budget: study.budget,
+            search: study.search,
+            verify,
+            fixed_mesh,
+            optimization: old.optimization,
+        };
+        self.study(&request, &services)
     }
 
     /// The mesh lines of `spec` at the search's start, or as it is.
@@ -326,6 +353,7 @@ impl JobManager {
 
         study.closed = false;
         study.converged = false;
+        study.stopped = None;
         study.proposal = None;
         for evaluation in &mut study.evaluations {
             if evaluation
@@ -388,26 +416,39 @@ impl JobManager {
             .upgrade()
             .ok_or_else(|| failed("the job service is stopping".into()))?;
         let cancel = Arc::new(AtomicBool::new(false));
+        // A study's thread takes the studies' lock, then the queue's, to
+        // queue its points: never the other way round here.
         {
-            let mut queue = self.queue.lock().unwrap();
-            if queue.active.contains_key(&job.id) {
+            let mut studies = self.studies.lock().unwrap();
+            if studies.contains_key(&job.id) {
                 return Err(failed(format!("study {} is running", job.id)));
             }
-            if queue.stopping {
-                drop(queue);
-                if new {
+            studies.insert(job.id, open);
+        }
+        {
+            let mut queue = self.queue.lock().unwrap();
+            let refused = if queue.active.contains_key(&job.id) {
+                Some((format!("study {} is running", job.id), false))
+            } else if queue.stopping {
+                Some(("the job service is stopping".to_string(), new))
+            } else {
+                queue.active.insert(
+                    job.id,
+                    super::Active {
+                        job: job.clone(),
+                        cancel: cancel.clone(),
+                    },
+                );
+                None
+            };
+            drop(queue);
+            if let Some((message, delete)) = refused {
+                self.studies.lock().unwrap().remove(&job.id);
+                if delete {
                     let _ = self.store.delete(job.id);
                 }
-                return Err(failed("the job service is stopping".into()));
+                return Err(failed(message));
             }
-            queue.active.insert(
-                job.id,
-                super::Active {
-                    job: job.clone(),
-                    cancel: cancel.clone(),
-                },
-            );
-            self.studies.lock().unwrap().insert(job.id, open);
         }
         self.save_and_publish(&job);
         let id = job.id;
@@ -623,19 +664,28 @@ impl JobManager {
         {
             return;
         }
-        let close = |open: &mut OpenStudy, converged: bool| {
+        let close = |open: &mut OpenStudy, stop: Stop| {
             open.study.closed = true;
-            open.study.converged = converged;
+            open.study.converged = stop == Stop::Converged;
+            open.study.stopped = Some(stop);
         };
         if optimizer.converged() {
-            close(open, true);
+            close(open, Stop::Converged);
         } else {
             let points = optimizer.ask();
             if points.is_empty() {
                 return;
             }
-            if points.len() > open.study.room() {
-                close(open, false);
+            let room = open.study.room();
+            if points.len() > room {
+                let stop = match room {
+                    0 => Stop::Budget,
+                    room => Stop::Batch {
+                        needed: points.len(),
+                        room,
+                    },
+                };
+                close(open, stop);
             } else {
                 let values: Vec<_> = points.iter().map(|point| search.values(point)).collect();
                 if search.assisted {
@@ -653,7 +703,12 @@ impl JobManager {
                         // Points it cannot run end its search.
                         Err(error) => {
                             tracing::warn!("study {id}'s algorithm stopped: {error}");
-                            close(open, false);
+                            close(
+                                open,
+                                Stop::Failed {
+                                    error: error.to_string(),
+                                },
+                            );
                         }
                     }
                 }
@@ -742,6 +797,7 @@ impl JobManager {
             return Err(self.not_open(id));
         };
         open.study.closed = true;
+        open.study.stopped.get_or_insert(Stop::Closed);
         open.study.proposal = None;
         self.store.save_study(id, &open.study)?;
         Ok(open.study.clone())
@@ -913,6 +969,7 @@ impl JobManager {
             }
             open.study.met = true;
             open.study.closed = true;
+            open.study.stopped = Some(Stop::Met);
             open.study.proposal = None;
             open.study.clone()
         };
@@ -1154,13 +1211,29 @@ impl JobManager {
                     };
                 }
             } else {
-                let (over, message) = {
-                    let studies = self.studies.lock().unwrap();
-                    let Some(open) = studies.get(&id) else {
+                let (over, message, record) = {
+                    let mut studies = self.studies.lock().unwrap();
+                    let Some(open) = studies.get_mut(&id) else {
                         return;
                     };
-                    (open.over(), summary(&open.study))
+                    let over = open.over();
+                    // Over without being closed: every point its budget
+                    // allows was asked for.
+                    let budget = over && open.study.stopped.is_none();
+                    if budget {
+                        open.study.stopped = Some(Stop::Budget);
+                    }
+                    (
+                        over,
+                        summary(&open.study),
+                        budget.then(|| open.study.clone()),
+                    )
                 };
+                if let Some(study) = record
+                    && let Err(error) = self.store.save_study(id, &study)
+                {
+                    tracing::warn!("study {id}'s record was not saved: {error}");
+                }
                 if over {
                     break JobState::Finished {
                         started_at,

@@ -26,6 +26,7 @@
     import { frequencyUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import TextCell from './TextCell.svelte';
+    import RawCopy from './RawCopy.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -181,6 +182,44 @@
         return update(target, { goals: [...(target.goals ?? []), goal] });
     }
 
+    /** The optimization as the API takes it: without its id. */
+    function raw(target: OptimizationInfo) {
+        const body: Partial<OptimizationInfo> = { ...target };
+        delete body.id;
+        return body as Omit<OptimizationInfo, 'id'>;
+    }
+
+    const duplicate = (target: OptimizationInfo) =>
+        run(async () => {
+            const created = await edits.optimizations.create(store, {
+                ...raw(target),
+                name: optimizations.some((entry) => entry.name === `${target.name} copy`)
+                    ? freshName(`${target.name} copy`, optimizations)
+                    : `${target.name} copy`
+            });
+            await select(store.id, 'optimizations', created);
+        });
+
+    /** Replaces everything but the name with a pasted optimization. */
+    function pasteWhole(target: OptimizationInfo, value: unknown) {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+            throw new Error('Not an optimization: expected a JSON object.');
+        }
+        const body = { ...value } as Partial<OptimizationInfo>;
+        delete body.id;
+        delete body.name;
+        return edits.optimizations.update(store, target.id, {
+            verify: null,
+            batch: null,
+            ...body
+        });
+    }
+
+    function pasteList(target: OptimizationInfo, key: 'parameters' | 'goals', value: unknown) {
+        if (!Array.isArray(value)) throw new Error(`Not a list of ${key}: expected a JSON array.`);
+        return edits.optimizations.update(store, target.id, { [key]: value });
+    }
+
     async function remove(target: OptimizationInfo) {
         await run(async () => {
             await edits.optimizations.remove(store, target.id);
@@ -288,13 +327,28 @@
                             {/each}
                         </select>
                     </label>
+                    <button type="button" class="btn" onclick={() => duplicate(target)}>
+                        Duplicate
+                    </button>
                     <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
                         Delete
                     </button>
                 </div>
+                <div class="grid gap-1">
+                    <RawCopy
+                        label="optimization"
+                        value={raw(target)}
+                        paste={(value) => pasteWhole(target, value)} />
+                </div>
 
                 <section class="grid gap-2">
-                    <h3 class="eyebrow">Parameters</h3>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="eyebrow">Parameters</h3>
+                        <RawCopy
+                            label="parameters"
+                            value={target.parameters}
+                            paste={(value) => pasteList(target, 'parameters', value)} />
+                    </div>
                     <p class="text-muted text-xs">
                         Each varies between its bounds, from its start (by default their middle).
                     </p>
@@ -376,7 +430,13 @@
                 </section>
 
                 <section class="grid gap-2">
-                    <h3 class="eyebrow">Goals</h3>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="eyebrow">Goals</h3>
+                        <RawCopy
+                            label="goals"
+                            value={goals}
+                            paste={(value) => pasteList(target, 'goals', value)} />
+                    </div>
                     <p class="text-muted text-xs">
                         A point's cost adds up each goal's weighted squared miss over its band ({frequencyUnit});
                         the search lowers it. With no goals, a script tells each point's cost.

@@ -87,6 +87,20 @@ undo takes back. While it runs, **Stop and apply point n** cancels it
 and applies its best point (before any is verified, the lowest cost):
 for a cost that is good enough.
 
+The record's `stopped` says why it took no more points: `budget`,
+`batch` (the next batch needed more points than were left), `converged`,
+`met`, `closed`, `failed` (the search's points could not run) or
+`interrupted`; the GUI shows it as **Stopped**. **Rerun** (`POST
+/api/jobs/{id}/rerun`) starts a run again from the start on its own
+snapshot: the same goals, budget, search and seed, verify setup, fixed
+mesh and job services. **Run again with the current project** runs the
+optimization as the project defines it now. Mesh passes rerun the same
+way, with their settings.
+
+In the GUI, **Duplicate** copies an optimization, and **Copy** and
+**Paste** beside it, and beside its parameters and goals, carry them as
+JSON, in the API's shape: between projects, or to edit them as text.
+
 A cancelled run can be continued (**Continue the run**; `POST
 /api/jobs/{id}/continue`). Its record goes on where it stopped, on its
 own snapshot and job services; points the cancel cut off are

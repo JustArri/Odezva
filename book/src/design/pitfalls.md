@@ -852,3 +852,13 @@ among them. Tests run solvers in the same process, which never crosses
 that boundary. A field a solver reads from the spec goes into `SpecRef`
 too, and a worker test checks that what a program reads keeps the mesh
 lines.
+
+## A new study deadlocked with a running one
+
+Rerunning a study right after starting it hung. Opening a study took the
+job queue's lock and, inside it, the studies' lock. A running study's
+thread does the opposite: it holds the studies' lock while it queues its
+points, which takes the queue's. Two studies at once could each hold
+one lock and wait for the other. Opening a study now takes the studies'
+lock first and releases it before taking the queue's, so the two
+locks are always taken in the same order.

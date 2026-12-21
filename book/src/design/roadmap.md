@@ -309,6 +309,11 @@ Left from the [conversion results](conversion.md):
 
 ## 8. Later, with 2D and 3D
 
+- **AI synthesis of EM structures**, to explore: models trained on the
+  solvers' own runs that propose powerful, novel structures from a
+  specification (inverse design by generative models, neural
+  surrogates, reinforcement learning), beyond tuning a given
+  geometry's parameters ([goals and algorithms](optimization-goals.md)).
 - **Far field**, beyond its first step ([design](far-fields.md)): axial
   ratio and polarization bases, side lobes, far fields of combined runs
   and of periodic structures.

@@ -45,6 +45,9 @@ pub struct StudySpec {
     /// Verify runs mesh as usual.
     #[serde(default)]
     pub fixed_mesh: bool,
+    /// The project's optimization it runs: a label its job keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<OptimizationId>,
 }
 
 /// How a study verifies its best points.
@@ -151,6 +154,7 @@ impl StudySpec {
                 None => None,
             },
             fixed_mesh: optimization.fixed_mesh,
+            optimization: Some(id),
         })
     }
 
@@ -238,6 +242,30 @@ pub struct Study {
     /// study took no more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub met: bool,
+    /// Why it took no more points, once it stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stop>,
+}
+
+/// Why a study took no more points.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Stop {
+    /// Its budget's points have all been asked for.
+    Budget,
+    /// The search's next batch needed more points than the budget left.
+    Batch { needed: usize, room: usize },
+    /// The search shrank below its tolerance.
+    Converged,
+    /// A point met every goal.
+    Met,
+    /// Closed by a client.
+    Closed,
+    /// The search's points could not run.
+    Failed { error: String },
+    /// Its job service stopped.
+    Interrupted,
 }
 
 /// One point of a study.
@@ -339,6 +367,7 @@ impl Study {
             converged: false,
             verify: None,
             met: false,
+            stopped: None,
         }
     }
 

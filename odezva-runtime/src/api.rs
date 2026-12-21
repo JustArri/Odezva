@@ -687,7 +687,11 @@ async fn cancel_job(
     post,
     path = "/{job_id}/rerun",
     params(JobPath),
-    description = "Queues a new job with the same project snapshot and setup.",
+    description = "Queues a new job with the same project snapshot and setup. A split job \
+        or sweep splits again over the same services. A study starts again from the start \
+        with the same goals, budget, search (its seed too, so an automatic search proposes \
+        the same points), verify setup and fixed mesh, on the same services. Mesh passes run \
+        again with the same settings.",
     responses(
         (status = CREATED, body = Job, description = "The new job"),
         (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
