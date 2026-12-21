@@ -951,3 +951,12 @@ crawled as the view turned. The slack is now 10⁻⁴ of the model's size,
 but never more than a tenth of the nearest mesh line's distance, so that
 nothing beyond the next cell comes back.
 
+
+## A fine box as large as the domain
+
+The first subgridded run of a dipole was not subgridded: "the model with
+its margin reaches the domain's faces". The fine box spanned every
+object, and projects fill their domain with a box of vacuum, the
+background's own material, so the box was the whole domain. The box now
+leaves out objects of the background's material, which change nothing
+in the grid.

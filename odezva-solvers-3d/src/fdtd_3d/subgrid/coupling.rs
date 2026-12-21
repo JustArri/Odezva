@@ -1,0 +1,515 @@
+//! The solver's fine box in a coarse grid: the fine box is the solver's
+//! own `Space`, with every feature of the model; the coarse grid, a second
+//! `Space` with the background alone, holds the PML and the boundaries.
+//! The coupling is [`super::Subgrid`]'s, in the solver's E and H: a fine
+//! E on the box's surface is E_fine = Σ w E_coarse, and a coarse E of the
+//! surface takes its own update from the coarse faces outside and the fine
+//! faces around the fine edges it feeds, with its mass and theirs lumped.
+
+use super::super::{
+    fields::{Fields, Real, Visit},
+    general::General,
+    space::{Component, Space},
+    walls::WallState,
+};
+use std::collections::HashMap;
+
+/// A raw pointer that tasks write through at disjoint points.
+struct Shared<T>(*mut T);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Shared<T> {}
+
+unsafe impl<T> Send for Shared<T> {}
+unsafe impl<T> Sync for Shared<T> {}
+
+impl<T> Shared<T> {
+    /// Through the whole value, so closures capture it and not the bare
+    /// pointer.
+    fn get(self) -> *mut T {
+        self.0
+    }
+}
+
+/// A coarse E of the box's surface.
+struct Surface {
+    index: usize,
+    /// Δt / (M l): the step per unit of its faces' sum.
+    factor: f64,
+    /// The coarse H outside around it, each times its sign and dual length.
+    faces: Vec<(usize, f64)>,
+}
+
+/// A fine E of the box's surface, interpolated from coarse ones.
+struct Hanging {
+    index: usize,
+    /// The fine H inside around it, each times its sign and dual length
+    /// (outside the box, its share of the coarse cell too).
+    faces: Vec<(usize, f64)>,
+    /// Per coarse E it reads: its place in the surface list, its weight on
+    /// E, and its weight on the voltage, which the transpose takes.
+    sources: Vec<(usize, f64, f64)>,
+}
+
+/// The coarse grid around the solver's fine box.
+pub(in super::super) struct Outer {
+    pub space: Space,
+    covered_h: Vec<usize>,
+    covered_e: Vec<usize>,
+    surface: Flat,
+    hanging: Flat,
+}
+
+/// Points, each with two lists of (index, weight) in compressed rows: a
+/// surface's coarse faces and the fine edges it takes (index into the
+/// hanging list, voltage weight); a hanging edge's fine faces and the
+/// coarse edges it reads (index into the surface list, E weight).
+struct Flat {
+    index: Vec<usize>,
+    factor: Vec<f64>,
+    faces: Rows,
+    links: Rows,
+}
+
+#[derive(Default)]
+struct Rows {
+    start: Vec<u32>,
+    at: Vec<u32>,
+    weight: Vec<f64>,
+}
+
+impl Rows {
+    fn push(&mut self, row: impl IntoIterator<Item = (usize, f64)>) {
+        if self.start.is_empty() {
+            self.start.push(0);
+        }
+        for (at, weight) in row {
+            self.at.push(at as u32);
+            self.weight.push(weight);
+        }
+        self.start.push(self.at.len() as u32);
+    }
+
+    #[inline]
+    fn row(&self, k: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+        let range = self.start[k] as usize..self.start[k + 1] as usize;
+        self.at[range.clone()]
+            .iter()
+            .zip(&self.weight[range])
+            .map(|(&at, &weight)| (at as usize, weight))
+    }
+}
+
+/// One run's coarse fields.
+pub(in super::super) struct OuterRun {
+    pub fields: Fields,
+    general: General,
+    walls: WallState,
+    before: Vec<f64>,
+    pull: Vec<f64>,
+}
+
+/// A point's index in all six components' array: node p (as the lines
+/// number them) sits at array point p + 1 along each axis.
+fn index(space: &Space, component: Component, p: [usize; 3]) -> usize {
+    component.index() * space.layout.size() + space.layout.at([p[0] + 1, p[1] + 1, p[2] + 1])
+}
+
+fn others(axis: usize) -> (usize, usize) {
+    ((axis + 1) % 3, (axis + 2) % 3)
+}
+
+impl Outer {
+    /// Couples `coarse` to `fine`, whose lines run from coarse node
+    /// `origin` over `extent` coarse cells per axis, each coarse line
+    /// there a fine line too; `eps` is the background's permittivity,
+    /// which every cell next to the surface holds.
+    pub fn new(
+        coarse: Space,
+        fine: &Space,
+        origin: [usize; 3],
+        extent: [usize; 3],
+        eps: f64,
+    ) -> Result<Self, String> {
+        let cl = &coarse.lines;
+        let fl = &fine.lines;
+        let cn: [usize; 3] = std::array::from_fn(|a| cl[a].len());
+        let fnodes: [usize; 3] = std::array::from_fn(|a| fl[a].len());
+        let end: [usize; 3] = std::array::from_fn(|a| origin[a] + extent[a]);
+        // Per axis and fine node: the coarse node it lies on, or the coarse
+        // cell it lies in and where in it.
+        let mut node_of: [Vec<Result<usize, (usize, f64)>>; 3] = Default::default();
+        for a in 0..3 {
+            if origin[a] < 2 || end[a] + 2 >= cn[a] {
+                return Err("the fine box keeps two coarse cells from the domain's faces".into());
+            }
+            let scale = cl[a].nodes[end[a]] - cl[a].nodes[origin[a]];
+            let mut c = origin[a];
+            for &x in &fl[a].nodes {
+                while c < end[a] && cl[a].nodes[c + 1] <= x + 1e-9 * scale {
+                    c += 1;
+                }
+                if (cl[a].nodes[c] - x).abs() <= 1e-9 * scale {
+                    node_of[a].push(Ok(c));
+                } else {
+                    let (x0, x1) = (cl[a].nodes[c], cl[a].nodes[c + 1]);
+                    node_of[a].push(Err((c, (x - x0) / (x1 - x0))));
+                }
+            }
+            if node_of[a].first() != Some(&Ok(origin[a])) || node_of[a].last() != Some(&Ok(end[a]))
+            {
+                return Err("the fine box's faces lie off the coarse lines".into());
+            }
+        }
+        let cell_in = |a: usize, c: usize| (origin[a]..end[a]).contains(&c);
+        let node_in = |a: usize, p: usize| (origin[a]..=end[a]).contains(&p);
+        let covered_cell = |c: [usize; 3]| (0..3).all(|a| cell_in(a, c[a]));
+        // A coarse face beside a covered cell: across `v` at node q.
+        let face_covered = |v: usize, q: [usize; 3]| {
+            let (t1, t2) = others(v);
+            node_in(v, q[v]) && cell_in(t1, q[t1]) && cell_in(t2, q[t2])
+        };
+
+        let mut covered_h = Vec::new();
+        let mut covered_e = Vec::new();
+        let mut surface = Vec::new();
+        let mut slot_of = HashMap::new();
+        for a in 0..3 {
+            let (u, v) = others(a);
+            for z in origin[2].saturating_sub(1)..=end[2] {
+                for y in origin[1].saturating_sub(1)..=end[1] {
+                    for x in origin[0].saturating_sub(1)..=end[0] {
+                        let p = [x, y, z];
+                        if face_covered(a, p) {
+                            covered_h.push(index(&coarse, Component::along(false, a), p));
+                        }
+                        if !(cell_in(a, p[a]) && node_in(u, p[u]) && node_in(v, p[v])) {
+                            continue;
+                        }
+                        let e = index(&coarse, Component::along(true, a), p);
+                        let inner = |t: usize| p[t] > origin[t] && p[t] < end[t];
+                        if inner(u) && inner(v) {
+                            covered_e.push(e);
+                            continue;
+                        }
+                        let length = cl[a].h[p[a]];
+                        let mut mass = 0.0;
+                        for (du, dv) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let mut c = p;
+                            c[u] -= du;
+                            c[v] -= dv;
+                            if !covered_cell(c) {
+                                let volume = cl[0].h[c[0]] * cl[1].h[c[1]] * cl[2].h[c[2]];
+                                mass += eps * volume / 4.0 / (length * length);
+                            }
+                        }
+                        let mut faces = Vec::new();
+                        let mut face = |normal: usize, q: [usize; 3], sign: f64| {
+                            if !face_covered(normal, q) {
+                                let dual = cl[normal].dual[q[normal]];
+                                let h = index(&coarse, Component::along(false, normal), q);
+                                faces.push((h, sign * dual));
+                            }
+                        };
+                        let mut q = p;
+                        face(v, q, 1.0);
+                        q[u] -= 1;
+                        face(v, q, -1.0);
+                        face(u, p, -1.0);
+                        let mut q = p;
+                        q[v] -= 1;
+                        face(u, q, 1.0);
+                        slot_of.insert(e, surface.len());
+                        surface.push(Surface {
+                            index: e,
+                            factor: mass,
+                            faces,
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut hanging = Vec::new();
+        for a in 0..3 {
+            let (u, v) = others(a);
+            for z in 0..fnodes[2] {
+                for y in 0..fnodes[1] {
+                    for x in 0..fnodes[0] {
+                        let p = [x, y, z];
+                        let on = |t: usize| p[t] == 0 || p[t] + 1 == fnodes[t];
+                        if p[a] + 1 >= fnodes[a] || !(on(u) || on(v)) {
+                            continue;
+                        }
+                        // The fine faces around it, inside the box.
+                        let dual = |t: usize, j: usize| {
+                            let mut d = fl[t].dual[j];
+                            if j == 0 {
+                                d += cl[t].h[origin[t] - 1] / 2.0;
+                            }
+                            if j + 1 == fnodes[t] {
+                                d += cl[t].h[end[t]] / 2.0;
+                            }
+                            d
+                        };
+                        let mut faces = Vec::new();
+                        if p[u] + 1 < fnodes[u] {
+                            faces.push((index(fine, Component::along(false, v), p), dual(v, p[v])));
+                        }
+                        if p[u] > 0 {
+                            let mut q = p;
+                            q[u] -= 1;
+                            faces
+                                .push((index(fine, Component::along(false, v), q), -dual(v, p[v])));
+                        }
+                        if p[v] + 1 < fnodes[v] {
+                            faces
+                                .push((index(fine, Component::along(false, u), p), -dual(u, p[u])));
+                        }
+                        if p[v] > 0 {
+                            let mut q = p;
+                            q[v] -= 1;
+                            faces.push((index(fine, Component::along(false, u), q), dual(u, p[u])));
+                        }
+                        let length = fl[a].h[p[a]];
+                        let mut mass = 0.0;
+                        for (du, dv) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let (Some(cu), Some(cv)) = (p[u].checked_sub(du), p[v].checked_sub(dv))
+                            else {
+                                continue;
+                            };
+                            if cu + 1 >= fnodes[u] || cv + 1 >= fnodes[v] {
+                                continue;
+                            }
+                            let mut c = p;
+                            c[u] = cu;
+                            c[v] = cv;
+                            let volume = fl[0].h[c[0]] * fl[1].h[c[1]] * fl[2].h[c[2]];
+                            mass += eps * volume / 4.0 / (length * length);
+                        }
+                        // The coarse edge along `a` it lies on, and across.
+                        let along = match node_of[a][p[a]] {
+                            Ok(c) => c,
+                            Err((c, _)) => c,
+                        };
+                        let fraction = length / cl[a].h[along];
+                        let weights = |t: usize| -> Vec<(usize, f64)> {
+                            match node_of[t][p[t]] {
+                                Ok(c) => vec![(c, 1.0)],
+                                Err((c, s)) => vec![(c, 1.0 - s), (c + 1, s)],
+                            }
+                        };
+                        let mut sources = Vec::new();
+                        for (n1, w1) in weights(u) {
+                            for (n2, w2) in weights(v) {
+                                let mut at = [0; 3];
+                                at[a] = along;
+                                at[u] = n1;
+                                at[v] = n2;
+                                let e = index(&coarse, Component::along(true, a), at);
+                                let slot = *slot_of
+                                    .get(&e)
+                                    .ok_or("a fine edge of the surface reads no coarse one")?;
+                                let w = w1 * w2;
+                                sources.push((slot, w, fraction * w));
+                            }
+                        }
+                        let total: f64 = sources.iter().map(|s| s.2).sum();
+                        for &(slot, _, weight) in &sources {
+                            surface[slot].factor += mass * weight * total;
+                        }
+                        hanging.push(Hanging {
+                            index: index(fine, Component::along(true, a), p),
+                            faces,
+                            sources,
+                        });
+                    }
+                }
+            }
+        }
+        let dt = fine.dt;
+        for s in &mut surface {
+            let a = (s.index / coarse.layout.size()) % 3;
+            let p = coarse.layout.point(s.index % coarse.layout.size());
+            let length = cl[a].h[p[a] - 1];
+            s.factor = dt / (s.factor * length);
+        }
+        let mut takes: Vec<Vec<(usize, f64)>> = vec![Vec::new(); surface.len()];
+        for (k, h) in hanging.iter().enumerate() {
+            for &(slot, _, weight) in &h.sources {
+                takes[slot].push((k, weight));
+            }
+        }
+        let mut flat_surface = Flat {
+            index: Vec::new(),
+            factor: Vec::new(),
+            faces: Rows::default(),
+            links: Rows::default(),
+        };
+        for (s, takes) in surface.into_iter().zip(takes) {
+            flat_surface.index.push(s.index);
+            flat_surface.factor.push(s.factor);
+            flat_surface.faces.push(s.faces);
+            flat_surface.links.push(takes);
+        }
+        let mut flat_hanging = Flat {
+            index: Vec::new(),
+            factor: Vec::new(),
+            faces: Rows::default(),
+            links: Rows::default(),
+        };
+        for h in hanging {
+            flat_hanging.index.push(h.index);
+            flat_hanging.faces.push(h.faces);
+            flat_hanging
+                .links
+                .push(h.sources.iter().map(|&(slot, w, _)| (slot, w)));
+        }
+        Ok(Self {
+            space: coarse,
+            covered_h,
+            covered_e,
+            surface: flat_surface,
+            hanging: flat_hanging,
+        })
+    }
+
+    pub fn run(&self, general: General) -> OuterRun {
+        OuterRun {
+            fields: Fields::new(&self.space, super::super::fields::Precision::Double),
+            general,
+            walls: self.space.walls.state(),
+            before: vec![0.0; self.surface.index.len()],
+            pull: vec![0.0; self.hanging.index.len()],
+        }
+    }
+
+    /// Steps the coarse H, holding the faces the box covers at 0.
+    pub fn step_h(&self, run: &mut OuterRun) -> Result<(), String> {
+        run.fields
+            .update_h(&self.space, &mut run.general, &mut run.walls, |_| {})?;
+        let coarse = run.fields.doubles_mut();
+        for &i in &self.covered_h {
+            coarse[i] = 0.0;
+        }
+        Ok(())
+    }
+
+    /// Steps the coarse E with the fine H stepped, then sets the fine E of
+    /// the surface from it.
+    pub fn step_e(&self, run: &mut OuterRun, fine: &mut Fields) -> Result<(), String> {
+        let coarse = run.fields.doubles_mut();
+        for (before, &i) in run.before.iter_mut().zip(&self.surface.index) {
+            *before = coarse[i];
+        }
+        run.fields.update_e(&self.space, &mut run.general, |_| {})?;
+        // Each fine edge's faces, as Cᵀ M_ν b there, then the coarse
+        // surface's own update, then the fine surface from it; each pass
+        // in stretches over the threads, which write disjoint points.
+        let pool = &self.space.pool;
+        let tasks = pool.threads().max(1);
+        struct Sums<'a>(&'a Flat, Shared<f64>, &'a odezva_fdtd::pool::Pool, usize);
+        impl Visit for Sums<'_> {
+            type Out = ();
+            fn visit<T: Real>(self, values: &mut [T]) {
+                let Sums(hanging, pull, pool, tasks) = self;
+                let values = &*values;
+                let n = hanging.index.len();
+                pool.run(tasks, &|t| {
+                    for k in t * n / tasks..(t + 1) * n / tasks {
+                        let sum = hanging
+                            .faces
+                            .row(k)
+                            .map(|(i, d)| d * values[i].wide())
+                            .sum();
+                        // SAFETY: each task writes its own stretch of k.
+                        unsafe { *pull.get().add(k) = sum };
+                    }
+                });
+            }
+        }
+        fine.visit(Sums(
+            &self.hanging,
+            Shared(run.pull.as_mut_ptr()),
+            pool,
+            tasks,
+        ));
+        let coarse = run.fields.doubles_mut();
+        let surface = &self.surface;
+        {
+            let (pull, before) = (&run.pull, &run.before);
+            let out = Shared(coarse.as_mut_ptr());
+            let length = coarse.len();
+            let n = surface.index.len();
+            pool.run(tasks, &|t| {
+                // SAFETY: the surface's points are distinct, each written by
+                // one task, and the faces read are H, which no task writes.
+                let coarse = unsafe { std::slice::from_raw_parts(out.get(), length) };
+                for k in t * n / tasks..(t + 1) * n / tasks {
+                    let outside: f64 = surface.faces.row(k).map(|(i, d)| d * coarse[i]).sum();
+                    let inside: f64 = surface.links.row(k).map(|(h, w)| w * pull[h]).sum();
+                    let value = before[k] + surface.factor[k] * (outside + inside);
+                    unsafe { *out.get().add(surface.index[k]) = value };
+                }
+            });
+        }
+        for &i in &self.covered_e {
+            coarse[i] = 0.0;
+        }
+        struct Set<'a>(&'a Outer, &'a [f64], usize);
+        impl Visit for Set<'_> {
+            type Out = ();
+            fn visit<T: Real>(self, values: &mut [T]) {
+                let Set(outer, coarse, tasks) = self;
+                let (hanging, surface) = (&outer.hanging, &outer.surface);
+                let out = Shared(values.as_mut_ptr());
+                let n = hanging.index.len();
+                outer.space.pool.run(tasks, &|t| {
+                    for k in t * n / tasks..(t + 1) * n / tasks {
+                        let value: f64 = hanging
+                            .links
+                            .row(k)
+                            .map(|(slot, w)| w * coarse[surface.index[slot]])
+                            .sum();
+                        // SAFETY: the hanging edges are distinct points.
+                        unsafe { *out.get().add(hanging.index[k]) = T::of(value) };
+                    }
+                });
+            }
+        }
+        fine.visit(Set(self, coarse, tasks));
+        Ok(())
+    }
+
+    pub fn energy(&self, run: &OuterRun) -> f64 {
+        run.fields.energy(&self.space, &run.general)
+    }
+
+    /// Points per step: the coarse grid's, for the log.
+    pub fn points(&self) -> usize {
+        self.space.points()
+    }
+
+    /// The coupling's size, for the log.
+    pub fn describe(&self) -> String {
+        let lines = |space: &Space| {
+            space
+                .lines
+                .iter()
+                .map(|line| line.len().to_string())
+                .collect::<Vec<_>>()
+                .join(" × ")
+        };
+        format!(
+            "coarse lines {}, {} coarse and {} fine edges on the surface",
+            lines(&self.space),
+            self.surface.index.len(),
+            self.hanging.index.len()
+        )
+    }
+}

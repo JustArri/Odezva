@@ -5434,3 +5434,105 @@ fn a_beveled_booleans_operand_faces_lie_on_mesh_lines() {
     let z = real(&mesh.arrays["z"].array.data).to_vec();
     assert!(z.iter().any(|z| (z - 11e-3).abs() < 1e-9), "{z:?}");
 }
+
+/// A dipole of two square conductors, 2 mm across and 36 mm long, fed
+/// across a 4 mm gap in the middle of an open box of 160 × 160 × 200 mm.
+fn fed_dipole() -> Project {
+    let mut project = project_in(
+        ("160", "160", "200"),
+        Boundary::Open,
+        Boundary::Open,
+        ("1", "3"),
+    );
+    for (name, low, high) in [("lower", "62", "98"), ("upper", "102", "138")] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                PEC,
+                cuboid(("79", "79", low), ("81", "81", high)),
+            ))
+            .unwrap();
+    }
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "feed".into(),
+            signal: None,
+            kind: ExcitationKind::DiscretePort {
+                position: point("80", "80", "98"),
+                end: Some(point("80", "80", "102")),
+                modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
+                    polarization: Polarization { angle: "0".into() },
+                }],
+                impedance: Some("50".into()),
+                load: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    project
+}
+
+fn dipole_run(project: &mut Project, ratio: &str) -> Results<Array> {
+    run_setup(
+        project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "20")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+            .with("subgrid_ratio", ratio)
+            .with_diagnostic("mesh"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_subgridded_dipole_matches_as_on_the_fully_fine_grid() {
+    let mut project = fed_dipole();
+    let started = std::time::Instant::now();
+    let fine = dipole_run(&mut project, "0");
+    let fine_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let sub = dipole_run(&mut project, "3");
+    let sub_time = started.elapsed();
+    eprintln!(
+        "notes: {:?}; fully fine cells {}",
+        sub.warnings,
+        mesh_number(&fine, "nodes")
+    );
+    assert!(sub.warnings.iter().any(|w| w.starts_with("subgridded")));
+    let ((frequencies, _, a), (_, _, b)) = (s_matrix(&fine), s_matrix(&sub));
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let dip = |s: &[Complex]| {
+        let k = (0..s.len())
+            .min_by(|&i, &j| s[i].abs().total_cmp(&s[j].abs()))
+            .unwrap();
+        (frequencies[k], s[k].abs())
+    };
+    eprintln!(
+        "S11 apart by up to {worst:.4}; dip fully fine {:?}, subgridded {:?}; {:.1} s against {:.1} s",
+        dip(&a),
+        dip(&b),
+        fine_time.as_secs_f64(),
+        sub_time.as_secs_f64()
+    );
+    assert!(worst < 0.05, "S11 apart by up to {worst}");
+}
+
+#[test]
+fn subgridding_refuses_what_the_coarse_grid_does_not_carry() {
+    let mut project = fed_dipole();
+    plane_wave(&mut project, "90", "0", "0");
+    let error = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d").with("subgrid_ratio", "3"),
+    )
+    .expect_err("a plane wave is refused");
+    assert!(format!("{error:?}").contains("plane waves"), "{error:?}");
+}
