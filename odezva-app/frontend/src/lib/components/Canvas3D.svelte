@@ -1277,6 +1277,8 @@
 
     let down: { x: number; y: number } | null = null;
     let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    /** What the last click hit first, for clicks again to climb from. */
+    let lastHit: number | null = null;
     /** The pick list a held press opened, where it was. */
     let choices = $state<{
         x: number;
@@ -1379,11 +1381,15 @@
         down = null;
         if (moved > 4) return;
         const through = ui.clickThrough(store.id);
-        choose(
-            nodesAt(event.clientX, event.clientY).find(
-                (node) => !through.some((held) => isWithin(details, node.id, held))
-            )
+        const hit = nodesAt(event.clientX, event.clientY).find(
+            (node) => !through.some((held) => isWithin(details, node.id, held))
         );
+        // Clicked again, the same thing gives way to what holds it, in turn,
+        // and after the outermost to itself.
+        const chain = hit ? withParents([hit]) : [];
+        const at = hit?.id === lastHit ? chain.findIndex((node) => node.id === selectedNode) : -1;
+        lastHit = hit?.id ?? null;
+        choose(chain[(at + 1) % Math.max(chain.length, 1)]);
     }
 </script>
 
