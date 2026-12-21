@@ -231,3 +231,68 @@ fn a_box_refined_by_one_is_the_coarse_grid_and_by_three_keeps_the_mode() {
     assert!((three - exact).abs() < 2e-3 * exact);
     assert!((one - exact).abs() < 2e-3 * exact);
 }
+
+/// The subgridded cavity stepped locally at `fraction` of the coarse grid's
+/// own limit, `substeps` fine steps in each: the kept energies and E_z at a
+/// coarse probe.
+fn local_run(fraction: f64, substeps: usize, time: f64) -> (Vec<f64>, Vec<f64>, f64) {
+    let mut grid = subgrid();
+    let dt = fraction * courant(&plain(1));
+    seed(&mut grid.coarse);
+    seed(&mut grid.fine);
+    grid.interpolate();
+    let mut local = grid.local(dt, substeps);
+    let probe = grid.coarse.node([2, 2, 4]);
+    let steps = (time / dt) as usize;
+    let (mut energies, mut signal) = (Vec::new(), Vec::new());
+    for _ in 0..steps {
+        energies.push(grid.step_local(&mut local));
+        signal.push(grid.coarse.e[2][probe]);
+    }
+    (energies, signal, dt)
+}
+
+#[test]
+fn local_time_steps_keep_the_energy() {
+    for (fraction, substeps) in [(0.99, 3), (0.7, 3), (0.95, 4)] {
+        let (energies, _, _) = local_run(fraction, substeps, 4e-9);
+        let first = energies[0];
+        let worst = energies
+            .iter()
+            .map(|e| (e - first).abs() / first)
+            .fold(0.0, f64::max);
+        eprintln!(
+            "{fraction} × the coarse limit, {substeps} substeps: {} steps, energy off by {worst:.1e}",
+            energies.len()
+        );
+        assert!(worst < 1e-9, "{worst}");
+    }
+}
+
+#[test]
+fn local_time_steps_keep_the_loaded_cavitys_resonance() {
+    let time = 3e-9;
+    let fine = resonance_plain(3, time);
+    let mut grid = subgrid();
+    let lambda = grid.largest_eigenvalue(300);
+    let dt = 0.95 * 2.0 / (lambda * 1.02).sqrt();
+    seed(&mut grid.coarse);
+    seed(&mut grid.fine);
+    grid.interpolate();
+    let probe = grid.coarse.node([2, 2, 4]);
+    let mut signal = Vec::new();
+    for _ in 0..(time / dt) as usize {
+        grid.step(dt);
+        signal.push(grid.coarse.e[2][probe]);
+    }
+    let global = peak(&signal, dt, 5e9, 12e9);
+    let (_, signal, dt) = local_run(0.95, 3, time);
+    let local = peak(&signal, dt, 5e9, 12e9);
+    eprintln!(
+        "lowest resonance: fine {:.4} GHz, subgridded {:.4} GHz, with local steps {:.4} GHz",
+        fine / 1e9,
+        global / 1e9,
+        local / 1e9
+    );
+    assert!((local - global).abs() < 1e-3 * global);
+}

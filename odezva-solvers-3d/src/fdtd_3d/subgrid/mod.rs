@@ -20,6 +20,7 @@
 use odezva_fdtd::medium::{EPS_0, MU_0};
 
 pub(super) mod coupling;
+mod local;
 mod place;
 #[cfg(test)]
 mod tests;
