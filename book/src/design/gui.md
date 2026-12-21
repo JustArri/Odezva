@@ -53,7 +53,7 @@ can wrap the same build later if a desktop app is wanted.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ Odezva   [Slab ×] [Filter ×] [+]            dirty ● [Update model]   │  project tabs
+│ Odezva   [Slab ×] [Filter ×] [+]            dirty ● [Check project]  │  project tabs
 ├──────────────┬───────────────────────────────────────────────────────┤
 │ Project      │  geometry view: z strip with objects (material         │
 │ Materials    │  colors), padding, boundaries, ports, plane waves,    │
@@ -73,7 +73,7 @@ can wrap the same build later if a desktop app is wanted.
 - **Several open projects** as tabs; a start page lists saved projects
   (open, create, delete) and open ones.
 - **Dirty workflow:** edits mark the project dirty; the model (issues,
-  values the geometry view draws) changes only on **Update model**, as the
+  values the geometry view draws) changes only on **Check project** (updating the model), as the
   API does. The tab shows the state.
 - **Expression fields:** one input component for every expression: the
   source text, the evaluated value with its unit (project units), and the
@@ -193,7 +193,7 @@ other addresses). `bun run check` and
   or the list; a folder renames by its path, so a rename can also move it.
 - **Close** asks whether to save first; the API cannot tell whether a
   project has unsaved edits, so the GUI always asks.
-- **Update model** switches the bottom panel to *Issues*. Issues of an
+- **Check project** (updating the model) switches the bottom panel to *Issues*. Issues of an
   outdated model stay, marked as such.
 - Generated response types include error statuses; `ok()` narrows them to
   the success variants, which `apiFetch` guarantees.

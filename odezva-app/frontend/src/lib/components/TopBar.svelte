@@ -52,7 +52,7 @@
                     {#if project.dirty}
                         <span
                             class="bg-accent size-1.5 shrink-0 rounded-full"
-                            title="Edits not in the model yet">
+                            title="Edits not checked yet">
                         </span>
                     {/if}
                 </a>

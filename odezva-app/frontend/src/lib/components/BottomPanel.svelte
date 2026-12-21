@@ -154,7 +154,7 @@
             ]}>
             {#if ui.bottomTab === 'issues'}
                 {#if store.model == null}
-                    <p class="text-muted">Update the model to check the project.</p>
+                    <p class="text-muted">Check the project to see its issues.</p>
                 {:else if issues.length === 0}
                     <p class="text-muted">
                         No issues{store.dirty

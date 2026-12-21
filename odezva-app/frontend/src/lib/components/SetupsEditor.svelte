@@ -882,7 +882,7 @@
                 {/if}
 
                 {#if store.dirty || !store.model}
-                    <p class="text-faint text-xs">Issues show after Update model.</p>
+                    <p class="text-faint text-xs">Issues show after Check project.</p>
                 {/if}
             </div>
         {:else}
