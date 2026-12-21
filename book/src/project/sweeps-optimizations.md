@@ -132,7 +132,9 @@ For example, a 2D monopole over a ground strip, its arm an 8 × 8 mask of
 by side) meandered the arm and moved the resonance to 3.15 GHz, with
 S11 from −11 to −5 dB over the band. A 2D discrete port's impedance
 holds for 1 m along y, so the port here is 0.025 Ω: the arm's radiation
-resistance over that length.
+resistance over that length. Another 2,000 points from that mask lowered
+the cost by under 3 %, so the arm's bandwidth, rather than the search,
+is likely what keeps the band's edges above −10 dB.
 
 In the GUI, **Duplicate** copies an optimization, and **Copy** and
 **Paste** beside it, and beside its parameters and goals, carry them as
