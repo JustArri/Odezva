@@ -140,6 +140,20 @@ export function formatNumber(value: number): string {
 }
 
 /**
+ * A parameter's value at a point, as `formatValue` shows numbers; an
+ * expression as it is.
+ */
+export function formatPoint(value: string): string {
+    const number = Number(value.trim());
+    return value.trim() !== '' && Number.isFinite(number) ? formatValue(number) : value;
+}
+
+/** A point's values: `a = 10.02, b = 6.771`. */
+export function pointLabel(values: { parameter: string; value: string }[]): string {
+    return values.map((value) => `${value.parameter} = ${formatPoint(value.value)}`).join(', ');
+}
+
+/**
  * A computed value as results show it: `digits` significant digits, trailing zeros dropped,
  * a true minus sign, and an exponent only past 10⁵ or below 10⁻³. Values the user typed keep
  * `formatNumber`, which loses nothing.

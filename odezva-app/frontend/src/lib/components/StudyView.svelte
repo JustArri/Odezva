@@ -13,7 +13,7 @@
     } from '$lib/state/jobs.svelte';
     import { grouped } from '$lib/state/history.svelte';
     import { ask } from '$lib/state/dialog.svelte';
-    import { formatValue } from '$lib/units';
+    import { formatPoint, formatValue } from '$lib/units';
     import Plot from './Plot.svelte';
 
     let { job, store }: { job: Job; store: ProjectStore } = $props();
@@ -270,7 +270,11 @@
                 <h4 class="eyebrow">Best point (#{study.best! + 1})</h4>
                 <ul class="text-xs">
                     {#each best.values as value (value.parameter)}
-                        <li><span class="font-mono">{value.parameter} = {value.value}</span></li>
+                        <li>
+                            <span class="font-mono" title={value.value}>
+                                {value.parameter} = {formatPoint(value.value)}
+                            </span>
+                        </li>
                     {/each}
                 </ul>
                 {#if best.verified?.report}
@@ -449,7 +453,9 @@
                             <tr class={index === study.best ? 'text-accent' : ''}>
                                 <td>{index + 1}</td>
                                 {#each evaluation.values as value (value.parameter)}
-                                    <td class="px-1 font-mono">{value.value}</td>
+                                    <td class="px-1 text-right font-mono" title={value.value}>
+                                        {formatPoint(value.value)}
+                                    </td>
                                 {/each}
                                 <td
                                     class="tabular-nums"

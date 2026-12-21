@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { pointLabel as valuesLabel } from '$lib/units';
     import { terminalLabel } from '$lib/excitations';
     import { goto } from '$app/navigation';
     import { page } from '$app/state';
@@ -102,8 +103,7 @@
     /** Whether an entry is listed: in a sweep job, the chosen point's. */
     const listed = (entry: { point?: number | null }) =>
         points.length === 0 || entry.point === point;
-    const pointLabel = (index: number) =>
-        (points[index] ?? []).map((value) => `${value.parameter} = ${value.value}`).join(', ');
+    const pointLabel = (index: number) => valuesLabel(points[index] ?? []);
     /** The first listed result or diagnostic, for a newly chosen point. */
     function showPoint(at: number) {
         const first = results?.outputs.findIndex((entry) => entry.point === at) ?? -1;

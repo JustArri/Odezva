@@ -278,7 +278,8 @@ excitations, and an optimization run its points (*Point n*, or
 theirs (*Pass n*); the chevron
 before a job shows or hides its parts, hidden at first. A job's details
 panel takes the width the forms do, dragged at its edge; its results list
-each output once, with how many points a sweep's or study's holds. The Jobs panel shows queued and running jobs with their progress;
+each output once, with how many points a sweep's or study's holds. Point values show four significant digits, as plots do, the exact value
+on hover. The Jobs panel shows queued and running jobs with their progress;
 jobs whose project has changed since are marked *outdated*. **Combine**
 on a finished job opens a table of the terminals it solved, each with an
 amplitude and a delay, and queues their

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { pointLabel } from '$lib/units';
     import { terminalLabel } from '$lib/excitations';
     import Icon from '@iconify/svelte';
     import square from '@iconify-icons/lucide/square';
@@ -416,12 +417,14 @@
                                     {#if job.combination}
                                         combined from {shortId(job.combination.source)}
                                     {:else if job.part_of && job.values?.length}
-                                        <span class="font-mono">
-                                            {job.values
+                                        <span
+                                            class="font-mono"
+                                            title={job.values
                                                 .map(
                                                     (value) => `${value.parameter} = ${value.value}`
                                                 )
-                                                .join(', ')}
+                                                .join(', ')}>
+                                            {pointLabel(job.values)}
                                         </span>
                                     {:else if job.part_of && job.excitations}
                                         {job.excitations.length === 1
@@ -508,7 +511,7 @@
 
     <PaneResizer pane="form" />
     <aside
-        class="border-line shrink-0 overflow-auto border-l"
+        class="border-line max-w-[50%] shrink-0 overflow-auto border-l"
         style:width="{ui.formWidth}px"
         aria-label="Job details">
         {#if selectedJob}

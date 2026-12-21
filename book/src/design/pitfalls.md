@@ -841,3 +841,14 @@ fill: `fixed_mesh_lines` keeps them as they are, adds the breakpoints,
 and fills only cells larger than the targets allow, so the start's
 values give back the start's mesh exactly (tested in the grid and the 3D
 mesher).
+
+## A job spec field lost on the way to a solver program
+
+The fixed mesh's `mesh_lines` passed every test, yet a live optimization
+meshed its points as usual. A job service does not forward the job spec
+to a solver program: it sends one rebuilt from the solver input
+(`SpecRef` in the worker), field by field, and the new field was not
+among them. Tests run solvers in the same process, which never crosses
+that boundary. A field a solver reads from the spec goes into `SpecRef`
+too, and a worker test checks that what a program reads keeps the mesh
+lines.
