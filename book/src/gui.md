@@ -107,7 +107,9 @@ and blue z, each lettered at its tip.
   substrate's face, the smaller one is picked. A click on empty space
   clears the selection. Where
   things overlap, press and hold still for a moment: a list of every node
-  under the pointer, nearest first, opens to pick from (Escape closes it).
+  under the pointer, nearest first, each followed by the groups, mirrors,
+  arrays, booleans and other nodes that hold it, opens to pick from
+  (Escape closes it).
 - *Focus* (the crosshair), or **F**, turns the view about the selection:
   it moves the point the view turns about to the selection's middle,
   keeping the distance and the direction. An operand, drawn only as part
