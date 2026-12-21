@@ -18,7 +18,7 @@
 //!   [`PortModesAnswer`].
 
 use crate::jobs::{
-    BandSlice, JobSpec, Progress,
+    BandSlice, JobSpec, MeshLines, Progress,
     results::{Array, ArrayRef, DiagnosticResult, Results},
     solver::{
         Mesher, RunContext, Solver, SolverError, SolverInput, mesh_job, port_modes_job, run_job,
@@ -91,6 +91,8 @@ struct SpecRef<'a> {
     excitations: Option<&'a [ExcitationId]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     band: Option<BandSlice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesh_lines: Option<&'a MeshLines>,
 }
 
 /// A line that cancels a running job.
@@ -347,6 +349,7 @@ impl ProcessSolver {
             setup: input.setup.id,
             excitations: input.part,
             band: input.band,
+            mesh_lines: input.mesh_lines,
         };
         if let Err(error) = write_line(&mut stdin, &spec) {
             // It ended before reading the job, which its status tells.
@@ -535,5 +538,41 @@ impl Mesher for ProcessMesher {
             Ok(MeshAnswer::Failed(error)) => Err(failed(error)),
             Err(error) => Err(failed(format!("the worker answered no mesh: {error}"))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use odezva_core::data::{
+        domain::Dimension,
+        units::{Interval, Units},
+    };
+
+    /// What a solver program reads is a job spec with every field the job
+    /// service's solver input carries, the kept mesh lines too.
+    #[test]
+    fn the_spec_a_solver_program_reads_keeps_the_mesh_lines() {
+        let project = Project::new(
+            "spec".into(),
+            Dimension::One,
+            Units::default(),
+            Interval::new("1".into(), "10".into()),
+        )
+        .unwrap();
+        let lines = MeshLines {
+            x: Vec::new(),
+            y: Vec::new(),
+            z: vec![0.0, 0.5, 1.0],
+        };
+        let sent = SpecRef {
+            project: &project,
+            setup: SetupId(0),
+            excitations: None,
+            band: None,
+            mesh_lines: Some(&lines),
+        };
+        let read: JobSpec = serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();
+        assert_eq!(read.mesh_lines, Some(lines));
     }
 }
