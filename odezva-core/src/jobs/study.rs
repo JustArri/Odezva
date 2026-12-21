@@ -73,6 +73,10 @@ pub struct Search {
     pub algorithm: Algorithm,
     /// The parameters it varies, between their bounds.
     pub parameters: Vec<OptimizedParameter>,
+    /// The masks it varies, after the parameters: one coordinate per free
+    /// cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<SearchedMask>,
     /// CMA-ES's population; by default 4 + 3 ln n.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<usize>,
@@ -86,44 +90,120 @@ pub struct Search {
     pub seed: u64,
 }
 
+/// A mask a search varies, every free cell a coordinate.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchedMask {
+    pub mask: String,
+    pub levels: u32,
+    /// Where it starts: one character per free cell, as the mask's value.
+    pub start: String,
+}
+
+impl SearchedMask {
+    fn free(&self) -> usize {
+        self.start.chars().count()
+    }
+}
+
 impl Search {
-    /// A point of the unit box as parameter values.
+    /// The coordinates of its points: the parameters', then the masks'
+    /// cells.
+    pub fn dimension(&self) -> usize {
+        self.parameters.len() + self.masks.iter().map(SearchedMask::free).sum::<usize>()
+    }
+
+    /// Each coordinate's states: `None` for a parameter's, a mask's levels
+    /// for its cells'.
+    pub fn levels(&self) -> Vec<Option<u32>> {
+        let mut levels = vec![None; self.parameters.len()];
+        for mask in &self.masks {
+            levels.extend(std::iter::repeat_n(Some(mask.levels), mask.free()));
+        }
+        levels
+    }
+
+    /// A point of the unit box as parameter and mask values.
     pub fn values(&self, point: &[f64]) -> Vec<ParameterValue> {
-        self.parameters
+        let mut values: Vec<ParameterValue> = self
+            .parameters
             .iter()
             .zip(point)
             .map(|(parameter, u)| ParameterValue {
                 parameter: parameter.parameter.clone(),
                 value: format!("{}", parameter.min + u * (parameter.max - parameter.min)),
             })
-            .collect()
+            .collect();
+        let mut cells = point.iter().skip(self.parameters.len());
+        for mask in &self.masks {
+            let value = (&mut cells)
+                .take(mask.free())
+                .map(|&t| {
+                    crate::data::mask::state_char(crate::jobs::optimize::coordinate_state(
+                        t,
+                        mask.levels,
+                    ))
+                })
+                .collect();
+            values.push(ParameterValue {
+                parameter: mask.mask.clone(),
+                value,
+            });
+        }
+        values
     }
 
-    /// Parameter values as a point of the unit box; `None` unless they give
-    /// every varied parameter a number (others they give are left out).
+    /// Values as a point of the unit box; `None` unless they give every
+    /// varied parameter a number and every mask a value of its size
+    /// (others they give are left out).
     pub fn point(&self, values: &[ParameterValue]) -> Option<Vec<f64>> {
-        self.parameters
+        let find = |name: &str| values.iter().find(|value| value.parameter == name);
+        let mut point: Vec<f64> = self
+            .parameters
             .iter()
             .map(|parameter| {
-                let value = values
-                    .iter()
-                    .find(|value| value.parameter == parameter.parameter)?;
-                let number: f64 = value.value.trim().parse().ok()?;
+                let number: f64 = find(&parameter.parameter)?.value.trim().parse().ok()?;
                 Some((number - parameter.min) / (parameter.max - parameter.min))
             })
-            .collect()
+            .collect::<Option<_>>()?;
+        for mask in &self.masks {
+            let cells: Vec<f64> = find(&mask.mask)?
+                .value
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| {
+                    let state = c.to_digit(crate::data::mask::MAX_LEVELS)?;
+                    (state < mask.levels)
+                        .then(|| crate::jobs::optimize::state_coordinate(state, mask.levels))
+                })
+                .collect::<Option<_>>()?;
+            if cells.len() != mask.free() {
+                return None;
+            }
+            point.extend(cells);
+        }
+        Some(point)
     }
 
-    /// The start in the unit box: each parameter's own, or its middle.
+    /// The start in the unit box: each parameter's own, or its middle,
+    /// and each mask's.
     pub fn start(&self) -> Vec<f64> {
-        self.parameters
+        let mut start: Vec<f64> = self
+            .parameters
             .iter()
             .map(|parameter| {
                 parameter.start.map_or(0.5, |start| {
                     (start - parameter.min) / (parameter.max - parameter.min)
                 })
             })
-            .collect()
+            .collect();
+        for mask in &self.masks {
+            start.extend(mask.start.chars().map(|c| {
+                let state = c.to_digit(crate::data::mask::MAX_LEVELS).unwrap_or(0);
+                crate::jobs::optimize::state_coordinate(state.min(mask.levels - 1), mask.levels)
+            }));
+        }
+        start
     }
 }
 
@@ -151,7 +231,7 @@ impl StudySpec {
             spec: JobSpec::new(project, optimization.setup, project_id)?,
             goals: Self::goals(project, optimization),
             budget: Some(optimization.budget),
-            search: Self::search(optimization),
+            search: Self::search(project, optimization),
             verify: match &optimization.verify {
                 Some(verify) => Some(VerifySpec {
                     spec: JobSpec::new(project, verify.setup, project_id)?,
@@ -175,12 +255,25 @@ impl StudySpec {
     }
 
     /// How `optimization`'s algorithm searches, unless the client drives.
-    pub fn search(optimization: &Optimization) -> Option<Search> {
+    /// Its masks start at their values in `project`.
+    pub fn search(project: &Project, optimization: &Optimization) -> Option<Search> {
         match optimization.drive {
             Drive::External => None,
             drive => Some(Search {
                 algorithm: optimization.algorithm,
                 parameters: optimization.parameters.clone(),
+                masks: optimization
+                    .masks
+                    .iter()
+                    .filter_map(|varied| {
+                        let (_, mask) = project.definition().masks.by_name(&varied.mask)?;
+                        Some(SearchedMask {
+                            mask: mask.name.clone(),
+                            levels: mask.levels,
+                            start: mask.value.clone(),
+                        })
+                    })
+                    .collect(),
                 batch: optimization.batch,
                 tolerance: optimization.tolerance,
                 assisted: drive == Drive::Assisted,

@@ -270,11 +270,28 @@ impl JobSpec {
             {
                 return Err(refuse(format!("`{}` is given twice", entry.parameter)));
             }
+            if let Some((mask, _)) = project.definition().masks.by_name(&entry.parameter) {
+                project
+                    .update_mask(
+                        mask,
+                        crate::data::mask::MaskPatch {
+                            value: Some(entry.value.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|error| refuse(format!("`{}`: {error}", entry.parameter)))?;
+                continue;
+            }
             let id = project
                 .definition()
                 .expressions
                 .parameter_id(&entry.parameter)
-                .ok_or_else(|| refuse(format!("there is no parameter `{}`", entry.parameter)))?;
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "there is no parameter or mask `{}`",
+                        entry.parameter
+                    ))
+                })?;
             project
                 .update_parameter(
                     id,

@@ -108,13 +108,27 @@ export type Body =
 /** A body the model fills, under the object or boolean that fills it. */
 export type Drawn = { node: ObjectInfo | BooleanInfo; body: Body };
 
+/** The copies masked arrays leave out, by array id: their indices as JSON. */
+function absentCopies(details: ProjectDetails): Map<number, Set<string>> {
+    const absent = new Map<number, Set<string>>();
+    for (const array of details.cell_states ?? []) {
+        if (!array.absent) continue;
+        const left = array.copies.filter((copy) => copy.state === 0);
+        absent.set(array.id, new Set(left.map((copy) => JSON.stringify(copy.index))));
+    }
+    return absent;
+}
+
 /**
  * What the model fills, in its order, the later in front: each enabled
  * object or boolean not inside a boolean, as the editor's model flattens
- * the tree. A boolean with nothing to combine is left out.
+ * the tree. A boolean with nothing to combine is left out. With `ghosts`,
+ * instead what the copies a mask leaves out would fill, each copy's
+ * bodies apart; not those inside a boolean.
  */
-export function drawnBodies(details: ProjectDetails): Drawn[] {
+export function drawnBodies(details: ProjectDetails, ghosts = false): Drawn[] {
     const limit = details.geometry.length;
+    const absent = absentCopies(details);
     const swaps = copySwaps(details);
     /** The details as copy `path` sees them: its graded nodes' fields for it. */
     const forCopy = (d: ProjectDetails, path: number[][]): ProjectDetails => {
@@ -133,8 +147,11 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
         worldCopies(node, holderWorld3(d, node.id))?.map(({ index, map }) => ({
             map,
             path: [...path, index],
-            d: forCopy(d, [...path, index])
-        })) ?? [{ map: null, path, d }];
+            d: forCopy(d, [...path, index]),
+            absent: absent.get(node.id)?.has(JSON.stringify(index)) ?? false
+        })) ?? [{ map: null, path, d, absent: false }];
+    const present = (d: ProjectDetails, node: CopyInfo, path: number[][]) =>
+        copiesOf(d, node, path).filter((copy) => !copy.absent);
     const leaf = (d: ProjectDetails, object: ObjectInfo): Body =>
         d === details ? { kind: 'object', object } : { kind: 'object', object, details: d };
     const operands = (
@@ -150,7 +167,7 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
                   if (!child.enabled || isConductor(child) || isMesh(child)) return [];
                   if (isObject(child)) return [leaf(d, child)];
                   const inner = isCopying(child)
-                      ? copiesOf(d, child, path).flatMap((copy) =>
+                      ? present(d, child, path).flatMap((copy) =>
                             operands(copy.d, child.id, depth + 1, copy.path).map((body) =>
                                 copied(body, copy.map)
                             )
@@ -164,22 +181,34 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
         d: ProjectDetails,
         parent: number | null,
         depth: number,
-        path: number[][]
+        path: number[][],
+        ghost = false
     ): Drawn[] => {
         const result: Drawn[] = [];
         if (depth > limit) return result;
         for (const child of children(d, parent)) {
             if (!child.enabled || isConductor(child) || isMesh(child)) continue;
-            if (isObject(child)) result.push({ node: child, body: leaf(d, child) });
-            else if (child.kind === 'group') result.push(...visit(d, child.id, depth + 1, path));
-            else if (isCopying(child)) {
+            if (isObject(child)) {
+                if (!ghost) result.push({ node: child, body: leaf(d, child) });
+            } else if (child.kind === 'group')
+                result.push(...visit(d, child.id, depth + 1, path, ghost));
+            else if (isCopying(child) && ghost) {
+                // Left-out copies' bodies, and those left out deeper in the others.
+                for (const copy of copiesOf(d, child, path))
+                    result.push(
+                        ...visit(copy.d, child.id, depth + 1, copy.path, !copy.absent).map(
+                            (drawn) => ({ ...drawn, body: copied(drawn.body, copy.map) })
+                        )
+                    );
+            } else if (isCopying(child)) {
                 // Each body inside as one union of its copies, as the model has it.
-                const copies = copiesOf(d, child, path).map((copy) =>
+                const copies = present(d, child, path).map((copy) =>
                     visit(copy.d, child.id, depth + 1, copy.path).map((drawn) => ({
                         ...drawn,
                         body: copied(drawn.body, copy.map)
                     }))
                 );
+                if (!copies.length) continue;
                 if (copies.length === 1) {
                     result.push(...copies[0]);
                     continue;
@@ -195,7 +224,7 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
                         }
                     });
                 }
-            } else {
+            } else if (!ghost) {
                 const inner = operands(d, child.id, depth + 1, path);
                 if (!inner.length || (child.operation === 'subtract' && !isFirst(d, child, inner)))
                     continue;
@@ -219,7 +248,7 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
         const id = inner[0].kind === 'object' ? inner[0].object.id : inner[0].node.id;
         return id === first.id;
     };
-    return visit(details, null, 0, []);
+    return visit(details, null, 0, [], ghosts);
 }
 
 /**

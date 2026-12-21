@@ -13,6 +13,7 @@ use odezva_core::{
         element::ElementInfo,
         excitation::ExcitationInfo,
         field::{ExprInfo, Quantity},
+        mask::MaskInfo,
         material::MaterialInfo,
         node::{NodeCopies, NodeInfo},
         optimization::OptimizationInfo,
@@ -110,11 +111,16 @@ pub struct ProjectDetails {
     /// as `GET /geometry/copies` gives them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub graded_copies: Vec<NodeCopies>,
+    /// Each array whose cells have states, with every copy's state, as
+    /// `GET /geometry/cells` gives them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_states: Vec<odezva_core::data::node::ArrayCells>,
     pub elements: Vec<ElementInfo>,
     pub signals: Vec<SignalInfo>,
     pub excitations: Vec<ExcitationInfo>,
     pub outputs: Vec<OutputInfo>,
     pub setups: Vec<SetupInfo>,
+    pub masks: Vec<MaskInfo>,
     pub sweeps: Vec<SweepInfo>,
     pub optimizations: Vec<OptimizationInfo>,
 }
@@ -257,11 +263,13 @@ async fn project(
         domain: project.domain(),
         geometry: project.geometry(),
         graded_copies: project.graded_copies(),
+        cell_states: project.cell_states(),
         elements: project.elements(),
         signals: project.signals(),
         excitations: project.excitations(),
         outputs: project.outputs(),
         setups: project.setups(),
+        masks: project.masks(),
         sweeps: project.sweeps(),
         optimizations: project.optimizations(),
     }))

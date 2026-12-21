@@ -41,6 +41,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(geometry_tags))
         .routes(routes!(set_tag_enabled))
         .routes(routes!(geometry_copies))
+        .routes(routes!(geometry_cells))
         .routes(routes!(edit_geometry))
         .routes(routes!(content_at))
         .routes(routes!(anchor_points))
@@ -288,6 +289,25 @@ async fn geometry_copies(
 ) -> ApiResult<Json<Vec<NodeCopies>>> {
     let project = get_project(&state, project_id).await?;
     Ok(Json(project.read().await.graded_copies()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/cells",
+    params(ProjectPath),
+    description = "The arrays whose cells have states, from a mask or a state expression: every copy's index along the steps and its state, and whether state 0 is left out. \
+        Arrays whose copies or states have no value yet are left out.",
+    responses(
+        (status = OK, body = Vec<odezva_core::data::node::ArrayCells>, description = "The arrays, by id"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn geometry_cells(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<Vec<odezva_core::data::node::ArrayCells>>> {
+    let project = get_project(&state, project_id).await?;
+    Ok(Json(project.read().await.cell_states()))
 }
 
 //--------------------------------------------------------------------------------------------------

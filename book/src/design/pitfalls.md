@@ -868,3 +868,12 @@ locks are always taken in the same order.
 A click handler on a chart's container saw nothing: uPlot handles
 clicks on its overlay and stops them there. Handlers of clicks on a
 chart listen in the capture phase.
+
+## A blank geometry view over a masked array
+
+The geometry view stopped at "Loading…" with a Svelte
+`each_key_duplicate` error once a mask left copies out. The outlines of
+left-out copies were keyed by their node and their place in its body,
+but every left-out copy is a body of its own with the same node, so
+the keys repeated. Each outline's key now holds its body's place in
+the list too.

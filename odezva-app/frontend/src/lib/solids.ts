@@ -406,13 +406,14 @@ export type PlacedBody = {
 /**
  * The bodies the model fills, in its order, the tree's; those whose fields
  * have values. `solids` reads an object's shape: the 2D projects' as an
- * extrusion.
+ * extrusion. With `ghosts`, those of the copies a mask leaves out.
  */
 export function placedBodies(
     details: ProjectDetails,
-    solids: (object: ObjectInfo) => Solid | null = (object) => solid(object.shape)
+    solids: (object: ObjectInfo) => Solid | null = (object) => solid(object.shape),
+    ghosts = false
 ): PlacedBody[] {
-    return drawnBodies(details).flatMap(({ node, body }) => {
+    return drawnBodies(details, ghosts).flatMap(({ node, body }) => {
         const material = node.material ?? null;
         const tree = (inner: Body): SolidTree | null => {
             if (inner.kind === 'object') {

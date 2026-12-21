@@ -99,10 +99,42 @@ pub struct Model {
     /// run.
     #[serde(default = "Vec::new")]
     pub warnings: Vec<ModelIssue>,
+    /// Where masked arrays' objects and sheets would have faces with every
+    /// cell there, in its top state: meshers put lines there too, so a
+    /// cell turning on or off does not move the mesh.
+    #[serde(default, skip_serializing_if = "MaskPlanes::is_empty")]
+    pub mask_planes: MaskPlanes,
     /// Problems with each setup's own fields. What its solver does not
     /// support, the job service checks against the solver. One entry per
     /// setup, in id order.
     pub setup_issues: Vec<SetupIssues>,
+}
+
+/// Positions along x, y and z, in meters, sorted, each once.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MaskPlanes {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x: Vec<Real>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub y: Vec<Real>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub z: Vec<Real>,
+}
+
+impl MaskPlanes {
+    pub fn is_empty(&self) -> bool {
+        self.x.is_empty() && self.y.is_empty() && self.z.is_empty()
+    }
+
+    /// Those along axis `axis`: 0 for x, 1 for y, 2 for z.
+    pub fn along(&self, axis: usize) -> &[Real] {
+        match axis {
+            0 => &self.x,
+            1 => &self.y,
+            _ => &self.z,
+        }
+    }
 }
 
 /// A setup with its settings in project units.
@@ -450,6 +482,13 @@ pub struct ModelCopy {
     /// Its place: per direction in an array, one number otherwise.
     pub index: Vec<usize>,
     pub map: Affine,
+    /// Its state in a masked array, `$m`; a copy left out is not listed.
+    #[serde(default, skip_serializing_if = "is_zero_state")]
+    pub state: u32,
+}
+
+fn is_zero_state(state: &u32) -> bool {
+    *state == 0
 }
 
 /// A body's points: a shape where it is, or a combination of bodies.
@@ -1054,6 +1093,13 @@ impl Model {
     /// The model as if the entities `left_out` lists (resolved, so groups'
     /// contents are listed too) were not in the project.
     fn build_without(revision: u64, definition: &ProjectDefinition, left_out: &Disabled) -> Self {
+        let mut model = Self::build_unmasked(revision, definition, left_out);
+        model.mask_planes = mask_planes(definition, left_out);
+        model
+    }
+
+    /// The model, without its mask planes.
+    fn build_unmasked(revision: u64, definition: &ProjectDefinition, left_out: &Disabled) -> Self {
         let ProjectDefinition {
             units,
             frequencies_of_interest,
@@ -1639,6 +1685,7 @@ impl Model {
             setup_issues,
             issues,
             warnings,
+            mask_planes: MaskPlanes::default(),
         }
     }
 }
@@ -1675,6 +1722,261 @@ fn dedup_from<T: PartialEq>(list: &mut Vec<T>, start: usize) {
 
 /// Notes the copy nodes whose indices fields of `target` read, and warns of
 /// indices read where no copy node sets them.
+/// The faces of the objects and sheets in arrays with cells, as the model
+/// would have them with every cell there in its top state.
+fn mask_planes(definition: &ProjectDefinition, left_out: &Disabled) -> MaskPlanes {
+    let nodes = &definition.geometry;
+    let masked: Vec<NodeId> = nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.enabled() && matches!(node.kind(), NodeKind::Array { cells: Some(_), .. })
+        })
+        .map(|(id, _)| id)
+        .collect();
+    if masked.is_empty() {
+        return MaskPlanes::default();
+    }
+    let mut full = definition.clone();
+    for &id in &masked {
+        let node = full.geometry.items.get_mut(id).expect("listed");
+        if let Some(cells) = node.cells_mut() {
+            cells.absent = false;
+            if let Some(name) = &cells.mask
+                && let Some((mask_id, mask)) = full.masks.by_name(name)
+            {
+                let top = crate::data::mask::Mask::full(
+                    &mask.name,
+                    mask.size.clone(),
+                    mask.levels,
+                    mask.symmetry,
+                );
+                *full.masks.items.get_mut(mask_id).expect("found") = top;
+            }
+        }
+    }
+    let model = Model::build_unmasked(0, &full, left_out);
+    let dimension = definition.domain.dimension();
+    let inside = |id: NodeId| {
+        nodes
+            .ancestors(Some(id))
+            .iter()
+            .any(|outer| masked.contains(outer))
+    };
+    let mut planes = MaskPlanes::default();
+    let mut add = |bounds: crate::data::geometry::Bounds| {
+        for (axis, list) in [
+            (Axis::X, &mut planes.x),
+            (Axis::Y, &mut planes.y),
+            (Axis::Z, &mut planes.z),
+        ] {
+            if let Some(span) = bounds.along(axis) {
+                list.extend([span.start, span.end]);
+            }
+        }
+    };
+    fn leaves(outline: &Outline) -> Vec<&Outline> {
+        match outline {
+            Outline::Boolean { operands, .. } => operands.iter().flat_map(leaves).collect(),
+            Outline::Beveled { inner, .. } => leaves(inner),
+            _ => vec![outline],
+        }
+    }
+    for object in model.geometry.iter().filter(|object| inside(object.id)) {
+        if let Some(outline) = object.outline(dimension) {
+            for leaf in leaves(&outline) {
+                add(leaf.bounds());
+            }
+        }
+    }
+    for sheet in model.sheets.iter().filter(|sheet| inside(sheet.id)) {
+        if let Some(outline) = sheet.outline(dimension) {
+            add(outline.bounds());
+        }
+    }
+    for list in [&mut planes.x, &mut planes.y, &mut planes.z] {
+        list.retain(|value| value.is_finite());
+        list.sort_by(Real::total_cmp);
+        list.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * b.abs().max(1e-9));
+    }
+    planes
+}
+
+/// Where present copies of a lattice meet only at a corner, their side
+/// neighbors absent: each such contact of `placed` (copies by their index
+/// in the array, and where they are) as a box `width` across in the
+/// contact's directions, spanning the contact along the others.
+fn corner_boxes(
+    placed: &[(Vec<usize>, Body)],
+    dimension: crate::data::domain::Dimension,
+    width: Real,
+) -> Vec<Shape<ExpressionValue>> {
+    let spans: std::collections::HashMap<Vec<usize>, [Option<(Real, Real)>; 3]> = placed
+        .iter()
+        .filter_map(|(index, body)| {
+            let bounds = body.outline(dimension)?.bounds();
+            let span = |axis| bounds.along(axis).map(|span| (span.start, span.end));
+            Some((index.clone(), [span(Axis::X), span(Axis::Y), span(Axis::Z)]))
+        })
+        .collect();
+    corner_contacts(&spans, width)
+        .into_iter()
+        .map(|[low, high]| {
+            let point = |p: [Option<Real>; 3]| Point {
+                anchor: None,
+                x: p[0].map(|value| ExpressionValue::Value { value }),
+                y: p[1].map(|value| ExpressionValue::Value { value }),
+                z: p[2].map(|value| ExpressionValue::Value { value }),
+            };
+            Shape::Box {
+                min: point(low),
+                max: point(high),
+                bevels: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// The boxes, low and high corners, of the contacts between copies whose
+/// spans along x, y and z `spans` gives by index.
+fn corner_contacts(
+    spans: &std::collections::HashMap<Vec<usize>, [Option<(Real, Real)>; 3]>,
+    width: Real,
+) -> Vec<[[Option<Real>; 3]; 2]> {
+    let mut boxes = Vec::new();
+    let mut keys: Vec<&Vec<usize>> = spans.keys().collect();
+    keys.sort();
+    for index in keys {
+        if index.len() < 2 {
+            continue;
+        }
+        for down in [false, true] {
+            let (i, j) = (index[0], index[1]);
+            if down && j == 0 {
+                continue;
+            }
+            let other_j = if down { j - 1 } else { j + 1 };
+            let with = |i: usize, j: usize| {
+                let mut at = index.clone();
+                at[0] = i;
+                at[1] = j;
+                at
+            };
+            let diagonal = with(i + 1, other_j);
+            if !spans.contains_key(&diagonal)
+                || spans.contains_key(&with(i + 1, j))
+                || spans.contains_key(&with(i, other_j))
+            {
+                continue;
+            }
+            let (a, b) = (&spans[index], &spans[&diagonal]);
+            let mut low = [None; 3];
+            let mut high = [None; 3];
+            let mut touching = 0;
+            let mut axes = 0;
+            let mut apart = false;
+            for axis in 0..3 {
+                let (Some((a0, a1)), Some((b0, b1))) = (a[axis], b[axis]) else {
+                    continue;
+                };
+                axes += 1;
+                let tolerance = 1e-9 * (a1 - a0).abs().max((b1 - b0).abs()).max(1e-12);
+                let (lo, hi) = (a0.max(b0), a1.min(b1));
+                if hi < lo - tolerance {
+                    apart = true;
+                    break;
+                }
+                if hi - lo <= tolerance {
+                    touching += 1;
+                    let center = (lo + hi) / 2.0;
+                    low[axis] = Some(center - width / 2.0);
+                    high[axis] = Some(center + width / 2.0);
+                } else {
+                    low[axis] = Some(lo);
+                    high[axis] = Some(hi);
+                }
+            }
+            // A point in 2D; an edge or a point in 3D.
+            if !apart && touching >= 2 && touching + 1 >= axes {
+                boxes.push([low, high]);
+            }
+        }
+    }
+    boxes
+}
+
+/// Square sheets `width` across where copies' sheets meet only at a corner:
+/// `sheets` holds every copy's, `copies` each copy's index and range in it
+/// (from `offset`).
+fn sheet_corners(
+    sheets: &[ModelSheet],
+    copies: &[(Vec<usize>, std::ops::Range<usize>)],
+    offset: usize,
+    dimension: crate::data::domain::Dimension,
+    width: Real,
+) -> Vec<ModelSheet> {
+    let mut squares = Vec::new();
+    let Some((_, first)) = copies.first() else {
+        return squares;
+    };
+    for k in 0..first.len() {
+        let pick = |range: &std::ops::Range<usize>| sheets.get(range.start - offset + k);
+        let Some(model) = pick(first) else {
+            continue;
+        };
+        let Some((normal, _)) = model.plane() else {
+            continue;
+        };
+        let spans: std::collections::HashMap<Vec<usize>, [Option<(Real, Real)>; 3]> = copies
+            .iter()
+            .filter_map(|(index, range)| {
+                let sheet = pick(range)?;
+                let bounds = sheet.outline(dimension)?.bounds();
+                let span = |axis| bounds.along(axis).map(|span| (span.start, span.end));
+                Some((index.clone(), [span(Axis::X), span(Axis::Y), span(Axis::Z)]))
+            })
+            .collect();
+        for [low, high] in corner_contacts(&spans, width) {
+            let n = normal.index();
+            let Some(at) = low[n] else {
+                continue;
+            };
+            let value = |p: Option<Real>| p.map(|value| ExpressionValue::Value { value });
+            let mut min: [Option<ExpressionValue>; 3] = [None, None, None];
+            let mut max: [Option<ExpressionValue>; 3] = [None, None, None];
+            for axis in 0..3 {
+                if axis != n {
+                    min[axis] = value(low[axis]);
+                    max[axis] = value(high[axis]);
+                }
+            }
+            let [x0, y0, z0] = min;
+            let [x1, y1, z1] = max;
+            squares.push(ModelSheet {
+                axis: normal,
+                at: ExpressionValue::Value { value: at },
+                profile: Box::new(Shape::Box {
+                    min: Point {
+                        anchor: None,
+                        x: x0,
+                        y: y0,
+                        z: z0,
+                    },
+                    max: Point {
+                        anchor: None,
+                        x: x1,
+                        y: y1,
+                        z: z1,
+                    },
+                    bevels: Vec::new(),
+                }),
+                transform: Affine::IDENTITY,
+                ..model.clone()
+            });
+        }
+    }
+    squares
+}
+
 fn note_copy_indices(
     binding: Binding,
     used: VariableDependencies,
@@ -1727,8 +2029,21 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         &mut self,
         id: NodeId,
         map: Option<Affine>,
-        mut walk: impl FnMut(&mut Self, Option<Affine>) -> T,
+        walk: impl FnMut(&mut Self, Option<Affine>) -> T,
     ) -> Vec<T> {
+        self.each_indexed_copy(id, map, walk)
+            .into_iter()
+            .map(|(_, result)| result)
+            .collect()
+    }
+
+    /// As [`Self::each_copy`], with each copy's index.
+    fn each_indexed_copy<T>(
+        &mut self,
+        id: NodeId,
+        map: Option<Affine>,
+        mut walk: impl FnMut(&mut Self, Option<Affine>) -> T,
+    ) -> Vec<(Vec<usize>, T)> {
         let array = matches!(
             self.definition.geometry.get(id).map(|node| node.kind()),
             Some(NodeKind::Array { .. })
@@ -1737,13 +2052,46 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         let copies = self.copy_maps(id, map);
         let result = copies
             .into_iter()
-            .map(|(index, map)| {
-                self.binding = outer.inside(id, array, &index);
-                walk(self, map)
+            .map(|(index, map, state)| {
+                self.binding = outer.inside(id, array, &index, state);
+                let result = walk(self, map);
+                (index, result)
             })
             .collect();
         self.binding = outer;
         result
+    }
+
+    /// What array `id`'s cells do where copies meet only at a corner: the
+    /// kind and the width in meters.
+    fn corners(&mut self, id: NodeId) -> Option<(crate::data::copies::CornerKind, Real)> {
+        let definition = self.definition;
+        let node = definition.geometry.get(id)?;
+        let NodeKind::Array {
+            cells: Some(cells), ..
+        } = node.kind()
+        else {
+            return None;
+        };
+        let corners = cells.corners.as_ref()?;
+        let width = corners
+            .width
+            .value(&crate::data::copies::CORNER_WIDTH, &definition.expressions)
+            .scaled((self.si)(Quantity::Length))
+            .constant()
+            .filter(|width| *width > 0.0);
+        if width.is_none() {
+            self.issues.push(ModelIssue {
+                target: IssueTarget::Node { id },
+                field: Some("cells.corners.width".into()),
+                code: IssueCode::Unevaluable,
+                message: format!(
+                    "array '{}': the corners' width must be a constant above 0",
+                    definition.geometry.path(id)
+                ),
+            });
+        }
+        width.map(|width| (corners.kind, width))
     }
 
     /// The enabled children of `parent`, in order, each with its map from
@@ -1776,10 +2124,15 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         result
     }
 
-    /// The maps of copy node `id`, each after `map`, the node's own; one
-    /// unplaced copy while they have no value. Records the node the first
-    /// time it is met.
-    fn copy_maps(&mut self, id: NodeId, map: Option<Affine>) -> Vec<(Vec<usize>, Option<Affine>)> {
+    /// The maps of copy node `id`, each after `map`, the node's own, with
+    /// each copy's state; one unplaced copy while they have no value.
+    /// Copies an array's cells leave out are not listed. Records the node
+    /// the first time it is met.
+    fn copy_maps(
+        &mut self,
+        id: NodeId,
+        map: Option<Affine>,
+    ) -> Vec<(Vec<usize>, Option<Affine>, u32)> {
         let definition = self.definition;
         let node = definition.geometry.get(id).expect("listed");
         let values = field_values(node.kind(), &definition.expressions, self.si);
@@ -1796,11 +2149,49 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                         code: IssueCode::OutOfRange,
                         message: format!("{} '{path}': {message}", node.kind().name()),
                     });
-                    return vec![(Vec::new(), None)];
+                    return vec![(Vec::new(), None, 0)];
                 }
             },
-            _ => return vec![(Vec::new(), None)],
+            _ => return vec![(Vec::new(), None, 0)],
         };
+        let cells = match node.kind() {
+            NodeKind::Array { cells, .. } => cells.as_ref(),
+            _ => None,
+        };
+        let indices: Vec<&[usize]> = maps.iter().map(|(index, _)| index.as_slice()).collect();
+        let states = match crate::data::copies::cell_states(
+            cells,
+            &indices,
+            &definition.expressions,
+            &definition.masks,
+        ) {
+            Ok(states) => states,
+            Err(message) => {
+                self.issues.push(ModelIssue {
+                    target,
+                    field: Some("cells".into()),
+                    code: IssueCode::InvalidReference,
+                    message: format!("array '{path}': {message}"),
+                });
+                return vec![(Vec::new(), None, 0)];
+            }
+        };
+        let absent = cells.is_some_and(|cells| cells.absent);
+        let varied = states
+            .as_ref()
+            .is_some_and(|states| states.iter().any(|&state| state != states[0]));
+        let maps: Vec<(Vec<usize>, Affine, u32)> = maps
+            .into_iter()
+            .enumerate()
+            .map(|(n, (index, copy))| {
+                let state = states.as_ref().map_or(0, |states| states[n]);
+                (index, copy, state)
+            })
+            .filter(|&(_, _, state)| !(absent && state == 0))
+            .collect();
+        if varied {
+            self.patterned.insert(id);
+        }
         if let Some(map) = map
             && let Some(back) = map.inverse()
             && !self.copies.iter().any(|copies| copies.id == id)
@@ -1815,9 +2206,10 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 },
                 copies: maps
                     .iter()
-                    .map(|(index, copy)| ModelCopy {
+                    .map(|(index, copy, state)| ModelCopy {
                         index: index.clone(),
                         map: map.then_after(copy).then_after(&back),
+                        state: *state,
                     })
                     .collect(),
                 pattern: false,
@@ -1825,7 +2217,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             });
         }
         maps.into_iter()
-            .map(|(index, copy)| (index, map.map(|map| map.then_after(&copy))))
+            .map(|(index, copy, state)| (index, map.map(|map| map.then_after(&copy)), state))
             .collect()
     }
 
@@ -2087,23 +2479,88 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 _ => {
                     // Each object or boolean inside, as one union of its
                     // copies, so copies that touch join without a seam.
-                    let copies: Vec<Vec<ModelObject>> =
-                        self.each_copy(id, map, |me, map| me.top(Some(id), map));
-                    let mut copies = copies.into_iter();
-                    let first = copies.next().unwrap_or_default();
-                    let mut rest: Vec<_> = copies.map(Vec::into_iter).collect();
-                    for mut object in first {
-                        let mut operands = vec![object.body];
-                        for copy in &mut rest {
-                            operands.extend(copy.next().map(|other| other.body));
+                    let corners = self.corners(id);
+                    let sheets_before = self.sheets.len();
+                    let mut sheet_copies = Vec::new();
+                    let copies: Vec<(Vec<usize>, Vec<ModelObject>)> = self
+                        .each_indexed_copy(id, map, |me, map| {
+                            let start = me.sheets.len();
+                            let objects = me.top(Some(id), map);
+                            (objects, start..me.sheets.len())
+                        })
+                        .into_iter()
+                        .map(|(index, (objects, sheets))| {
+                            sheet_copies.push((index.clone(), sheets));
+                            (index, objects)
+                        })
+                        .collect();
+                    let dimension = self.definition.domain.dimension();
+                    if let Some((kind, width)) = corners {
+                        let squares = sheet_corners(
+                            &self.sheets[sheets_before..],
+                            &sheet_copies,
+                            sheets_before,
+                            dimension,
+                            width,
+                        );
+                        if kind == crate::data::copies::CornerKind::Join {
+                            self.sheets.extend(squares);
+                        } else if !squares.is_empty() {
+                            self.warnings.push(ModelIssue {
+                                target: IssueTarget::Node { id },
+                                field: Some("cells.corners".into()),
+                                code: IssueCode::Unsupported,
+                                message: format!(
+                                    "array '{}': sheets that meet at a corner are not \
+                                     separated; only objects are",
+                                    nodes.path(id)
+                                ),
+                            });
                         }
-                        object.body = if operands.len() == 1 {
+                    }
+                    let mut copies = copies.into_iter();
+                    let (first_index, first) = copies.next().unwrap_or_default();
+                    let mut rest: Vec<_> = copies
+                        .map(|(index, objects)| (index, objects.into_iter()))
+                        .collect();
+                    for mut object in first {
+                        let mut placed = vec![(first_index.clone(), object.body)];
+                        for (index, copy) in &mut rest {
+                            placed.extend(copy.next().map(|other| (index.clone(), other.body)));
+                        }
+                        let squares = corners.map_or_else(Vec::new, |(_, width)| {
+                            corner_boxes(&placed, dimension, width)
+                                .into_iter()
+                                .map(|shape| Body::Shape {
+                                    id: object.id,
+                                    shape: Box::new(shape),
+                                    transform: Affine::IDENTITY,
+                                })
+                                .collect()
+                        });
+                        let mut operands: Vec<Body> =
+                            placed.into_iter().map(|(_, body)| body).collect();
+                        let separate = corners.is_some_and(|(kind, _)| {
+                            kind == crate::data::copies::CornerKind::Separate
+                        });
+                        if !separate {
+                            operands.extend(squares.iter().cloned());
+                        }
+                        let union = if operands.len() == 1 {
                             operands.pop().expect("one")
                         } else {
                             Body::Boolean {
                                 operation: Operation::Union,
                                 operands,
                             }
+                        };
+                        object.body = if separate && !squares.is_empty() {
+                            Body::Boolean {
+                                operation: Operation::Subtract,
+                                operands: std::iter::once(union).chain(squares).collect(),
+                            }
+                        } else {
+                            union
                         };
                         objects.push(object);
                     }
@@ -2540,6 +2997,7 @@ fn drives_per_copy(
                         j: a.j || b.j,
                         k: a.k || b.k,
                         n: a.n || b.n,
+                        m: a.m || b.m,
                         ..a
                     })
             })
@@ -4104,6 +4562,7 @@ fn build_elements(
                 j: used.j || more.j,
                 k: used.k || more.k,
                 n: used.n || more.n,
+                m: used.m || more.m,
                 ..used
             };
         }
@@ -4219,7 +4678,9 @@ fn copy_places(
                         index,
                         suffix: crate::data::copies::copy_name(&place.suffix, &copy.index),
                         map: place.map.then_after(&copy.map),
-                        binding: place.binding.inside(node.id, array, &copy.index),
+                        binding: place
+                            .binding
+                            .inside(node.id, array, &copy.index, copy.state),
                     }
                 })
             })

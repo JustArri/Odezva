@@ -1010,6 +1010,8 @@ impl<'a> Problem<'a> {
         let mut densities = Densities::new(model)?;
         let mut sheets = elements::positions(&elements);
         sheets.extend(densities.positions());
+        // Where masked arrays' cells would end with every cell there.
+        sheets.extend(&model.mask_planes.z);
         // Field sources' planes.
         for excitation in &model.excitations {
             if let ExcitationKind::FieldSource { position, .. } = &excitation.kind {

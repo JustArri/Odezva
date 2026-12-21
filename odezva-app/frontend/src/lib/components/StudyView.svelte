@@ -1,4 +1,5 @@
 <script lang="ts">
+    import MaskGrid from './MaskGrid.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { Job, Study } from '$lib/generated/runtime/models';
@@ -102,7 +103,12 @@
     };
     const bestSoFar = $derived(lowestSoFar(costs));
     const names = $derived(
-        study?.search?.parameters.map((p) => p.parameter) ??
+        (study?.search
+            ? [
+                  ...study.search.parameters.map((p) => p.parameter),
+                  ...(study.search.masks ?? []).map((m) => m.mask)
+              ]
+            : null) ??
             study?.evaluations[0]?.values.map((v) => v.parameter) ??
             []
     );
@@ -176,6 +182,16 @@
         return lowest;
     });
 
+    /** A mask's value as every cell's state, drawn on the project's mask of that name. */
+    function maskCells(name: string, value: string) {
+        const mask = store.details?.masks.find((entry) => entry.name === name);
+        if (!mask || value.length !== mask.free) return null;
+        const states = mask.free_cell.map((free) =>
+            Math.max(0, '0123456789abcdefghijklmnopqrstuvwxyz'.indexOf(value[free]))
+        );
+        return { mask, states };
+    }
+
     /** Applies point `index`'s values to the project; with `stop`, cancels the run first. */
     async function applyPoint(index: number, stop = false) {
         const point = study?.evaluations[index];
@@ -193,6 +209,11 @@
             // One step, which one undo takes back.
             await grouped(store.id, `Apply point ${index + 1}`, async () => {
                 for (const value of point.values) {
+                    const mask = store.details?.masks.find((m) => m.name === value.parameter);
+                    if (mask) {
+                        await edits.masks.update(store, mask.id, { value: value.value });
+                        continue;
+                    }
                     const parameter = store.details?.parameters.find(
                         (p) => p.name === value.parameter
                     );
@@ -304,10 +325,21 @@
                 <h4 class="eyebrow">Best point (#{study.best! + 1})</h4>
                 <ul class="text-xs">
                     {#each best.values as value (value.parameter)}
-                        <li>
-                            <span class="font-mono" title={value.value}>
-                                {value.parameter} = {formatPoint(value.value)}
-                            </span>
+                        {@const cells = maskCells(value.parameter, value.value)}
+                        <li class="flex items-center gap-2">
+                            {#if cells}
+                                <span class="font-mono">{value.parameter} =</span>
+                                <MaskGrid
+                                    size={cells.mask.size}
+                                    states={cells.states}
+                                    levels={cells.mask.levels ?? 2}
+                                    cell={8} />
+                                <span class="text-muted font-mono">{value.value}</span>
+                            {:else}
+                                <span class="font-mono" title={value.value}>
+                                    {value.parameter} = {formatPoint(value.value)}
+                                </span>
+                            {/if}
                         </li>
                     {/each}
                 </ul>
@@ -487,8 +519,24 @@
                             <tr class={index === study.best ? 'text-accent' : ''}>
                                 <td>{index + 1}</td>
                                 {#each evaluation.values as value (value.parameter)}
+                                    {@const cells = maskCells(value.parameter, value.value)}
                                     <td class="px-1 text-right font-mono" title={value.value}>
-                                        {formatPoint(value.value)}
+                                        {#if cells}
+                                            <span class="inline-flex py-0.5 align-middle">
+                                                <MaskGrid
+                                                    size={cells.mask.size}
+                                                    states={cells.states}
+                                                    levels={cells.mask.levels ?? 2}
+                                                    cell={Math.max(
+                                                        2,
+                                                        Math.floor(
+                                                            40 / Math.max(...cells.mask.size)
+                                                        )
+                                                    )} />
+                                            </span>
+                                        {:else}
+                                            {formatPoint(value.value)}
+                                        {/if}
                                     </td>
                                 {/each}
                                 <td

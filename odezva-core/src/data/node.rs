@@ -23,7 +23,7 @@ use crate::{
         board::{Components, LeaveOut},
         collection::{Collection, Entity, entity_id},
         copies::{
-            Binding, Copying, LatticeStep, PointGroup, check_copy_axis, check_partial_point,
+            Binding, Cells, Copying, LatticeStep, PointGroup, check_copy_axis, check_partial_point,
             constant_point,
         },
         domain::Dimension,
@@ -176,7 +176,13 @@ pub enum NodeKind<F> {
     },
     /// Its contents on a lattice: one to three directions, each a count
     /// and a step; copy (i, j, k) moves by i, j and k steps.
-    Array { steps: Vec<LatticeStep<F>> },
+    Array {
+        steps: Vec<LatticeStep<F>>,
+        /// Each copy's state, from a mask or an expression; every copy
+        /// there, in state 0, when absent.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        cells: Option<Cells<F>>,
+    },
     /// Its contents and their image across the plane through `origin`
     /// normal to `axis`.
     Mirror {
@@ -278,7 +284,7 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 })
                 .collect(),
             NodeKind::Object { shape, .. } => shape.fields(),
-            NodeKind::Array { steps } => steps
+            NodeKind::Array { steps, cells } => steps
                 .iter()
                 .enumerate()
                 .flat_map(|(k, step)| {
@@ -286,6 +292,7 @@ impl<F> FieldSet<F> for NodeKind<F> {
                         .into_iter()
                         .map(move |(path, spec, value)| (format!("steps[{k}].{path}"), spec, value))
                 })
+                .chain(cells.iter().flat_map(|cells| cells.fields()))
                 .collect(),
             NodeKind::Mirror { origin: o, .. } | NodeKind::Symmetric { origin: o, .. } => origin(o),
             NodeKind::Polar {
@@ -345,8 +352,9 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 material,
                 bevels: bevels.into_iter().map(|bevel| bevel.map(f)).collect(),
             },
-            NodeKind::Array { steps } => NodeKind::Array {
+            NodeKind::Array { steps, cells } => NodeKind::Array {
                 steps: steps.into_iter().map(|step| step.map(f)).collect(),
+                cells: cells.map(|cells| cells.map(f)),
             },
             NodeKind::Mirror { axis, origin } => NodeKind::Mirror {
                 axis,
@@ -444,7 +452,7 @@ impl NodeKind<ExpressionValue> {
             | NodeKind::Wire { .. }
             | NodeKind::Board { .. }
             | NodeKind::Mesh { .. } => return None,
-            NodeKind::Array { steps } => steps
+            NodeKind::Array { steps, .. } => steps
                 .iter()
                 .map(|step| {
                     Some(LatticeStep {
@@ -493,6 +501,16 @@ impl<F> NodeKind<F> {
                 | NodeKind::Polar { .. }
                 | NodeKind::Symmetric { .. }
         )
+    }
+
+    /// The mask an array's cells read.
+    pub fn mask(&self) -> Option<&str> {
+        match self {
+            NodeKind::Array {
+                cells: Some(cells), ..
+            } => cells.mask.as_deref(),
+            _ => None,
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -726,6 +744,10 @@ pub struct NodePatch {
     pub bevels: Option<Vec<BooleanBevel<String>>>,
     /// An array's; replaces them all.
     pub steps: Option<Vec<LatticeStep<String>>>,
+    /// An array's; replaces them whole, `null` clears them.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Cells<String>>))]
+    pub cells: Option<Option<Cells<String>>>,
     /// A mirror's, polar's or symmetric node's.
     pub axis: Option<Axis>,
     /// A mirror's, polar's or symmetric node's; `null` is the origin.
@@ -836,6 +858,24 @@ pub struct NodeCopy {
     pub transform: Transform<ExprInfo>,
 }
 
+/// An array whose cells have states: each copy's state.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArrayCells {
+    pub id: NodeId,
+    /// Copies in state 0 are left out.
+    pub absent: bool,
+    pub copies: Vec<CopyState>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopyState {
+    /// Its index along each step.
+    pub index: Vec<usize>,
+    pub state: u32,
+}
+
 /// A node with its children, as the tree's nested view gives it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -941,6 +981,14 @@ impl Node {
         self.parent
     }
 
+    /// An array's cells, to change in place.
+    pub(crate) fn cells_mut(&mut self) -> Option<&mut Cells<ExprField>> {
+        match &mut self.kind {
+            NodeKind::Array { cells, .. } => cells.as_mut(),
+            _ => None,
+        }
+    }
+
     fn kind_info(&self, engine: &Engine) -> NodeKind<ExprInfo> {
         field_infos(&self.kind, engine)
     }
@@ -974,6 +1022,9 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
     };
     if kind.copying_kind() {
         for (path, _, source) in kind.fields() {
+            if path == "cells.states" {
+                continue;
+            }
             let uses = crate::expressions::engine::VariableDependencies::of_source(source)
                 .is_some_and(|used| used.copies());
             if uses {
@@ -987,7 +1038,14 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
     }
     match kind {
         NodeKind::Object { shape, .. } => shape.check_axes(dimension)?,
-        NodeKind::Array { steps } => {
+        NodeKind::Array { steps, cells } => {
+            if let Some(cells) = cells
+                && cells.mask.is_some() == cells.states.is_some()
+            {
+                return Err(invalid(
+                    "an array's cells take a mask or states, one of the two".to_owned(),
+                ));
+            }
             if steps.is_empty() || steps.len() > dimension.axes().len() {
                 return Err(invalid(format!(
                     "an array takes one to {} steps in a {} project",
@@ -1330,15 +1388,69 @@ impl Nodes {
 
     /// The nodes whose own fields use copy indices, each with its fields
     /// for every copy it is in; none while a copy node around has no copies.
-    pub fn graded_copies(&self, engine: &Engine) -> Vec<NodeCopies> {
+    /// The arrays whose cells have states, each copy's, in their own
+    /// frame; arrays whose copies or states have no value are left out.
+    pub fn cell_states(
+        &self,
+        engine: &Engine,
+        masks: &crate::data::mask::Masks,
+    ) -> Vec<ArrayCells> {
+        self.iter()
+            .filter_map(|(id, node)| {
+                let NodeKind::Array {
+                    cells: Some(cells), ..
+                } = &node.kind
+                else {
+                    return None;
+                };
+                let values = field_values(&node.kind, engine, |_| 1.0);
+                let maps = values.copying()??.maps().ok()?;
+                let indices: Vec<&[usize]> =
+                    maps.iter().map(|(index, _)| index.as_slice()).collect();
+                let states = crate::data::copies::cell_states(Some(cells), &indices, engine, masks)
+                    .ok()??;
+                Some(ArrayCells {
+                    id,
+                    absent: cells.absent,
+                    copies: indices
+                        .iter()
+                        .zip(states)
+                        .map(|(index, state)| CopyState {
+                            index: index.to_vec(),
+                            state,
+                        })
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn graded_copies(
+        &self,
+        engine: &Engine,
+        masks: &crate::data::mask::Masks,
+    ) -> Vec<NodeCopies> {
         let mut graded = Vec::new();
         for (id, node) in self.iter() {
-            let mut used = copy_variables(&node.kind, engine);
+            // An array's states use its own indices, for its own copies.
+            let mut used = match &node.kind {
+                NodeKind::Array { steps, .. } => {
+                    steps.iter().map(|step| copy_variables(step, engine)).fold(
+                        crate::expressions::engine::VariableDependencies::NONE,
+                        |mut a, b| {
+                            a.merge_copies(b);
+                            a
+                        },
+                    )
+                }
+                kind => copy_variables(kind, engine),
+            };
             let own = copy_variables(&node.transform, engine);
             used.i |= own.i;
             used.j |= own.j;
             used.k |= own.k;
             used.n |= own.n;
+            used.m |= own.m;
             if !used.copies() {
                 continue;
             }
@@ -1362,13 +1474,31 @@ impl Nodes {
                     break;
                 };
                 let array = matches!(kind, NodeKind::Array { .. });
+                let cells = match kind {
+                    NodeKind::Array { cells, .. } => cells.as_ref(),
+                    _ => None,
+                };
+                let indices: Vec<&[usize]> =
+                    maps.iter().map(|(index, _)| index.as_slice()).collect();
+                let Ok(states) = crate::data::copies::cell_states(cells, &indices, engine, masks)
+                else {
+                    places.clear();
+                    break;
+                };
+                let absent = cells.is_some_and(|cells| cells.absent);
+                let copies: Vec<(Vec<usize>, u32)> = maps
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (copy, _))| (copy.clone(), states.as_ref().map_or(0, |s| s[n])))
+                    .filter(|&(_, state)| !(absent && state == 0))
+                    .collect();
                 places = places
                     .into_iter()
                     .flat_map(|(index, binding)| {
-                        maps.iter().map(move |(copy, _)| {
+                        copies.iter().map(move |(copy, state)| {
                             let mut index = index.clone();
                             index.push(copy.clone());
-                            (index, binding.inside(outer, array, copy))
+                            (index, binding.inside(outer, array, copy, *state))
                         })
                     })
                     .collect();
@@ -1397,6 +1527,31 @@ impl Nodes {
             .filter(|(_, node)| node.parent == Some(id))
             .map(|(child, _)| format!("'{}'", self.path(child)))
             .collect()
+    }
+
+    /// The arrays whose cells read mask `name`, as `array 'path'`.
+    pub fn using_mask(&self, name: &str) -> Vec<String> {
+        self.iter()
+            .filter(|(_, node)| node.kind.mask() == Some(name))
+            .map(|(id, _)| format!("array '{}'", self.path(id)))
+            .collect()
+    }
+
+    /// Arrays reading mask `old` read `new` instead.
+    pub(crate) fn rename_mask(&mut self, old: &str, new: &str) {
+        for id in self.items.ids() {
+            let node = self.items.get_mut(id).expect("listed node");
+            if let NodeKind::Array {
+                cells: Some(Cells {
+                    mask: Some(mask), ..
+                }),
+                ..
+            } = &mut node.kind
+                && mask == old
+            {
+                *mask = new.to_owned();
+            }
+        }
     }
 
     /// The nodes filled with `material`, as `object 'path'`, in id order.
@@ -1527,9 +1682,12 @@ impl Nodes {
             let mut source: NodeKind<String> =
                 field_infos(&node.kind, engine).map(&mut |_, info| info.expression);
             match &mut source {
-                NodeKind::Array { steps } => {
+                NodeKind::Array { steps, cells } => {
                     if let Some(new) = patch.steps.clone() {
                         *steps = new;
+                    }
+                    if let Some(new) = patch.cells.clone() {
+                        *cells = new;
                     }
                 }
                 NodeKind::Mirror { axis, origin } => {

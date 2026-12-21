@@ -1,8 +1,20 @@
 # Grid masks
 
-Status: proposed on 2026-12-21, from the next step of
-[optimization goals](optimization-goals.md#next-a-grid-with-a-parameterized-mask).
-Nothing is built yet; the open choices are at the end.
+Status: proposed and built on 2026-12-21, from the next step of
+[optimization goals](optimization-goals.md#next-a-grid-with-a-parameterized-mask),
+as proposed: masks as their own kind beside parameters, `levels` and
+`$m` from the start, the genetic algorithm first, and corners joined or
+separated. How to use them is in [parameters](../project/parameters.md#masks),
+[geometry](../project/geometry.md#masks-and-cell-states) and
+[sweeps and optimizations](../project/sweeps-optimizations.md#masks).
+What was built differs from the proposal below in a few details:
+
+- Masks are a collection of their own (`/masks`), sharing names with
+  the parameters, rather than a parameter `kind`.
+- An array reads one through `"cells": { "mask": … }`, or `"states"`, an
+  expression, rather than `mask` taking either.
+- Corners have no `as-drawn` warning yet.
+- Simulated annealing, binary BO and relaxation remain to do.
 
 A cell is drawn once and copied into a grid by an
 [array node](../project/geometry.md#copies). A **mask** says, copy by
@@ -134,7 +146,7 @@ once.
   remedy for meshing noise, and add a corner bridge or gap for diagonal
   contacts.
 
-## To decide
+## Decided
 
 1. The mask's form: the mask parameter above, or one numeric parameter
    per cell (simpler, no new kind, but 64 parameters for 8 × 8 and no

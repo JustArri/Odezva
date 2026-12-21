@@ -21,6 +21,7 @@
     import { describeTarget, sectionOf } from '$lib/issues';
     import JobState from './JobState.svelte';
     import ParametersEditor from './ParametersEditor.svelte';
+    import MasksEditor from './MasksEditor.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -61,7 +62,8 @@
             tone: errors ? 'danger' : 'warn'
         },
         { id: 'jobs' as const, label: 'Jobs', count: active, tone: 'accent' },
-        { id: 'parameters' as const, label: 'Parameters', count: badParameters, tone: 'danger' }
+        { id: 'parameters' as const, label: 'Parameters', count: badParameters, tone: 'danger' },
+        { id: 'masks' as const, label: 'Masks', count: 0, tone: 'accent' }
     ]);
 
     // Resizing by dragging the top edge, at most 70 % of the window.
@@ -193,6 +195,8 @@
                 {/if}
             {:else if ui.bottomTab === 'parameters'}
                 <ParametersEditor {store} />
+            {:else if ui.bottomTab === 'masks'}
+                <MasksEditor {store} />
             {:else if jobs.length === 0}
                 <p class="text-muted">No jobs for this project yet.</p>
             {:else}

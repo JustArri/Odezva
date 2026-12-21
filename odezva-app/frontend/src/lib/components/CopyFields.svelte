@@ -4,6 +4,8 @@
     import trash from '@iconify-icons/lucide/trash-2';
     import type {
         Axis,
+        CellsString,
+        CornerKind,
         Dimension,
         ExprInfo,
         LatticeStepString,
@@ -20,6 +22,7 @@
         node,
         unit,
         dimension,
+        masks = [],
         commit
     }: {
         /** A copy node as the server last reported it. */
@@ -27,6 +30,8 @@
         /** The project's length unit. */
         unit: string;
         dimension: Dimension;
+        /** The project's masks' names, which an array may read. */
+        masks?: string[];
         /** Sends the changed fields; throws with the server's message. */
         commit: (patch: NodePatch) => Promise<unknown>;
     } = $props();
@@ -67,6 +72,45 @@
     const setOrigin = (axis: Axis, expression: string) =>
         commit({ origin: { ...source(origin()), [axis]: expression } });
 
+    /** The array's cells as sources, or `null` when every copy is there. */
+    const cells = (): CellsString | null => {
+        if (node.kind !== 'array' || !node.cells) return null;
+        const c = node.cells;
+        return {
+            ...(c.mask ? { mask: c.mask } : { states: c.states?.expression ?? '1' }),
+            absent: c.absent ?? true,
+            corners: c.corners ? { kind: c.corners.kind, width: c.corners.width.expression } : null
+        };
+    };
+    const cellsMode = $derived(
+        node.kind !== 'array' || !node.cells ? 'all' : node.cells.mask ? 'mask' : 'states'
+    );
+
+    function setMode(mode: string) {
+        if (mode === 'all') return commit({ cells: null });
+        const base = cells() ?? { absent: true, corners: null };
+        const rest = { absent: base.absent, corners: base.corners };
+        return commit({
+            cells:
+                mode === 'states'
+                    ? { ...rest, states: '1' }
+                    : { ...rest, mask: masks.includes(mode) ? mode : (masks[0] ?? '') }
+        });
+    }
+
+    const setCells = (change: Partial<CellsString>) =>
+        commit({ cells: { ...(cells() ?? {}), ...change } });
+
+    function setCorners(kind: string) {
+        const now = cells()?.corners;
+        return setCells({
+            corners:
+                kind === 'as-drawn'
+                    ? null
+                    : { kind: kind as CornerKind, width: now?.width ?? '0.1' }
+        });
+    }
+
     const zero: ExprInfo = { expression: '0', value: { kind: 'value', value: 0 } };
     const or = (info: ExprInfo | undefined | null) => info ?? zero;
 </script>
@@ -106,6 +150,62 @@
                 <button type="button" class="btn btn-ghost" onclick={addStep}>
                     <Icon icon={plus} /> Add a direction
                 </button>
+            </div>
+        {/if}
+        <span class="label">Cells</span>
+        <div class="flex flex-wrap items-end gap-3">
+            <select
+                class="control"
+                aria-label="Which copies are there"
+                value={cellsMode === 'mask' ? (node.cells?.mask ?? '') : cellsMode}
+                onchange={(event) => setMode(event.currentTarget.value)}>
+                <option value="all">Every copy</option>
+                {#each masks as mask (mask)}
+                    <option value={mask}>Mask {mask}</option>
+                {/each}
+                <option value="states">States from an expression</option>
+            </select>
+            {#if cellsMode !== 'all'}
+                <label class="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        checked={node.cells?.absent ?? true}
+                        onchange={(event) => setCells({ absent: event.currentTarget.checked })} />
+                    <span>State 0 left out</span>
+                </label>
+            {/if}
+        </div>
+        {#if cellsMode === 'states' && node.cells?.states}
+            <ExprInput
+                label="State"
+                info={node.cells.states}
+                commit={(states) => setCells({ states })} />
+        {/if}
+        {#if cellsMode !== 'all'}
+            <div class="flex flex-wrap items-end gap-3">
+                <label class="flex flex-col gap-1">
+                    <span class="label">Diagonal corners</span>
+                    <select
+                        class="control"
+                        value={node.cells?.corners?.kind ?? 'as-drawn'}
+                        onchange={(event) => setCorners(event.currentTarget.value)}>
+                        <option value="as-drawn">As drawn</option>
+                        <option value="join">Joined</option>
+                        <option value="separate">Separated</option>
+                    </select>
+                </label>
+                {#if node.cells?.corners}
+                    <div class="w-32">
+                        <ExprInput
+                            label={node.cells.corners.kind === 'join' ? 'Bridge width' : 'Gap'}
+                            {unit}
+                            info={node.cells.corners.width}
+                            commit={(width) =>
+                                setCells({
+                                    corners: { kind: node.cells?.corners?.kind ?? 'join', width }
+                                })} />
+                    </div>
+                {/if}
             </div>
         {/if}
     {:else}
@@ -170,7 +270,10 @@
             : `${copies} copies, this one included.`}
         {#if node.kind === 'array'}
             Copy (i, j, k) moves by i, j and k steps; the contents are copy 0. Steps need not lie
-            along the axes, for triangular and oblique lattices.
+            along the axes, for triangular and oblique lattices. A mask, whose size must be the
+            counts, or a state expression in $i, $j and $k gives each copy a state, $m in the
+            contents; state 0 is left out unless unticked. Copies meeting only at a corner are
+            joined by a bridge or separated by a gap, as chosen.
         {:else if node.kind === 'mirror'}
             Its contents and their image across the plane through the origin, normal to the axis.
         {:else if node.kind === 'polar'}

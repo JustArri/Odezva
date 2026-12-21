@@ -29,6 +29,8 @@ import type {
     OutputKindString,
     OutputPatch,
     ParameterUpdate,
+    Mask,
+    MaskPatch,
     ProjectDetails,
     SetupInput,
     SetupPatch,
@@ -456,7 +458,8 @@ export const optimizations = collection<
     state: (info) => ({
         name: info.name,
         setup: info.setup,
-        parameters: info.parameters,
+        parameters: info.parameters ?? [],
+        masks: info.masks ?? [],
         goals: info.goals ?? [],
         algorithm: info.algorithm ?? 'nelder_mead',
         drive: info.drive ?? 'auto',
@@ -487,6 +490,21 @@ export const parameters = collection<
         ok(await api.createParameter(project, input)).data.parameter.id,
     update: (project, id, patch) => api.updateParameter(project, id, patch),
     remove: (project, id) => api.deleteParameter(project, id)
+});
+
+export const masks = collection<ProjectDetails['masks'][number], Mask, MaskPatch>('masks', {
+    noun: 'mask',
+    list: (details) => details.masks,
+    state: (info) => ({
+        name: info.name,
+        size: info.size,
+        levels: info.levels ?? 2,
+        symmetry: info.symmetry ?? 'none',
+        value: info.value
+    }),
+    create: async (project, input) => ok(await api.createMask(project, input)).data.id,
+    update: (project, id, patch) => api.updateMask(project, id, patch),
+    remove: (project, id) => api.deleteMask(project, id)
 });
 
 /** Records a change of a project-wide setting, given what to send to set it. */

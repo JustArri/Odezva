@@ -173,6 +173,9 @@ pub struct VariableDependencies {
     pub k: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub n: bool,
+    /// A masked array's copy state, known as the indices are.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub m: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -190,6 +193,7 @@ impl VariableDependencies {
         j: false,
         k: false,
         n: false,
+        m: false,
     };
 
     /// The copy indices.
@@ -198,6 +202,7 @@ impl VariableDependencies {
         j: true,
         k: true,
         n: true,
+        m: true,
         ..Self::NONE
     };
 
@@ -231,6 +236,7 @@ impl VariableDependencies {
             j: true,
             k: true,
             n: true,
+            m: true,
             ..self
         }
     }
@@ -246,12 +252,13 @@ impl VariableDependencies {
             j: self.j && !allowed.j,
             k: self.k && !allowed.k,
             n: self.n && !allowed.n,
+            m: self.m && !allowed.m,
         }
     }
 
     /// Whether it uses a copy index.
     pub fn copies(self) -> bool {
-        self.i || self.j || self.k || self.n
+        self.i || self.j || self.k || self.n || self.m
     }
 
     /// Without the copy indices: what is left once a copy is chosen.
@@ -261,6 +268,7 @@ impl VariableDependencies {
             j: false,
             k: false,
             n: false,
+            m: false,
             ..self
         }
     }
@@ -276,6 +284,7 @@ impl VariableDependencies {
             (self.j, "$j"),
             (self.k, "$k"),
             (self.n, "$n"),
+            (self.m, "$m"),
         ]
         .into_iter()
         .filter_map(|(used, name)| used.then_some(name))
@@ -305,6 +314,15 @@ impl VariableDependencies {
         }
     }
 
+    /// Adds `other`'s copy indices.
+    pub fn merge_copies(&mut self, other: VariableDependencies) {
+        self.i |= other.i;
+        self.j |= other.j;
+        self.k |= other.k;
+        self.n |= other.n;
+        self.m |= other.m;
+    }
+
     pub(super) fn merge(&mut self, other: VariableDependencies) {
         self.time |= other.time;
         self.x |= other.x;
@@ -314,6 +332,7 @@ impl VariableDependencies {
         self.j |= other.j;
         self.k |= other.k;
         self.n |= other.n;
+        self.m |= other.m;
     }
 
     fn insert(&mut self, kind: VarKind) {
@@ -326,6 +345,7 @@ impl VariableDependencies {
             VarKind::J => self.j = true,
             VarKind::K => self.k = true,
             VarKind::N => self.n = true,
+            VarKind::M => self.m = true,
         }
     }
 }
@@ -810,7 +830,7 @@ impl Engine {
             VarKind::X => self.variables.x = value,
             VarKind::Y => self.variables.y = value,
             VarKind::Z => self.variables.z = value,
-            VarKind::I | VarKind::J | VarKind::K | VarKind::N => {
+            VarKind::I | VarKind::J | VarKind::K | VarKind::N | VarKind::M => {
                 if value < 0.0 || value.fract() != 0.0 || value > u32::MAX as Real {
                     return Err(EngineError::NonFiniteVariable(kind));
                 }
@@ -820,6 +840,7 @@ impl Engine {
                     VarKind::I => copy.i = index,
                     VarKind::J => copy.j = index,
                     VarKind::K => copy.k = index,
+                    VarKind::M => copy.m = index,
                     _ => copy.n = index,
                 }
             }

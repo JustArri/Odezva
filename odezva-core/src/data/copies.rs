@@ -54,6 +54,107 @@ impl<F> FieldSet<F> for LatticeStep<F> {
     }
 }
 
+pub static STATES: FieldSpec = FieldSpec::varying(
+    "states",
+    Quantity::Dimensionless,
+    crate::expressions::engine::VariableDependencies {
+        i: true,
+        j: true,
+        k: true,
+        ..crate::expressions::engine::VariableDependencies::NONE
+    },
+);
+
+pub static CORNER_WIDTH: FieldSpec = FieldSpec::constant("width", Quantity::Length).positive();
+
+/// What decides each copy's state in an array: a mask, or an expression of
+/// the copy's indices. A copy's state is `$m` in the contents' fields.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cells<F> {
+    /// A mask's name: each copy takes its cell's state. Its size must be
+    /// the array's counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<String>,
+    /// Without a mask: each copy's state, from `$i`, `$j` and `$k`,
+    /// rounded to a whole number of at least 0.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub states: Option<F>,
+    /// Whether a copy in state 0 is left out, its elements and outputs
+    /// with it.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub absent: bool,
+    /// What happens where two copies there meet only at a corner; as
+    /// drawn when absent.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Corners<F>>,
+}
+
+fn none<T>() -> Option<T> {
+    None
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
+/// Where two present copies meet only at a corner, a contact of no width.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Corners<F> {
+    pub kind: CornerKind,
+    /// The bridge's side, or the gap's.
+    pub width: F,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerKind {
+    /// A square of the cell's material, `width` across, at each such
+    /// corner: diagonal neighbors always connect.
+    Join,
+    /// A square `width` across cut from each such corner: they never do.
+    Separate,
+}
+
+impl<F> FieldSet<F> for Cells<F> {
+    type With<G> = Cells<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        let mut fields = Vec::new();
+        if let Some(states) = &self.states {
+            fields.push(("cells.states".to_owned(), &STATES, states));
+        }
+        if let Some(corners) = &self.corners {
+            fields.push((
+                "cells.corners.width".to_owned(),
+                &CORNER_WIDTH,
+                &corners.width,
+            ));
+        }
+        fields
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Cells<G> {
+        Cells {
+            mask: self.mask,
+            states: self.states.map(|states| f(&STATES, states)),
+            absent: self.absent,
+            corners: self.corners.map(|corners| Corners {
+                kind: corners.kind,
+                width: f(&CORNER_WIDTH, corners.width),
+            }),
+        }
+    }
+}
+
 /// A point group about an axis: Cₙ turns by 360°/n, Cₙᵥ adds n mirror
 /// planes through the axis, the first holding the axis' first other axis
 /// ([`profile_axes`]); Cs is that one mirror plane alone.
@@ -265,8 +366,9 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
-    /// Inside copy `index` of copy node `id`.
-    pub fn inside(self, id: NodeId, array: bool, index: &[usize]) -> Self {
+    /// Inside copy `index` of copy node `id`, in state `state` (an
+    /// array's).
+    pub fn inside(self, id: NodeId, array: bool, index: &[usize], state: u32) -> Self {
         let at = |k: usize| index.get(k).map_or(0, |&i| i as u32);
         if array {
             Self {
@@ -274,6 +376,7 @@ impl Binding {
                     i: at(0),
                     j: at(1),
                     k: at(2),
+                    m: state,
                     ..self.copy
                 },
                 array: Some(id),
@@ -296,7 +399,12 @@ impl Binding {
     pub fn owners(self, used: VariableDependencies) -> (Vec<NodeId>, Vec<&'static str>) {
         let mut owners = Vec::new();
         let mut unset = Vec::new();
-        let array = [(used.i, "$i"), (used.j, "$j"), (used.k, "$k")];
+        let array = [
+            (used.i, "$i"),
+            (used.j, "$j"),
+            (used.k, "$k"),
+            (used.m, "$m"),
+        ];
         for (read, name, owner) in array
             .into_iter()
             .map(|(read, name)| (read, name, self.array))
@@ -314,6 +422,75 @@ impl Binding {
         }
         (owners, unset)
     }
+}
+
+/// Each of an array's copies' state, in the order of `indices`, from its
+/// cells: `None` without cells, every copy then in state 0.
+pub(crate) fn cell_states(
+    cells: Option<&Cells<crate::data::field::ExprField>>,
+    indices: &[&[usize]],
+    engine: &crate::expressions::engine::Engine,
+    masks: &crate::data::mask::Masks,
+) -> Result<Option<Vec<u32>>, String> {
+    let Some(cells) = cells else {
+        return Ok(None);
+    };
+    if let Some(name) = &cells.mask {
+        let (_, mask) = masks
+            .by_name(name)
+            .ok_or_else(|| format!("there is no mask `{name}`"))?;
+        let states = mask
+            .states()
+            .map_err(|error| format!("mask `{name}`: {error}"))?;
+        let counts = |index: &[usize]| index.len();
+        return indices
+            .iter()
+            .map(|index| {
+                let inside = counts(index) == mask.size.len()
+                    && index.iter().zip(&mask.size).all(|(i, n)| i < n);
+                if inside {
+                    Ok(states[mask.linear(index)])
+                } else {
+                    Err(format!(
+                        "mask `{name}` is {} cells; the array's counts must be the same",
+                        mask.size
+                            .iter()
+                            .map(usize::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" × ")
+                    ))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some);
+    }
+    let Some(states) = cells.states else {
+        return Ok(None);
+    };
+    indices
+        .iter()
+        .map(|index| {
+            let at = |k: usize| index.get(k).map_or(0, |&i| i as u32);
+            let copy = CopyIndex {
+                i: at(0),
+                j: at(1),
+                k: at(2),
+                ..CopyIndex::ZERO
+            };
+            match states.value_at(&STATES, engine, copy) {
+                ExpressionValue::Value { value } if value.is_finite() && value > -0.5 => {
+                    Ok(value.round() as u32)
+                }
+                ExpressionValue::Value { value } => Err(format!(
+                    "cells.states is {value} at copy {}; a state is 0 or more",
+                    copy_name("", index)
+                )),
+                ExpressionValue::Error { message, .. } => Err(format!("cells.states: {message}")),
+                _ => Err("cells.states must have one value per copy".to_owned()),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 /// A copy's name: `name[2]`, or `name[2,3]` in an array.

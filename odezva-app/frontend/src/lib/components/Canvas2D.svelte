@@ -372,6 +372,25 @@
         fill: (typeof details.materials)[number] | undefined;
     };
 
+    /** The copies a mask leaves out, as outlines. */
+    const ghosts = $derived(
+        drawnBodies(details, true).flatMap(({ node, body }, n) =>
+            bodyCopies(body).flatMap((leaf, k) => {
+                const form = outline(leaf.object.shape);
+                const world = leafWorld(leaf);
+                return form && world
+                    ? [
+                          {
+                              key: `ghost-${n}-${node.id}-${k}`,
+                              path: outlinePath(form),
+                              matrix: svgMatrix(world)
+                          }
+                      ]
+                    : [];
+            })
+        )
+    );
+
     const objects = $derived(
         drawnBodies(details).flatMap(({ node, body }): (DrawnObject | DrawnBoolean)[] => {
             const fill = details.materials.find((m) => m.id === node.material);
@@ -1323,6 +1342,16 @@
 
         <!-- Later objects win, so they are drawn on top. -->
         <g transform={viewTransform}>
+            {#each ghosts as ghost (ghost.key)}
+                <path
+                    d={ghost.path}
+                    transform={ghost.matrix}
+                    fill="none"
+                    vector-effect="non-scaling-stroke"
+                    class="stroke-muted [stroke-dasharray:3_3]"
+                    stroke-width="1"
+                    pointer-events="none" />
+            {/each}
             {#each objects as drawn (drawn.key)}
                 {#if drawn.kind === 'object' && drawn.path}
                     {@const object = drawn.object}

@@ -89,6 +89,16 @@ export class ProjectStore {
         return this.loading;
     }
 
+    /** Fetches the masked arrays' copy states again. */
+    private async refreshCells() {
+        try {
+            const cells = ok(await api.geometryCells(this.id)).data;
+            if (this.details) this.details.cell_states = cells;
+        } catch {
+            // The next load brings them.
+        }
+    }
+
     /** Fetches the graded nodes' fields per copy again. */
     private async refreshCopies() {
         try {
@@ -157,6 +167,11 @@ export class ProjectStore {
                 // A copy node's change changes the copies of graded nodes in it.
                 if (details.graded_copies?.length || change.data.updated.some(usesCopyIndices))
                     void this.refreshCopies();
+                if (
+                    details.cell_states?.length ||
+                    change.data.updated.some((node) => node.kind === 'array' && node.cells)
+                )
+                    void this.refreshCells();
                 break;
             case 'Elements':
                 details.elements = apply(
@@ -180,6 +195,11 @@ export class ProjectStore {
                 break;
             case 'Setups':
                 details.setups = apply(details.setups, change.data.updated, change.data.deleted);
+                break;
+            case 'Masks':
+                details.masks = apply(details.masks, change.data.updated, change.data.deleted);
+                void this.refreshCells();
+                if (details.graded_copies?.length) void this.refreshCopies();
                 break;
             case 'Sweeps':
                 details.sweeps = apply(details.sweeps, change.data.updated, change.data.deleted);

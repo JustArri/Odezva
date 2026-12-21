@@ -26,6 +26,7 @@
         placedBodies,
         solid,
         unionSolids,
+        treeSolids,
         type Box3,
         type Vec3
     } from '$lib/solids';
@@ -57,6 +58,7 @@
     const selected = $derived(selectedId());
     const extent = $derived(extent3d(details));
     const bodies = $derived(placedBodies(details));
+    const ghosts = $derived(placedBodies(details, undefined, true));
     /** The selected object or boolean, in Geometry. */
     const selectedNode = $derived(selectedGroup() ?? selected);
     /** Whether a node is the selected one or inside the selected group. */
@@ -263,6 +265,25 @@
         scene.background = themeColor('--color-inset');
 
         const inGeometry = section === 'geometry';
+        // The copies a mask leaves out, as faint edges.
+        for (const { tree } of ghosts) {
+            for (const part of treeSolids(tree)) {
+                let geometry: THREE.BufferGeometry;
+                try {
+                    geometry = geometryOf(part.solid);
+                } catch {
+                    continue;
+                }
+                const edges = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(geometry, 25),
+                    new THREE.LineBasicMaterial({ color: fg, transparent: true, opacity: 0.3 })
+                );
+                geometry.dispose();
+                edges.matrixAutoUpdate = false;
+                edges.matrix.copy(matrixOf(part.world));
+                content.add(edges);
+            }
+        }
         // A beveled boolean as the server rounds it, every copy at once.
         const beveledDrawn = new Set<number>();
         for (const { node, material: fill, tree } of bodies) {
@@ -1118,6 +1139,7 @@
         // Rebuilds on any change to what is drawn.
         void [
             bodies,
+            ghosts,
             extent,
             selectedNode,
             section,

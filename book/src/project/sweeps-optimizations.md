@@ -71,8 +71,9 @@ The `drive` sets who chooses the points:
 - `external`: a script chooses the points (`evaluate`) and may tell a
   point's whole cost (`tell`), computed however it likes.
 
-The `algorithm` is Nelder–Mead (the default, a point or two at a time)
-or CMA-ES (a population at a time, which runs side by side). An
+The `algorithm` is Nelder–Mead (the default, a point or two at a time),
+CMA-ES (a population at a time, which runs side by side), or `genetic`,
+for [masks](#masks). An
 optimization is the definition; each run of it is an **optimization
 run**, a job that keeps the record of its points. The job service's API
 and MCP call a run a **study** (`POST /api/jobs/study`, its `study`
@@ -103,6 +104,26 @@ snapshot: the same goals, budget, search and seed, verify setup, fixed
 mesh and job services. **Run again with the current project** runs the
 optimization as the project defines it now. Mesh passes rerun the same
 way, with their settings.
+
+### Masks
+
+A sweep lists a [mask](parameters.md#masks) as it does a parameter,
+each value a whole mask: `{ "parameter": "pixels", "values": { "list":
+["1010…", "0110…"] } }`. A job's `values` set masks the same way.
+
+An optimization varies masks in `masks`, beside or instead of its
+`parameters`: `"masks": [{ "mask": "pixels" }]`. Each free cell is one
+more thing to vary, from the mask's value in the project. The
+`genetic` algorithm suits them: a population of masks (`batch`, by
+default twice CMA-ES's), parents picked by tournament, two-point
+crossover so that runs of neighboring cells stay together, mutation
+that changes about one cell in each mask (and moves numbers by a
+Gaussian step), and the best of parents and children kept. A mask it
+has run is not run again. It has converged when its whole population
+is one mask. Nelder–Mead and CMA-ES take masks too, rounding each
+cell's number to a state, but they move poorly over states. A run's
+points carry each mask's value; the GUI draws them as small grids, and
+**Apply to the project** sets the masks with the parameters.
 
 In the GUI, **Duplicate** copies an optimization, and **Copy** and
 **Paste** beside it, and beside its parameters and goals, carry them as

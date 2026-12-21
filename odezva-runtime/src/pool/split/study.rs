@@ -119,8 +119,25 @@ impl JobManager {
         let failed = |message: String| JobsError::Split(message);
         let (spec, goals, budget) = (&request.spec, request.goals.clone(), request.budget);
         if let Some(search) = &request.search {
-            if search.parameters.is_empty() {
-                return Err(failed("a search varies at least one parameter".into()));
+            if search.dimension() == 0 {
+                return Err(failed(
+                    "a search varies at least one parameter or mask cell".into(),
+                ));
+            }
+            for searched in &search.masks {
+                let name = &searched.mask;
+                let masks = spec.project.masks();
+                let Some(mask) = masks.iter().find(|info| info.mask.name == *name) else {
+                    return Err(failed(format!("there is no mask `{name}`")));
+                };
+                if mask.mask.levels != searched.levels
+                    || mask.free != searched.start.chars().count()
+                {
+                    return Err(failed(format!(
+                        "mask `{name}` has {} levels and {} free cells; the search's differ",
+                        mask.mask.levels, mask.free
+                    )));
+                }
             }
             for parameter in &search.parameters {
                 let name = &parameter.parameter;
@@ -160,7 +177,7 @@ impl JobManager {
         if let (Some(search), Some(budget)) = (&request.search, budget) {
             let first = search
                 .algorithm
-                .first_batch(search.parameters.len(), search.batch);
+                .first_batch(search.dimension(), search.batch);
             if budget < first {
                 return Err(failed(format!(
                     "a budget of {budget} points cannot run the search's first batch of \
@@ -222,9 +239,13 @@ impl JobManager {
         let mut study = Study::new(goals, budget, request.search.clone());
         study.verify = request.verify.as_ref().map(|verify| verify.count);
         let optimizer = request.search.as_ref().map(|search| {
-            search
-                .algorithm
-                .start(search.start(), search.batch, search.tolerance, search.seed)
+            search.algorithm.start(
+                search.start(),
+                search.levels(),
+                search.batch,
+                search.tolerance,
+                search.seed,
+            )
         });
         self.store.create(&job, spec)?;
         if let Some(verify) = &request.verify {
@@ -383,7 +404,7 @@ impl JobManager {
             let seed = search.seed.wrapping_add(study.evaluations.len() as u64);
             search
                 .algorithm
-                .start(start, search.batch, search.tolerance, seed)
+                .start(start, search.levels(), search.batch, search.tolerance, seed)
         });
         job.state = JobState::Running {
             started_at: Utc::now(),

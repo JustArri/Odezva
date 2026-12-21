@@ -26,6 +26,7 @@
     import { frequencyUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import TextCell from './TextCell.svelte';
+    import MaskGrid from './MaskGrid.svelte';
     import RawCopy from './RawCopy.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -39,7 +40,8 @@
 
     const algorithms: Record<Algorithm, string> = {
         nelder_mead: 'Nelder–Mead',
-        cma_es: 'CMA-ES'
+        cma_es: 'CMA-ES',
+        genetic: 'Genetic (for masks)'
     };
     const drives: Record<Drive, string> = {
         auto: 'Automatic',
@@ -90,7 +92,10 @@
     }
 
     function summary(entry: OptimizationInfo): string {
-        const names = entry.parameters.map((varied) => varied.parameter).join(', ');
+        const names = [
+            ...(entry.parameters ?? []).map((varied) => varied.parameter),
+            ...(entry.masks ?? []).map((varied) => varied.mask)
+        ].join(', ');
         const goals = entry.goals?.length ?? 0;
         return `${names} · ${goals} ${goals === 1 ? 'goal' : 'goals'} · ${algorithms[entry.algorithm ?? 'nelder_mead']}`;
     }
@@ -108,13 +113,18 @@
         run(async () => {
             const setup = details.setups[0];
             const parameter = details.parameters[0];
-            if (!setup || !parameter) {
-                throw new Error('An optimization needs a setup to run and a parameter to vary.');
+            const mask = details.masks[0];
+            if (!setup || !(parameter || mask)) {
+                throw new Error(
+                    'An optimization needs a setup to run and a parameter or mask to vary.'
+                );
             }
             const created = await edits.optimizations.create(store, {
                 name: freshName('optimization', optimizations),
                 setup: setup.id,
-                parameters: [bounds(parameter.name)],
+                ...(parameter
+                    ? { parameters: [bounds(parameter.name)] }
+                    : { parameters: [], masks: [{ mask: mask.name }], algorithm: 'genetic' }),
                 goals: []
             });
             await select(store.id, 'optimizations', created);
@@ -126,24 +136,46 @@
     ) => run(() => edits.optimizations.update(store, target.id, patch));
 
     function setParameter(target: OptimizationInfo, index: number, varied: OptimizedParameter) {
-        const parameters = target.parameters.slice();
+        const parameters = (target.parameters ?? []).slice();
         parameters[index] = varied;
         return update(target, { parameters });
     }
 
     function addParameter(target: OptimizationInfo) {
         const free = details.parameters.find(
-            (parameter) => !target.parameters.some((varied) => varied.parameter === parameter.name)
+            (parameter) =>
+                !(target.parameters ?? []).some((varied) => varied.parameter === parameter.name)
         );
-        if (free) return update(target, { parameters: [...target.parameters, bounds(free.name)] });
+        if (free)
+            return update(target, {
+                parameters: [...(target.parameters ?? []), bounds(free.name)]
+            });
     }
+
+    /** The coordinates a search moves: each parameter and each free cell of a mask. */
+    const dimension = (target: OptimizationInfo) =>
+        (target.parameters ?? []).length +
+        (target.masks ?? []).reduce(
+            (sum, varied) =>
+                sum + (details.masks.find((mask) => mask.name === varied.mask)?.free ?? 0),
+            0
+        );
 
     /** The points the search's first batch asks for, as the job service counts them. */
     const firstBatch = (target: OptimizationInfo) => {
-        const n = target.parameters.length;
+        const n = dimension(target);
+        const cma = 4 + Math.floor(3 * Math.log(Math.max(n, 1)));
         if (target.algorithm === 'nelder_mead') return n + 1;
-        return Math.max(2, target.batch ?? 4 + Math.floor(3 * Math.log(Math.max(n, 1))));
+        if (target.algorithm === 'genetic') return Math.max(4, target.batch ?? 2 * cma);
+        return Math.max(2, target.batch ?? cma);
     };
+
+    function addMask(target: OptimizationInfo) {
+        const free = details.masks.find(
+            (mask) => !(target.masks ?? []).some((varied) => varied.mask === mask.name)
+        );
+        if (free) return update(target, { masks: [...(target.masks ?? []), { mask: free.name }] });
+    }
 
     /** Whether the solver of `target`'s setup can keep a mesh fixed. */
     const keepsMesh = (target: OptimizationInfo) =>
@@ -373,13 +405,13 @@
                         <h3 class="eyebrow">Parameters</h3>
                         <RawCopy
                             label="parameters"
-                            value={target.parameters}
+                            value={target.parameters ?? []}
                             paste={(value) => pasteList(target, 'parameters', value)} />
                     </div>
                     <p class="text-muted text-xs">
                         Each varies between its bounds, from its start (by default their middle).
                     </p>
-                    {#each target.parameters as varied, index (varied.parameter)}
+                    {#each target.parameters ?? [] as varied, index (varied.parameter)}
                         <div class="flex flex-wrap items-end gap-2">
                             <label class="flex flex-col gap-1">
                                 <span class="label">Parameter</span>
@@ -431,13 +463,17 @@
                                 type="button"
                                 aria-label="Remove parameter"
                                 class="text-danger hover:bg-danger-soft rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
-                                disabled={target.parameters.length === 1}
-                                title={target.parameters.length === 1
-                                    ? 'An optimization varies at least one parameter'
+                                disabled={(target.parameters ?? []).length +
+                                    (target.masks ?? []).length ===
+                                    1}
+                                title={(target.parameters ?? []).length +
+                                    (target.masks ?? []).length ===
+                                1
+                                    ? 'An optimization varies at least one parameter or mask'
                                     : undefined}
                                 onclick={() =>
                                     update(target, {
-                                        parameters: target.parameters.filter(
+                                        parameters: (target.parameters ?? []).filter(
                                             (_, at) => at !== index
                                         )
                                     })}>
@@ -449,12 +485,86 @@
                         <button
                             type="button"
                             class="btn btn-sm text-accent"
-                            disabled={target.parameters.length >= details.parameters.length}
+                            disabled={(target.parameters ?? []).length >= details.parameters.length}
                             onclick={() => addParameter(target)}>
                             Add a parameter
                         </button>
                     </div>
                 </section>
+
+                {#if details.masks.length}
+                    <section class="grid gap-2">
+                        <h3 class="eyebrow">Masks</h3>
+                        <p class="text-muted text-xs">
+                            Each varies every free cell, from its value in the project; the best
+                            point's mask applies as a parameter's value does.
+                            {#if (target.masks ?? []).length && target.algorithm !== 'genetic'}
+                                <span class="text-warn">
+                                    {algorithms[target.algorithm ?? 'nelder_mead']} moves numbers and
+                                    rounds cells to states; the genetic algorithm suits masks.
+                                </span>
+                            {/if}
+                        </p>
+                        {#each target.masks ?? [] as varied, index (varied.mask)}
+                            {@const mask = details.masks.find(
+                                (entry) => entry.name === varied.mask
+                            )}
+                            <div class="flex flex-wrap items-center gap-2">
+                                <select
+                                    class="control w-36"
+                                    aria-label="Mask"
+                                    value={varied.mask}
+                                    onchange={(event) =>
+                                        update(target, {
+                                            masks: (target.masks ?? []).map((other, at) =>
+                                                at === index
+                                                    ? { mask: event.currentTarget.value }
+                                                    : other
+                                            )
+                                        })}>
+                                    {#each details.masks as option (option.id)}
+                                        <option value={option.name}>{option.name}</option>
+                                    {/each}
+                                </select>
+                                {#if mask}
+                                    <MaskGrid
+                                        size={mask.size}
+                                        states={mask.states}
+                                        levels={mask.levels ?? 2}
+                                        freeCell={mask.free_cell}
+                                        cell={6} />
+                                    <span class="text-muted text-xs">
+                                        {mask.free} free cells · {mask.levels ?? 2} levels
+                                    </span>
+                                {/if}
+                                <button
+                                    type="button"
+                                    aria-label="Remove mask"
+                                    class="text-danger hover:bg-danger-soft rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
+                                    disabled={(target.parameters ?? []).length +
+                                        (target.masks ?? []).length ===
+                                        1}
+                                    onclick={() =>
+                                        update(target, {
+                                            masks: (target.masks ?? []).filter(
+                                                (_, at) => at !== index
+                                            )
+                                        })}>
+                                    <Icon icon={trash} class="size-4" />
+                                </button>
+                            </div>
+                        {/each}
+                        <div>
+                            <button
+                                type="button"
+                                class="btn btn-sm text-accent"
+                                disabled={(target.masks ?? []).length >= details.masks.length}
+                                onclick={() => addMask(target)}>
+                                Add a mask
+                            </button>
+                        </div>
+                    </section>
+                {/if}
 
                 <section class="grid gap-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -915,7 +1025,7 @@
                                     {/each}
                                 </select>
                             </label>
-                            {#if target.algorithm === 'cma_es'}
+                            {#if target.algorithm === 'cma_es' || target.algorithm === 'genetic'}
                                 <label
                                     class="flex flex-col gap-1"
                                     title="Points run side by side each generation">

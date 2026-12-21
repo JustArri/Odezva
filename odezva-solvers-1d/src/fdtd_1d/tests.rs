@@ -2737,6 +2737,7 @@ fn loads_graded_by_their_copy_act_as_the_loads_written_out() {
             .create_node(NodeInput::new(
                 "row",
                 NodeKind::Array {
+                    cells: None,
                     steps: vec![LatticeStep {
                         count: "2".into(),
                         step: Point::z("20".into()),
@@ -2826,6 +2827,7 @@ fn copied_ports_and_probes_act_as_the_ones_written_out() {
     let mut row = NodeInput::new(
         "row",
         NodeKind::Array {
+            cells: None,
             steps: vec![LatticeStep {
                 count: "2".into(),
                 step: Point::z("20".into()),
