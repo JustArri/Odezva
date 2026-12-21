@@ -186,7 +186,9 @@ version 1's option line, a `%` line naming the columns of each matrix
 row (`n11x n11y n21x n21y n12x n12y n22x n22y` for a two-port), the
 data and `END`. A block has one reference impedance for every port, and
 the columns are named by port digits, so a file holds at most 9 ports.
-Points that did not finish are named in the comments. In the GUI, a
+Points that did not finish are named in the comments. In the GUI the
+number format starts as dB and angle for S and as real and imaginary
+parts for Z and Y, each kept as chosen; a
 sweep point's S-parameters view has an **MDIF** button beside
 **Touchstone**.
 

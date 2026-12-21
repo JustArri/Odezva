@@ -3,7 +3,7 @@
 //! are the job's parts, one after another; a thread follows them as a
 //! split job's are. See `book/src/design/mesh-refinement.md`.
 
-use super::{FOLLOW_INTERVAL, JobManager, JobsError, Part, Service, interrupted_state};
+use super::{FOLLOW_INTERVAL, JobManager, JobsError, Part, interrupted_state};
 use crate::jobs::{
     Job, JobId, JobState, Phase, Progress,
     adapt::{
@@ -126,9 +126,16 @@ impl JobManager {
         let settings = record.pass_settings(index);
         let mut spec = pass_spec(&base, &settings)?;
         spec.part_of = Some(id);
-        let (job, _) = self
-            .queue_part(&spec, &Service::Here)
-            .map_err(|error| error.to_string())?;
+        // A pass's setup differs from the project's by the raised settings
+        // alone, so it is outdated only as the passes' job is.
+        let mut queued = Job::queued(&spec).map_err(|error| error.to_string())?;
+        queued.fingerprint = Job::queued(&base)
+            .map_err(|error| error.to_string())?
+            .fingerprint;
+        let job = self
+            .enqueue(queued, &spec)
+            .map_err(|error| error.to_string())?
+            .id;
         let part = Part {
             job,
             excitations: Vec::new(),

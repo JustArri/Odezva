@@ -274,8 +274,11 @@ job on the least busy. **Split by frequency** runs it in slices of the band
 instead, one per worker. The menu shows as well for one service with
 several workers. A split job lists its parts beneath it, each with its
 excitations, and an optimization run its points (*Point n*, or
-*Verification of point n*, with their parameter values); the chevron
-before a job shows or hides its parts, hidden at first. The Jobs panel shows queued and running jobs with their progress;
+*Verification of point n*, with their parameter values), mesh passes
+theirs (*Pass n*); the chevron
+before a job shows or hides its parts, hidden at first. A job's details
+panel takes the width the forms do, dragged at its edge; its results list
+each output once, with how many points a sweep's or study's holds. The Jobs panel shows queued and running jobs with their progress;
 jobs whose project has changed since are marked *outdated*. **Combine**
 on a finished job opens a table of the terminals it solved, each with an
 amplitude and a delay, and queues their
@@ -519,6 +522,12 @@ conversion between ports. **Auto scale** fits the axes to the data;
 unchecked, it starts from the fitted ranges and takes typed limits for
 frequency and value (the polar chart takes its radius). Drag zooms in the
 curves over frequency, double-click returns to the scale chosen.
+**Goals**, offered on an output's S-, Z- or Y-parameters when the
+project's optimizations have goals on them, draws each goal's target
+dashed over its band, or as a marker at a single frequency, on the view
+its part reads in (dB, magnitude, phase, real or imaginary part); its
+label names the optimization, the entry, the target, the band and, when
+the goal refers S elsewhere, to what. It stays as set for every chart.
 
 ## Solvers
 

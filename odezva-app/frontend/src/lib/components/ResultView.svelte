@@ -56,7 +56,7 @@
     import ResonanceFinder from './ResonanceFinder.svelte';
     import Playback from './Playback.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
-    import ComplexChart, { type ComplexCurve } from './ComplexChart.svelte';
+    import ComplexChart, { type ComplexCurve, type GoalMark } from './ComplexChart.svelte';
     import FieldMap from './FieldMap.svelte';
     import FieldView3D, { type ArrowOptions, type FieldPlane } from './FieldView3D.svelte';
     import {
@@ -72,7 +72,12 @@
         type MapComponent,
         type MapPart
     } from '$lib/fieldMap';
-    import { generalViews, scatteringViews, series as complexSeries } from '$lib/complexViews';
+    import {
+        generalViews,
+        scatteringViews,
+        series as complexSeries,
+        type ComplexView
+    } from '$lib/complexViews';
     import { SeriesFrames } from '$lib/seriesFrames';
     import { extrudeSegments, perTriangle } from '$lib/surfaceView';
     import {
@@ -1113,8 +1118,70 @@
         };
     });
 
-    // The Touchstone export's number format, and its failure.
-    let touchstoneFormat = $state<TouchstoneFormat>('ma');
+    const goalViews: Partial<Record<string, ComplexView>> = {
+        db: 'db',
+        magnitude: 'linear',
+        phase: 'phase',
+        real: 're',
+        imaginary: 'im'
+    };
+    const goalSigns: Record<string, string> = { below: '<', above: '>', equal: '=' };
+    const goalUnit = (view: ComplexView, network: 's' | 'z' | 'y') =>
+        view === 'db'
+            ? ' dB'
+            : view === 'phase'
+              ? '°'
+              : network === 'z'
+                ? ' Ω'
+                : network === 'y'
+                  ? ' S'
+                  : '';
+    const bandText = (band: { start: number; end: number } | null | undefined) =>
+        !band
+            ? ''
+            : band.start === band.end
+              ? ` at ${formatNumber(band.start)} ${units.frequency.name}`
+              : ` over ${formatNumber(band.start)}–${formatNumber(band.end)} ${units.frequency.name}`;
+
+    /**
+     * The targets of the project's optimization goals on output `output`'s
+     * `network` parameters, named as its curves are.
+     */
+    function goalMarks(output: number, network: 's' | 'z' | 'y', name: string): GoalMark[] {
+        return (store.details?.optimizations ?? []).flatMap((optimization) =>
+            (optimization.goals ?? []).flatMap((goal): GoalMark[] => {
+                const m = goal.measure;
+                if (m.type !== 'network' || (m.parameters ?? 's') !== network) return [];
+                if (m.output != null && m.output !== output) return [];
+                const view = goalViews[m.part ?? 'db'];
+                const sign = goalSigns[goal.operator];
+                if (!view || !sign || m.distance_from || goal.target == null) return [];
+                const referred = m.load_impedances?.length
+                    ? ', to the load'
+                    : m.reference_impedances?.length
+                      ? `, re ${m.reference_impedances.join(', ')} Ω`
+                      : '';
+                return [
+                    {
+                        label: `${optimization.name}: ${name}${m.row + 1}${m.column + 1} ${sign} ${formatNumber(goal.target)}${goalUnit(view, network)}${bandText(m.band)}${referred}`,
+                        view,
+                        start: m.band?.start,
+                        end: m.band?.end,
+                        target: goal.target
+                    }
+                ];
+            })
+        );
+    }
+
+    // The Touchstone export's number format, per network, and its failure:
+    // S in dB, Z and Y as real and imaginary parts, until another is chosen.
+    let touchstoneFormats = $state<Record<'s' | 'z' | 'y', TouchstoneFormat>>({
+        s: 'db',
+        z: 'ri',
+        y: 'ri'
+    });
+    const touchstoneFormat = $derived(touchstoneFormats[network]);
     let exportError = $state<string | null>(null);
 
     async function exportTouchstone() {
@@ -1660,7 +1727,10 @@
                         class="control py-0.5 text-xs"
                         aria-label="Touchstone number format"
                         title="How the file writes each entry"
-                        bind:value={touchstoneFormat}>
+                        value={touchstoneFormat}
+                        onchange={(event) =>
+                            (touchstoneFormats[network] = event.currentTarget
+                                .value as TouchstoneFormat)}>
                         <option value="ma">Magnitude, angle</option>
                         <option value="db">dB, angle</option>
                         <option value="ri">Real, imaginary</option>
@@ -1716,6 +1786,7 @@
                     unit={network === 's' ? '' : network === 'z' ? 'Ω' : 'S'}
                     views={network === 's' ? scatteringViews(true) : generalViews}
                     initial={network === 's' ? undefined : 'reim'}
+                    goals={goalMarks(result.output, network, name)}
                     frequencyScale={units.frequency.scale}
                     frequencyUnit={units.frequency.name}
                     timeScale={units.time.scale}
