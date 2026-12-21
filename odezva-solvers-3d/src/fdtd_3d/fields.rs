@@ -309,19 +309,17 @@ impl Fields {
         Ok(())
     }
 
-    /// Steps E or H only within `depth` points of the grid's faces: the
-    /// fine box's shell, which holds the background alone, for a trial
-    /// of what reaches its surface.
-    pub fn update_shell(&mut self, space: &Space, electric: bool, depth: usize) {
-        arrays!(&mut self.storage, arrays => arrays.update_in(space, electric, Some(depth)));
+    /// Steps E or H only over `shell`, points near the grid's faces which
+    /// hold the background alone.
+    pub fn update_shell(&mut self, space: &Space, shell: &Shell) {
+        arrays!(&mut self.storage, arrays => arrays.update_shell(space, shell));
     }
 
-    /// Adds these values within `depth` points of the grid's faces to
-    /// `to`'s, leaving 0 here.
-    pub fn drain_shell(&mut self, to: &mut Fields, space: &Space, depth: usize) {
+    /// Adds these values over `shell` to `to`'s, leaving 0 here.
+    pub fn drain_shell(&mut self, to: &mut Fields, space: &Space, shell: &Shell) {
         match (&mut self.storage, &mut to.storage) {
-            (Storage::Double(from), Storage::Double(to)) => from.drain_shell(to, space, depth),
-            (Storage::Single(from), Storage::Single(to)) => from.drain_shell(to, space, depth),
+            (Storage::Double(from), Storage::Double(to)) => from.drain_shell(to, space, shell),
+            (Storage::Single(from), Storage::Single(to)) => from.drain_shell(to, space, shell),
             _ => panic!("a shell drained between precisions"),
         }
     }
@@ -357,11 +355,6 @@ impl<T: Real> Arrays<T> {
     /// points, so that the loops have no branches and vectorize. The
     /// arithmetic is that of one point at a time, in the same order.
     fn update(&mut self, space: &Space, electric: bool) {
-        self.update_in(space, electric, None);
-    }
-
-    /// As `update`, within `shell` points of the faces if given.
-    fn update_in(&mut self, space: &Space, electric: bool, shell: Option<usize>) {
         let layout = space.layout;
         let planes = layout.s[2];
         let tasks = (space.pool.threads() * 2).min(planes).max(1);
@@ -376,38 +369,6 @@ impl<T: Real> Arrays<T> {
             .into_iter()
             .map(|component| RowPlan::new(space, component, electric, &psi))
             .collect();
-        if let Some(depth) = shell {
-            // A shell's planes differ in their work: threads take its rows.
-            let units: Vec<(usize, usize, usize, std::ops::Range<usize>)> = rows
-                .iter()
-                .enumerate()
-                .flat_map(|(r, plan)| {
-                    plan.z.clone().flat_map(move |pz| {
-                        plan.y.clone().flat_map(move |py| {
-                            stretches(&plan.x, &plan.y, &plan.z, [py, pz], Some(depth))
-                                .map(move |xs| (r, py, pz, xs))
-                        })
-                    })
-                })
-                .collect();
-            let tasks = space.pool.threads().max(1).min(units.len().max(1));
-            let task = |k: usize| {
-                let mut dv = vec![T::default(); layout.s[0]];
-                let mut dw = vec![T::default(); layout.s[0]];
-                let n = units.len();
-                for (r, py, pz, xs) in units[k * n / tasks..(k + 1) * n / tasks].iter().cloned() {
-                    // SAFETY: each row of a component is one unit's, and no
-                    // task writes the other field.
-                    unsafe { rows[r].row(space, coefficients, f, [py, pz], xs, &mut dv, &mut dw) };
-                }
-            };
-            if tasks == 1 {
-                task(0);
-            } else {
-                space.pool.run(tasks, &task);
-            }
-            return;
-        }
         let task = |k: usize| {
             let (z0, z1) = (k * planes / tasks, (k + 1) * planes / tasks);
             let mut dv = vec![T::default(); layout.s[0]];
@@ -435,36 +396,58 @@ impl<T: Real> Arrays<T> {
         }
     }
 
-    fn drain_shell(&mut self, to: &mut Self, space: &Space, depth: usize) {
+    /// Steps `shell`'s rows, its tasks taking stretches of equal work.
+    fn update_shell(&mut self, space: &Space, shell: &Shell) {
+        let layout = space.layout;
+        let f = Shared(self.f.as_mut_ptr());
+        let psi: Vec<Shared<T>> = self
+            .psi
+            .iter_mut()
+            .map(|v| Shared(v.as_mut_ptr()))
+            .collect();
+        let coefficients = &self.coefficients;
+        let rows: Vec<RowPlan<T>> = (if shell.electric {
+            Component::E
+        } else {
+            Component::H
+        })
+        .into_iter()
+        .map(|component| RowPlan::new(space, component, shell.electric, &psi))
+        .collect();
+        let task = |k: usize| {
+            let mut dv = vec![T::default(); layout.s[0]];
+            let mut dw = vec![T::default(); layout.s[0]];
+            for &(r, py, pz, x0, x1) in &shell.units[shell.bounds[k]..shell.bounds[k + 1]] {
+                // SAFETY: each row of a component is one unit's, and no
+                // task writes the other field.
+                unsafe {
+                    rows[r as usize].row(
+                        space,
+                        coefficients,
+                        f,
+                        [py as usize, pz as usize],
+                        x0 as usize..x1 as usize,
+                        &mut dv,
+                        &mut dw,
+                    )
+                };
+            }
+        };
+        space.pool.run(shell.bounds.len() - 1, &task);
+    }
+
+    fn drain_shell(&mut self, to: &mut Self, space: &Space, shell: &Shell) {
         let layout = space.layout;
         let size = layout.size();
-        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
-        let mut units = Vec::new();
-        for component in Component::ALL {
-            let lattice = component.lattice();
-            let spans: [std::ops::Range<usize>; 3] =
-                std::array::from_fn(|axis| span(lattice[axis], n[axis]));
-            let base = component.index() * size;
-            for pz in spans[2].clone() {
-                for py in spans[1].clone() {
-                    for xs in stretches(&spans[0], &spans[1], &spans[2], [py, pz], Some(depth)) {
-                        let first = base + layout.at([xs.start, py, pz]);
-                        units.push(first..first + xs.len());
-                    }
-                }
-            }
-        }
         let (from, into) = (Shared(self.f.as_mut_ptr()), Shared(to.f.as_mut_ptr()));
-        let tasks = space.pool.threads().max(1).min(units.len().max(1));
         let task = |k: usize| {
-            let n = units.len();
-            for range in &units[k * n / tasks..(k + 1) * n / tasks] {
+            for &(r, py, pz, x0, x1) in &shell.units[shell.bounds[k]..shell.bounds[k + 1]] {
+                let start = r as usize * size + layout.at([x0 as usize, py as usize, pz as usize]);
+                let len = (x1 - x0) as usize;
                 // SAFETY: the units are disjoint stretches of both arrays.
                 unsafe {
-                    let from =
-                        std::slice::from_raw_parts_mut(from.get().add(range.start), range.len());
-                    let to =
-                        std::slice::from_raw_parts_mut(into.get().add(range.start), range.len());
+                    let from = std::slice::from_raw_parts_mut(from.get().add(start), len);
+                    let to = std::slice::from_raw_parts_mut(into.get().add(start), len);
                     for (to, from) in to.iter_mut().zip(from) {
                         *to += *from;
                         *from = T::default();
@@ -472,11 +455,7 @@ impl<T: Real> Arrays<T> {
                 }
             }
         };
-        if tasks == 1 {
-            task(0);
-        } else {
-            space.pool.run(tasks, &task);
-        }
+        space.pool.run(shell.bounds.len() - 1, &task);
     }
 
     /// Fills H's ghost cells: mirrored (negated) on magnetic walls, the
@@ -579,6 +558,73 @@ impl<T: Real> Arrays<T> {
         sums.into_iter()
             .map(|sum| sum.into_inner().expect("a sum"))
             .sum()
+    }
+}
+
+/// Rows near a grid's faces, for one field's components (or every
+/// component's, by index), and the tasks' shares of them, of equal work.
+pub(super) struct Shell {
+    electric: bool,
+    /// (component, y, z, x from, x to), the component its place among
+    /// the field's or, for every component's, its index.
+    units: Vec<(u8, u32, u32, u32, u32)>,
+    bounds: Vec<usize>,
+}
+
+impl Shell {
+    /// E's or H's points within `depth` of the faces: `Some(electric)`;
+    /// with `None`, every component's.
+    pub fn new(space: &Space, field: Option<bool>, depth: usize) -> Self {
+        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        let components: Vec<Component> = match field {
+            Some(true) => Component::E.into_iter().collect(),
+            Some(false) => Component::H.into_iter().collect(),
+            None => Component::ALL.into_iter().collect(),
+        };
+        let mut units = Vec::new();
+        for (r, component) in components.into_iter().enumerate() {
+            let lattice = component.lattice();
+            let spans: [std::ops::Range<usize>; 3] =
+                std::array::from_fn(|axis| span(lattice[axis], n[axis]));
+            let r = if field.is_some() {
+                r
+            } else {
+                component.index()
+            };
+            for pz in spans[2].clone() {
+                for py in spans[1].clone() {
+                    for xs in stretches(&spans[0], &spans[1], &spans[2], [py, pz], Some(depth)) {
+                        units.push((
+                            r as u8,
+                            py as u32,
+                            pz as u32,
+                            xs.start as u32,
+                            xs.end as u32,
+                        ));
+                    }
+                }
+            }
+        }
+        // A row costs its points and some more to start.
+        let work = |u: &(u8, u32, u32, u32, u32)| (u.4 - u.3) as usize + 16;
+        let total: usize = units.iter().map(work).sum();
+        let tasks = (space.pool.threads() * 4).clamp(1, units.len().max(1));
+        let mut bounds = vec![0];
+        let mut done = 0;
+        for (i, unit) in units.iter().enumerate() {
+            done += work(unit);
+            if done * tasks >= bounds.len() * total && bounds.len() < tasks {
+                bounds.push(i + 1);
+            }
+        }
+        if *bounds.last().expect("a bound") != units.len() {
+            bounds.push(units.len());
+        }
+        Self {
+            electric: field == Some(true),
+            units,
+            bounds,
+        }
     }
 }
 

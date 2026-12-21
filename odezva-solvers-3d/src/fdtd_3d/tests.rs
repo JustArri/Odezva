@@ -5604,3 +5604,120 @@ fn a_dipole_with_local_time_steps_matches_as_on_the_fully_fine_grid() {
     );
     assert!(local_apart < 0.05, "{local_apart}");
 }
+
+/// A dipole fed at its middle in a cube of air `size` mm on a side, in a
+/// dielectric cube of `epsilon_r` and `cube` mm on a side if given.
+fn dipole_in(size: f64, cube: Option<(f64, &str)>) -> Project {
+    let s = size.to_string();
+    let mut project = project_in((&s, &s, &s), Boundary::Open, Boundary::Open, ("1", "3"));
+    let c = size / 2.0;
+    let at = |v: f64| format!("{v}");
+    if let Some((side, epsilon_r)) = cube {
+        let glass = material(&mut project, epsilon_r, "0");
+        let h = side / 2.0;
+        project
+            .create_object(ObjectInput::new(
+                "cube",
+                glass,
+                cuboid(
+                    (&at(c - h), &at(c - h), &at(c - h)),
+                    (&at(c + h), &at(c + h), &at(c + h)),
+                ),
+            ))
+            .unwrap();
+    }
+    for (name, low, high) in [("lower", c - 38.0, c - 2.0), ("upper", c + 2.0, c + 38.0)] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                PEC,
+                cuboid(
+                    (&at(c - 1.0), &at(c - 1.0), &at(low)),
+                    (&at(c + 1.0), &at(c + 1.0), &at(high)),
+                ),
+            ))
+            .unwrap();
+    }
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "feed".into(),
+            signal: None,
+            kind: ExcitationKind::DiscretePort {
+                position: point(&at(c), &at(c), &at(c - 2.0)),
+                end: Some(point(&at(c), &at(c), &at(c + 2.0))),
+                modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
+                    polarization: Polarization { angle: "0".into() },
+                }],
+                impedance: Some("50".into()),
+                load: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    project
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p odezva-solvers-3d local_steps_speed -- --ignored --nocapture"]
+fn local_steps_speed() {
+    type Case = (&'static str, f64, Option<(f64, &'static str)>, &'static str);
+    let cases: [Case; 4] = [
+        ("dipole, 400 mm of air", 400.0, None, "4"),
+        (
+            "dipole in a 40 mm cube of ε 6, 400 mm of air",
+            400.0,
+            Some((40.0, "6")),
+            "4",
+        ),
+        (
+            "dipole in a 40 mm cube of ε 6, 400 mm of air",
+            400.0,
+            Some((40.0, "6")),
+            "5",
+        ),
+        (
+            "dipole in a 40 mm cube of ε 6, 600 mm of air",
+            600.0,
+            Some((40.0, "6")),
+            "5",
+        ),
+    ];
+    for (name, size, cube, ratio) in cases {
+        let mut project = dipole_in(size, cube);
+        let timed = |project: &mut Project, ratio: &str, steps: &str| {
+            let started = std::time::Instant::now();
+            let results = dipole_run(project, ratio, steps);
+            (results, started.elapsed().as_secs_f64())
+        };
+        let (fine, fine_time) = timed(&mut project, "0", "shared");
+        let (shared, shared_time) = timed(&mut project, ratio, "shared");
+        let (local, local_time) = timed(&mut project, ratio, "local");
+        let (_, _, a) = s_matrix(&fine);
+        let apart = |b: &Results<Array>| {
+            let (_, _, b) = s_matrix(b);
+            a.iter()
+                .zip(&b)
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0, f64::max)
+        };
+        let note = |r: &Results<Array>, start: &str| {
+            r.warnings
+                .iter()
+                .find(|w| w.starts_with(start))
+                .cloned()
+                .unwrap_or_default()
+        };
+        eprintln!(
+            "{name}, ratio {ratio}: fully fine {fine_time:.1} s ({} nodes); shared {shared_time:.1} s, \
+             S11 apart {:.4}; local {local_time:.1} s, apart {:.4}\n  {}\n  {}",
+            mesh_number(&fine, "nodes"),
+            apart(&shared),
+            apart(&local),
+            note(&shared, "subgridded"),
+            note(&local, "local time steps")
+        );
+    }
+}

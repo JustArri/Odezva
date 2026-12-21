@@ -7,7 +7,7 @@
 //! faces around the fine edges it feeds, with its mass and theirs lumped.
 
 use super::super::{
-    fields::{Fields, Precision, Real, Visit},
+    fields::{Fields, Precision, Real, Shell, Visit},
     general::General,
     space::{Component, Space},
     walls::WallState,
@@ -73,9 +73,10 @@ pub(in super::super) struct Outer {
 /// K x = D (e* + F Pᵀ q₀) each coarse step.
 struct Local {
     steps: usize,
-    /// How far from its faces, in points, the fine box responds to its
-    /// surface within a coarse step.
-    depth: usize,
+    /// Per substep, the fine box's H and E points its response to the
+    /// surface reaches by then, and a point more; then all it reaches.
+    shells: Vec<(Shell, Shell)>,
+    reached: Shell,
     /// Per surface edge, D = l / F, F its step per unit of its faces'
     /// sum over the coarse step.
     scale: Vec<f64>,
@@ -525,7 +526,7 @@ impl Outer {
         // K x = D (e* + F Pᵀ q − x̂) + K x̂.
         let foreseen = run.next.clone();
         let mut kx = vec![0.0; ns];
-        local.apply(&foreseen, &mut kx);
+        local.apply(&self.space.pool, &foreseen, &mut kx);
         let rhs: Vec<f64> = (0..ns)
             .map(|k| {
                 let x = run.star[k] + steps * self.surface.factor[k] * gathered[k] - foreseen[k];
@@ -533,7 +534,7 @@ impl Outer {
             })
             .collect();
         let mut x = foreseen.clone();
-        local.solve(&rhs, &mut x);
+        local.solve(&self.space.pool, &rhs, &mut x);
         let change: Vec<f64> = x
             .iter()
             .zip(&foreseen)
@@ -541,7 +542,7 @@ impl Outer {
             .collect();
         let mut response = run.response.take().expect("a response grid");
         let (pulled, last) = self.respond(local, fine_space, &mut response, &self.spread(&change));
-        response.drain_shell(fine, fine_space, local.depth);
+        response.drain_shell(fine, fine_space, &local.reached);
         run.response = Some(response);
         for k in 0..averaged.len() {
             averaged[k] += pulled[k];
@@ -779,14 +780,14 @@ impl Outer {
         self.hold(grid, held);
         let mut sum = vec![0.0; held.len()];
         let mut pull = vec![0.0; held.len()];
-        for k in 0..local.steps {
-            grid.update_shell(fine_space, false, k + 3);
+        for (k, (h, e)) in local.shells.iter().enumerate() {
+            grid.update_shell(fine_space, h);
             self.pulls(grid, &mut pull);
             let weight = if k + 1 == local.steps { 0.5 } else { 1.0 };
             for (sum, &pull) in sum.iter_mut().zip(&pull) {
                 *sum += weight * pull;
             }
-            grid.update_shell(fine_space, true, k + 3);
+            grid.update_shell(fine_space, e);
         }
         let steps = local.steps as f64;
         (sum.iter().map(|sum| sum / steps).collect(), pull)
@@ -797,7 +798,6 @@ impl Outer {
     /// edge, edges far enough apart probed together. `fine_space` holds
     /// only the background within the returned depth of its faces.
     pub fn localize(&mut self, fine_space: &Space, steps: usize) -> Result<String, String> {
-        let depth = steps + 3;
         let size = self.space.layout.size();
         let ns = self.surface.index.len();
         let cl = &self.space.lines;
@@ -836,7 +836,15 @@ impl Outer {
             .collect();
         let local = Local {
             steps,
-            depth,
+            shells: (0..steps)
+                .map(|k| {
+                    (
+                        Shell::new(fine_space, Some(false), k + 3),
+                        Shell::new(fine_space, Some(true), k + 3),
+                    )
+                })
+                .collect(),
+            reached: Shell::new(fine_space, None, steps + 3),
             scale: scale.clone(),
             system: Rows::default(),
             diagonal: Vec::new(),
@@ -920,47 +928,97 @@ impl Outer {
 }
 
 impl Local {
-    /// K v.
-    fn apply(&self, v: &[f64], out: &mut [f64]) {
-        for (k, out) in out.iter_mut().enumerate() {
-            *out = self.system.row(k).map(|(j, a)| a * v[j]).sum();
-        }
+    /// Tasks over the surface's rows: none for few rows.
+    fn tasks(pool: &odezva_fdtd::pool::Pool, n: usize) -> usize {
+        (n / 256).clamp(1, pool.threads().max(1))
     }
 
-    /// K x = b by conjugate gradients from `x`, scaled by K's diagonal.
-    fn solve(&self, b: &[f64], x: &mut [f64]) {
+    /// K v.
+    fn apply(&self, pool: &odezva_fdtd::pool::Pool, v: &[f64], out: &mut [f64]) {
+        let n = out.len();
+        let tasks = Self::tasks(pool, n);
+        let at = Shared(out.as_mut_ptr());
+        pool.run(tasks, &|t| {
+            for k in t * n / tasks..(t + 1) * n / tasks {
+                // SAFETY: each task writes its own stretch of rows.
+                unsafe { *at.get().add(k) = self.system.row(k).map(|(j, a)| a * v[j]).sum() };
+            }
+        });
+    }
+
+    /// K x = b by conjugate gradients from `x`, scaled by K's diagonal,
+    /// to 10⁻¹² of b. Each iteration takes two passes over the rows: Kz
+    /// with p and q = Kp carried on, then x, r and z.
+    fn solve(&self, pool: &odezva_fdtd::pool::Pool, b: &[f64], x: &mut [f64]) {
         let n = b.len();
-        let apply = |v: &[f64], out: &mut [f64]| self.apply(v, out);
-        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let tasks = Self::tasks(pool, n);
         let mut r = vec![0.0; n];
-        apply(x, &mut r);
-        for (r, b) in r.iter_mut().zip(b) {
-            *r = b - *r;
+        self.apply(pool, x, &mut r);
+        let mut z = vec![0.0; n];
+        let (mut rz, mut rr, mut bb) = (0.0, 0.0, 0.0);
+        for k in 0..n {
+            r[k] = b[k] - r[k];
+            z[k] = r[k] / self.diagonal[k];
+            rz += r[k] * z[k];
+            rr += r[k] * r[k];
+            bb += b[k] * b[k];
         }
-        let target = 1e-24 * dot(b, b).max(f64::MIN_POSITIVE);
-        let mut z: Vec<f64> = r.iter().zip(&self.diagonal).map(|(r, d)| r / d).collect();
-        let mut p = z.clone();
-        let mut rz = dot(&r, &z);
-        let mut q = vec![0.0; n];
+        let target = 1e-24 * bb.max(f64::MIN_POSITIVE);
+        let (mut p, mut q) = (vec![0.0; n], vec![0.0; n]);
+        let mut partial = vec![[0.0f64; 2]; tasks];
+        let mut beta = 0.0;
         for _ in 0..200 {
-            if dot(&r, &r) <= target {
+            if rr <= target {
                 break;
             }
-            apply(&p, &mut q);
-            let alpha = rz / dot(&p, &q);
-            for k in 0..n {
-                x[k] += alpha * p[k];
-                r[k] -= alpha * q[k];
-            }
-            for k in 0..n {
-                z[k] = r[k] / self.diagonal[k];
-            }
-            let next = dot(&r, &z);
-            let beta = next / rz;
+            let (pp, qp, zp, sums) = (
+                Shared(p.as_mut_ptr()),
+                Shared(q.as_mut_ptr()),
+                Shared(z.as_mut_ptr()),
+                Shared(partial.as_mut_ptr()),
+            );
+            pool.run(tasks, &|t| {
+                let mut pq = 0.0;
+                // SAFETY: each task writes its own stretch of p, q and its
+                // own partial sum, and reads z, which no task writes.
+                unsafe {
+                    let z = std::slice::from_raw_parts(zp.get(), n);
+                    for k in t * n / tasks..(t + 1) * n / tasks {
+                        let kz: f64 = self.system.row(k).map(|(j, a)| a * z[j]).sum();
+                        let p = &mut *pp.get().add(k);
+                        let q = &mut *qp.get().add(k);
+                        *p = z[k] + beta * *p;
+                        *q = kz + beta * *q;
+                        pq += *p * *q;
+                    }
+                    *sums.get().add(t) = [pq, 0.0];
+                }
+            });
+            let alpha = rz / partial.iter().map(|s| s[0]).sum::<f64>();
+            let (xp, rp) = (Shared(x.as_mut_ptr()), Shared(r.as_mut_ptr()));
+            let (pr, qr) = (&p, &q);
+            let sums = Shared(partial.as_mut_ptr());
+            pool.run(tasks, &|t| {
+                let (mut rz, mut rr) = (0.0, 0.0);
+                // SAFETY: each task writes its own stretch of x, r, z and
+                // its own partial sums.
+                unsafe {
+                    for k in t * n / tasks..(t + 1) * n / tasks {
+                        *xp.get().add(k) += alpha * pr[k];
+                        let r = &mut *rp.get().add(k);
+                        *r -= alpha * qr[k];
+                        let z = *r / self.diagonal[k];
+                        *zp.get().add(k) = z;
+                        rz += *r * z;
+                        rr += *r * *r;
+                    }
+                    *sums.get().add(t) = [rz, rr];
+                }
+            });
+            let next: f64 = partial.iter().map(|s| s[0]).sum();
+            rr = partial.iter().map(|s| s[1]).sum();
+            beta = next / rz;
             rz = next;
-            for k in 0..n {
-                p[k] = z[k] + beta * p[k];
-            }
         }
     }
 }
