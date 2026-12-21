@@ -19,6 +19,7 @@
     import locate from '@iconify-icons/lucide/locate-fixed';
     import eye from '@iconify-icons/lucide/eye';
     import boxIcon from '@iconify-icons/lucide/box';
+    import axisIcon from '@iconify-icons/lucide/axis-3d';
     import ViewCube from './ViewCube.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
@@ -75,6 +76,7 @@
     let height = $state(500);
     /** Objects drawn see-through, to show what lies inside others. */
     let seeThrough = $state(false);
+    let showAxes = $state(true);
 
     // The mesh a setup's mesher makes, drawn on a plane normal to an axis.
     const meshes = loadMesh(() => store, meshView3d);
@@ -397,9 +399,11 @@
             const span = Math.max(
                 ...[0, 1, 2].map((i) => extent.outer.max[i] - extent.outer.min[i])
             );
-            const axes = labeledAxes(span * 0.12);
-            axes.position.set(...extent.outer.min);
-            content.add(axes);
+            if (showAxes) {
+                const axes = labeledAxes(span * 0.12);
+                axes.position.set(...extent.outer.min);
+                content.add(axes);
+            }
         }
 
         buildMesh();
@@ -1240,6 +1244,7 @@
             selectedNode,
             section,
             seeThrough,
+            showAxes,
             details.materials,
             details.domain,
             details.geometry
@@ -1288,8 +1293,29 @@
         );
         const ray = new THREE.Raycaster();
         ray.setFromCamera(pointer, camera);
+        // Things meeting at the same spot, such as a sheet on a substrate's
+        // face, are hit at the same distance: the smaller one, which lies on
+        // the other, comes first.
+        const size = new Map<THREE.Object3D, number>();
+        const sizeOf = (object: THREE.Object3D) => {
+            let value = size.get(object);
+            if (value == null) {
+                value = new THREE.Box3()
+                    .setFromObject(object)
+                    .getSize(new THREE.Vector3())
+                    .length();
+                size.set(object, value);
+            }
+            return value;
+        };
+        const hits = ray.intersectObjects(pickable, false);
+        hits.sort((a, b) => {
+            const tie = 1e-5 * Math.max(a.distance, b.distance);
+            if (Math.abs(a.distance - b.distance) > tie) return a.distance - b.distance;
+            return sizeOf(a.object) - sizeOf(b.object);
+        });
         const nodes: { id: number; boolean: boolean }[] = [];
-        for (const hit of ray.intersectObjects(pickable, false)) {
+        for (const hit of hits) {
             const id = hit.object.userData.id as number;
             if (!nodes.some((node) => node.id === id))
                 nodes.push({ id, boolean: hit.object.userData.kind === 'boolean' });
@@ -1438,6 +1464,15 @@
             aria-pressed={orthographic}
             onclick={() => project(!orthographic)}>
             <Icon icon={boxIcon} class="size-3.5" />
+        </button>
+        <button
+            type="button"
+            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', showAxes && 'text-accent']}
+            title="Axes at the domain's corner: {showAxes ? 'shown' : 'hidden'}"
+            aria-label="Axes"
+            aria-pressed={showAxes}
+            onclick={() => (showAxes = !showAxes)}>
+            <Icon icon={axisIcon} class="size-3.5" />
         </button>
         <button
             type="button"
