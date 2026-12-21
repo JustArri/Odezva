@@ -6,7 +6,7 @@
 ┌──────────────────────────────────────────────────────────────────────┐
 │ Odezva   [Slab ×] [Filter ×] [+]           ● connected  Solvers  ⚙   │
 ├──────────────┬───────────────────────────────────────────────────────┤
-│ Project      │ Slab   ↶ ↷   Edits not in the model  [Update model]    │
+│ Project      │ Slab   ↶ ↷   Edits not checked  [Check project]        │
 │ Materials    ├───────────────────────────────────────────────────────┤
 │ Domain       │  geometry view: the z axis with objects, padding,      │
 │ Geometry     │  boundaries, elements, ports, plane waves and probes   │
@@ -36,7 +36,10 @@
   view.
 - **Expression fields** show the expression you typed and, beside it, its
   value in project units, or why it has none.
-- **Update model** evaluates the project and refreshes the Issues panel. An
+- **Check project** updates the model: it evaluates the whole project,
+  shows the edits in the view and the mesh, and refreshes the Issues
+  panel. Runs do not need it, since a run always takes the project as
+  it is. An
   issue links to the entity and field it is about. A project opens with its
   model built, so this is needed only after edits.
 - **Selection is shared** between the geometry view and the editors.

@@ -55,7 +55,7 @@ A dielectric slab between two ports, the classic test of any field solver:
 7. **Setups:** add a setup; it runs with the 1D FDTD solver. Its defaults
    work: 20 cells per wavelength, stopping when the energy has decayed by
    40 dB.
-8. **Update model** and check the Issues panel: it lists anything that would
+8. **Check project** and look at the Issues panel: it lists anything that would
    stop a run.
 9. **Run.** The job appears in the Jobs panel with its progress; when it
    finishes, the Results section plots the S-parameters and the probe's

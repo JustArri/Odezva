@@ -37,7 +37,7 @@
     {/if}
     <span class="tabular-nums">
         {#if store.dirty}
-            · update the model to see its mesh
+            · check the project to see its mesh
         {:else if loader.error}
             · <span class="text-danger">{loader.error}</span>
         {:else if loader.mesh && summary}

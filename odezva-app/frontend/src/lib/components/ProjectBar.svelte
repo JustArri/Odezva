@@ -151,25 +151,21 @@
                 store.dirty ? 'text-warn' : 'text-muted'
             ]}>
             {#if store.model == null}
-                No model yet
+                Not checked yet
             {:else if store.dirty}
-                Edits not in the model
+                Edits not checked
             {:else}
-                Model up to date
+                Checked
             {/if}
         </span>
         <button
             type="button"
             class={['btn', store.dirty || store.model == null ? 'btn-primary' : 'btn-secondary']}
-            title={store.model == null
-                ? 'No model yet'
-                : store.dirty
-                  ? 'Edits not in the model'
-                  : 'Model up to date'}
+            title="Check the whole project for anything that would stop a run, and show your edits in the view, the mesh and the issues. Runs do not need it: a run always takes the project as it is now."
             disabled={busy !== null}
             onclick={updateModel}>
             <Icon icon={refresh} class={['size-3.5', busy === 'update' && 'animate-spin']} />
-            Update model
+            Check project
         </button>
         <RunButton {store} />
         <button
