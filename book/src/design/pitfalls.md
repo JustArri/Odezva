@@ -960,3 +960,22 @@ object, and projects fill their domain with a box of vacuum, the
 background's own material, so the box was the whole domain. The box now
 leaves out objects of the background's material, which change nothing
 in the grid.
+
+## Local time steps that hold or lag the surface
+
+**Symptom.** A fine box substepping p times within the coarse grid's step,
+with its hanging voltages held at the coarse surface's last value (or
+interpolated in time) and the coarse surface taking the fine pull
+averaged over the substeps, does not keep an energy. A pull lagged by a
+step anti-damps the surface.
+
+**Cause.** The coarse surface's energy pairs its pull with
+(eⁿ + eⁿ⁺¹)/2, while the fine box's pairs it with the voltages it was
+held at. These match only if they are held at P (eⁿ + eⁿ⁺¹)/2, which
+depends on the pull itself.
+
+**Fix.** Solve for eⁿ⁺¹ on the surface each coarse step and hold the
+hanging voltages at P (eⁿ + eⁿ⁺¹)/2. Average the pull by the trapezoid
+rule from the half step before the first substep. The energy is then
+kept to rounding at the coarse grid's own limit
+([phase 4](fdtd-3d-subgridding.md#phase-4-local-time-steps-the-prototype)).

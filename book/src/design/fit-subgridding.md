@@ -240,4 +240,8 @@ today.
 - J. Diaz and M. Grote, "Energy conserving explicit local time stepping
   for second-order wave equations", SIAM J. Sci. Comput. 31 (2009).
 - Dissipation-theory-based subgridding for FDTD, arXiv:1705.02274.
-- SBP-SAT subgridding with local time steps, arXiv:2604.14618.
+- SBP-SAT subgridding without region split, arXiv:2604.14618: one time
+  step for both grids, not local ones.
+- F. Collino, T. Fouquet and P. Joly, "Conservative space-time mesh
+  refinement methods for the FDTD solution of Maxwell's equations",
+  J. Comput. Phys. 211 (2006).

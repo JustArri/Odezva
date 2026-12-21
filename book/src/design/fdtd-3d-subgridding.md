@@ -223,7 +223,72 @@ grid's six dispatches costs some 5 µs whatever it does. Phase 4's local
 time steps would step the coarse grid every `ratio` steps, taking most
 of its share.
 
-## Choices
+## Phase 4: local time steps, the prototype
+
+The coupling of phases 1 to 3 steps both grids at the fine time step, so
+the coarse grid pays for the fine one's limit. With local time steps the
+coarse grid steps Δt and the fine box p substeps of Δt/p.
+
+**What fails.** The fine box has to step physically, as ordinary
+leapfrog steps of its own fields, since its elements, sources, diodes
+and dispersive media live in its update. Diaz and Grote's LTS-LF steps
+the fine unknowns through fictitious substeps (from zero velocity, with
+the coarse pull held), so it would not keep them; and it is the scheme
+whose narrow bands of instability the FIT experiment met. An explicit
+coupling of physical substeps cannot keep the energy either. The fine
+box's energy changes by the held hanging voltages times its faces' pull,
+summed over the substeps. The coarse surface's E-centered energy pairs
+its pull with (eⁿ + eⁿ⁺¹)/2. They match only if the hanging voltages are
+held at P (eⁿ + eⁿ⁺¹)/2, and eⁿ⁺¹ in turn depends on the fine box's pull.
+Holding P eⁿ, interpolating in time, or lagging the pull by a step each
+leaves a residue that does not telescope, and a lag anti-damps.
+
+**What holds.** Solve for it, as Collino, Fouquet and Joly's conservative
+space-time refinement does (J. Comput. Phys., 2006):
+
+1. The coarse grid's H step, then its E step everywhere but the
+   surface's fine part.
+2. eⁿ⁺¹ on the coarse edges of the surface from
+   (I − Δt/2 M⁻¹ Pᵀ R P) eⁿ⁺¹ = e* + Δt M⁻¹ Pᵀ q₀. Here R is the response
+   of the averaged fine pull to held hanging voltages from rest, and q₀
+   is the fine pull with the voltages held at P eⁿ/2 from the current
+   state. The system is constant and symmetric positive definite.
+3. The fine box's p substeps with the hanging voltages held at
+   P (eⁿ + eⁿ⁺¹)/2. The coarse surface takes their pull averaged by the
+   trapezoid rule, from the half step before the first substep to the
+   last.
+
+The coarse grid's energy taken at whole steps and the fine box's at half
+steps then change by exactly opposite amounts. Each is positive under
+its own grid's Courant limit, so the scheme is stable at the coarse
+grid's own limit and the fine box's, whatever p is: no trials, no bands.
+
+`subgrid::local` builds it on phase 1's grids, solving densely. On the
+loaded cavity with the box refined by 3:
+
+| Coarse Δt (× its limit) | Substeps | Energy kept to |
+|---|---|---|
+| 0.99 | 3 | 8·10⁻¹⁴ over 10 500 steps |
+| 0.95 | 4 | 7·10⁻¹⁴ over 10 900 steps |
+| 0.7 | 3 | 7·10⁻¹⁴ over 14 800 steps |
+| 0.5 | 2 | 9·10⁻¹⁴ over 20 800 steps |
+
+The lowest resonance is 11.0849 GHz, against 11.0907 fully fine and
+11.0760 with both grids at the fine step.
+
+**What it would cost in the solver.** q₀ needs the fine box run from its
+current state before eⁿ⁺¹ is known. Only a shell about p fine cells deep
+reaches the surface's pull within a coarse step, so a trial run of that
+shell suffices; the shell must hold only the background (the margin's
+job). The real run follows with the solved voltages. On the RFID tag's
+flat box (74 k points, 23 600 hanging edges), a shell 4 to 5 cells deep
+is some two thirds of the box. On the CPU at ratio 4 that is about
+13 s fine, 9 s shell, 6 s coarse and 2 s coupling: some 30 s against
+the 41 s of phase 2, 1.4 times faster, and 2.4 times faster than the
+full mesh's 71 s. On the GPU the shell's two dispatches per substep and
+the solve's iterations cost about what the coarse grid's skipped
+dispatches save, so it would gain little there.
+
 
 - **Structured blocks over a sparse system**: the experiment's sparse
   stepping took 20 to 40 ns per cell on one thread against the stencil's
