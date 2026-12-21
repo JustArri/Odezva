@@ -235,8 +235,22 @@ impl Profile {
     }
 }
 
-/// Opens the GPU the solver steps on, the one `choice` names if any.
+/// The GPU the solver steps on, the one `choice` names if any: opened
+/// once per process, so that a solver program serving job after job does
+/// not wait for it again.
 pub(super) fn open(choice: Option<&str>) -> Result<Opened, String> {
+    static OPENED: std::sync::Mutex<Vec<(Option<String>, Opened)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut opened = OPENED.lock().map_err(|_| "opening the GPU failed")?;
+    if let Some((_, gpu)) = opened.iter().find(|(named, _)| named.as_deref() == choice) {
+        return Ok(gpu.clone());
+    }
+    let gpu = open_new(choice)?;
+    opened.push((choice.map(str::to_owned), gpu.clone()));
+    Ok(gpu)
+}
+
+fn open_new(choice: Option<&str>) -> Result<Opened, String> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = adapter(&instance, choice)?;

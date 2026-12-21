@@ -17,6 +17,10 @@ struct Cli<E: Args> {
     #[arg(long = "help", action = clap::ArgAction::HelpLong, help = "Print help")]
     help: Option<bool>,
 
+    /// How long `serve` waits for a job before it ends, seconds.
+    #[arg(long, value_name = "SECONDS", default_value_t = 30.0)]
+    idle: f64,
+
     #[command(flatten)]
     extra: E,
 
@@ -38,6 +42,10 @@ enum Commands {
         #[arg(long, value_name = "DIR")]
         data: Option<PathBuf>,
     },
+    /// Run job after job from stdin, each a line `{"spec": ..., "data":
+    /// ...}`, writing each one's events as `run` does; end when none has
+    /// come for `--idle` seconds.
+    Serve,
     /// Mesh the job spec on stdin's first line, without solving.
     Mesh,
     /// Solve the port modes of the job spec on stdin's first line, without
@@ -97,6 +105,12 @@ pub fn main_with<E: Args>(
             BufReader::new(std::io::stdin()),
             &mut stdout,
             data.as_deref(),
+        ),
+        Commands::Serve => worker::serve_jobs(
+            &solvers,
+            BufReader::new(std::io::stdin()),
+            &mut stdout,
+            std::time::Duration::from_secs_f64(args.idle.max(0.0)),
         ),
         Commands::Mesh => worker::serve_mesh(&solvers, std::io::stdin().lock(), &mut stdout),
         Commands::PortModes => {

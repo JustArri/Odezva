@@ -13,6 +13,11 @@
 //!   A `cancel` line, or the end of its input, cancels the job. With
 //!   `--data <dir>` it writes the arrays under `dir` instead, as
 //!   [`crate::files`] lays them out, and ends with `stored` and their index.
+//! - `<command> serve` runs job after job, each a line `{"spec": <JobSpec>,
+//!   "data": <dir or null>}` answered as `run` answers, so that what a
+//!   solver opens once, such as a GPU, serves every job. It ends at the
+//!   end of its input, or when no job has come for `--idle` seconds (30
+//!   unless the command, as `<program> --idle 5`, says otherwise).
 //! - `<command> mesh` reads a [`JobSpec`] line and answers a [`MeshAnswer`].
 //! - `<command> port-modes` reads a [`JobSpec`] line and answers a
 //!   [`PortModesAnswer`].
@@ -37,7 +42,7 @@ use std::{
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -95,6 +100,19 @@ struct SpecRef<'a> {
     mesh_lines: Option<&'a MeshLines>,
 }
 
+/// What `serve` reads per job: a spec, and where to write its arrays.
+#[derive(Serialize)]
+struct JobRef<'a> {
+    spec: SpecRef<'a>,
+    data: Option<&'a Path>,
+}
+
+#[derive(Deserialize)]
+struct Job {
+    spec: JobSpec,
+    data: Option<std::path::PathBuf>,
+}
+
 /// A line that cancels a running job.
 const CANCEL: &str = "cancel";
 
@@ -136,6 +154,50 @@ pub fn serve_run(
         }
     };
     write_line(output, &event)
+}
+
+/// Runs the jobs that come on `input` one after another, as
+/// [`serve_run`] runs one, until the input ends or none has come for
+/// `idle`. A `cancel` line cancels the job before it.
+pub fn serve_jobs(
+    solvers: &[Arc<dyn Solver>],
+    input: impl BufRead + Send + 'static,
+    output: &mut impl Write,
+    idle: Duration,
+) -> std::io::Result<()> {
+    let (sender, jobs) = mpsc::channel::<(String, Arc<AtomicBool>)>();
+    std::thread::spawn(move || {
+        // The flag of the job last read, which a cancel line or the end of
+        // the input sets, even before the job starts.
+        let mut last: Option<Arc<AtomicBool>> = None;
+        for line in input.lines() {
+            let Ok(line) = line else { break };
+            if line.trim() == CANCEL {
+                if let Some(flag) = &last {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                continue;
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            last = Some(flag.clone());
+            if sender.send((line, flag)).is_err() {
+                return;
+            }
+        }
+        if let Some(flag) = &last {
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    while let Ok((line, cancelled)) = jobs.recv_timeout(idle) {
+        let event = match serde_json::from_str::<Job>(&line) {
+            Err(error) => WorkerEvent::Failed {
+                error: format!("the job does not parse: {error}"),
+            },
+            Ok(job) => run_spec(solvers, &job.spec, cancelled, output, job.data.as_deref()),
+        };
+        write_line(output, &event)?;
+    }
+    Ok(())
 }
 
 fn run_spec(
@@ -263,10 +325,11 @@ pub enum Arrays {
     Inline,
 }
 
-/// The solvers of a solver command, each job run in a process of its own.
+/// The solvers of a solver command, whose jobs its `serve` processes run.
 pub fn process_solvers(command: &str, arrays: Arrays) -> Result<Vec<Arc<dyn Solver>>, String> {
     let solvers: Vec<SolverInfo> = query(command, "solvers")?;
     let meshers: Vec<MesherInfo> = query(command, "meshers")?;
+    let idle = Arc::new(Mutex::new(Vec::new()));
     Ok(solvers
         .into_iter()
         .map(|info| {
@@ -280,6 +343,7 @@ pub fn process_solvers(command: &str, arrays: Arrays) -> Result<Vec<Arc<dyn Solv
                 info,
                 mesher,
                 arrays,
+                idle: idle.clone(),
             }) as Arc<dyn Solver>
         })
         .collect())
@@ -308,12 +372,33 @@ fn query<T: serde::de::DeserializeOwned>(command: &str, subcommand: &str) -> Res
         .map_err(|error| format!("'{command} {subcommand}' answered no {subcommand}: {error}"))
 }
 
-/// A solver a worker command runs: one process per job.
+/// A solver a worker command runs. Its jobs go to the command's `serve`
+/// processes, one job at a time each: a process that finished one waits
+/// for the next, until it has waited long enough and ends.
 pub struct ProcessSolver {
     command: String,
     info: SolverInfo,
     mesher: Option<MesherInfo>,
     arrays: Arrays,
+    /// The command's processes between jobs, shared by its solvers.
+    idle: Arc<Mutex<Vec<Serving>>>,
+}
+
+/// A `serve` process, and the GPU it was started for.
+struct Serving {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    gpu: Option<String>,
+}
+
+impl Serving {
+    /// Ends the process, whatever it is doing.
+    fn end(mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// How often a running job's process is checked for a cancel.
@@ -324,7 +409,32 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 /// otherwise keep its worker, and a stopping service, waiting.
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 
+fn spec_of<'a>(input: &SolverInput<'a>) -> SpecRef<'a> {
+    SpecRef {
+        project: input.project,
+        setup: input.setup.id,
+        excitations: input.part,
+        band: input.band,
+        mesh_lines: input.mesh_lines,
+    }
+}
+
 impl ProcessSolver {
+    /// Starts the program's `subcommand`, stepping on the GPU `gpu` names,
+    /// if any.
+    fn spawn(&self, subcommand: &str, gpu: Option<&str>) -> Result<Child, SolverError> {
+        let mut command = shell(&self.command, subcommand);
+        if let Some(gpu) = gpu {
+            command.env(crate::gpu::ENV, gpu);
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| failed(format!("cannot start '{}': {error}", self.command)))
+    }
+
     /// Starts the program on `input`, stepping on the GPU `gpu` names, if
     /// any.
     fn start(
@@ -333,25 +443,9 @@ impl ProcessSolver {
         input: &SolverInput,
         gpu: Option<&str>,
     ) -> Result<Child, SolverError> {
-        let mut command = shell(&self.command, subcommand);
-        if let Some(gpu) = gpu {
-            command.env(crate::gpu::ENV, gpu);
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| failed(format!("cannot start '{}': {error}", self.command)))?;
+        let mut child = self.spawn(subcommand, gpu)?;
         let mut stdin = child.stdin.take().expect("piped");
-        let spec = SpecRef {
-            project: input.project,
-            setup: input.setup.id,
-            excitations: input.part,
-            band: input.band,
-            mesh_lines: input.mesh_lines,
-        };
-        if let Err(error) = write_line(&mut stdin, &spec) {
+        if let Err(error) = write_line(&mut stdin, &spec_of(input)) {
             // It ended before reading the job, which its status tells.
             drop(stdin);
             let _ = child.kill();
@@ -379,12 +473,29 @@ enum Done {
 }
 
 impl ProcessSolver {
-    /// Relays a running process's progress until it ends, telling it to
-    /// cancel when `context` is.
-    fn follow(&self, mut child: Child, context: &mut RunContext) -> Result<Done, SolverError> {
+    /// A process of the command's on the GPU `gpu` that waits for a job,
+    /// the ones that ended while waiting let go.
+    fn take(&self, gpu: Option<&str>) -> Option<Serving> {
+        let mut idle = self.idle.lock().expect("the idle processes");
+        let mut ended = Vec::new();
+        for (index, serving) in idle.iter_mut().enumerate() {
+            if !matches!(serving.child.try_wait(), Ok(None)) {
+                ended.push(index);
+            }
+        }
+        for index in ended.into_iter().rev() {
+            idle.swap_remove(index).end();
+        }
+        let at = idle
+            .iter()
+            .position(|serving| serving.gpu.as_deref() == gpu)?;
+        Some(idle.swap_remove(at))
+    }
+
+    fn serving(&self, gpu: Option<&str>) -> Result<Serving, SolverError> {
+        let mut child = self.spawn("serve", gpu)?;
         let stdout = child.stdout.take().expect("piped");
-        let mut stdin: Option<ChildStdin> = child.stdin.take();
-        let (sender, receiver) = mpsc::channel();
+        let (sender, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
@@ -393,50 +504,110 @@ impl ProcessSolver {
                 }
             }
         });
-        let mut cancelled: Option<std::time::Instant> = None;
-        let outcome = loop {
-            if context.is_cancelled()
-                && let Some(mut pipe) = stdin.take()
-            {
-                let _ = writeln!(pipe, "{CANCEL}");
-                cancelled = Some(std::time::Instant::now());
-            }
-            if cancelled.is_some_and(|since| since.elapsed() > CANCEL_GRACE) {
-                let _ = child.kill();
-                break Err(SolverError::Cancelled);
-            }
-            let line = match receiver.recv_timeout(CANCEL_POLL) {
-                Ok(line) => line,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err(failed(format!(
-                        "the solver process ended without a result: {}",
-                        child
-                            .wait()
-                            .map_or_else(|error| error.to_string(), |status| status.to_string())
+        Ok(Serving {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            gpu: gpu.map(str::to_owned),
+        })
+    }
+
+    /// Runs `input` on a process of the command's, writing the arrays
+    /// under `data` if given. A process that waited for it may have ended
+    /// just as it came, unheard: the job then goes to a new one.
+    fn serve(
+        &self,
+        input: &SolverInput,
+        context: &mut RunContext,
+        data: Option<&Path>,
+    ) -> Result<Done, SolverError> {
+        let gpu = context.gpu().map(str::to_owned);
+        loop {
+            let (mut serving, waited) = match self.take(gpu.as_deref()) {
+                Some(serving) => (serving, true),
+                None => (self.serving(gpu.as_deref())?, false),
+            };
+            let job = JobRef {
+                spec: spec_of(input),
+                data,
+            };
+            let sent = write_line(serving.stdin.as_mut().expect("open"), &job);
+            let outcome = match sent {
+                Ok(()) => follow(&mut serving, context),
+                Err(_) => None,
+            };
+            match outcome {
+                Some(Ok(done)) => {
+                    self.idle.lock().expect("the idle processes").push(serving);
+                    return Ok(done);
+                }
+                Some(Err(error)) => {
+                    serving.end();
+                    return Err(error);
+                }
+                None if waited => serving.end(),
+                None => {
+                    drop(serving.stdin.take());
+                    let status = serving
+                        .child
+                        .wait()
+                        .map_or_else(|error| error.to_string(), |status| status.to_string());
+                    return Err(failed(format!(
+                        "the solver process ended without a result: {status}"
                     )));
                 }
-            };
-            match serde_json::from_str::<WorkerEvent>(&line) {
-                Ok(WorkerEvent::Progress { progress }) => context.report(progress),
-                Ok(WorkerEvent::Finished { results }) => break Ok(Done::Inline(*results)),
-                Ok(WorkerEvent::Stored { results }) => break Ok(Done::Stored(*results)),
-                Ok(WorkerEvent::Failed { error }) => break Err(failed(error)),
-                Ok(WorkerEvent::Cancelled) => break Err(SolverError::Cancelled),
-                Err(error) => {
-                    break Err(failed(format!("the solver process said '{line}': {error}")));
-                }
             }
-        };
-        drop(stdin);
-        let _ = child.wait();
-        outcome
+        }
     }
 }
 
-/// `path` as one shell word.
-fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+/// Relays a job's progress until it ends, telling its process to cancel
+/// when `context` is; `None` if the process ended without a word.
+fn follow(serving: &mut Serving, context: &mut RunContext) -> Option<Result<Done, SolverError>> {
+    let mut cancelled: Option<std::time::Instant> = None;
+    let mut heard = false;
+    loop {
+        if context.is_cancelled()
+            && cancelled.is_none()
+            && let Some(pipe) = &mut serving.stdin
+        {
+            let _ = writeln!(pipe, "{CANCEL}");
+            let _ = pipe.flush();
+            cancelled = Some(std::time::Instant::now());
+        }
+        if cancelled.is_some_and(|since| since.elapsed() > CANCEL_GRACE) {
+            let _ = serving.child.kill();
+            return Some(Err(SolverError::Cancelled));
+        }
+        let line = match serving.lines.recv_timeout(CANCEL_POLL) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) if !heard => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Some(Err(failed(format!(
+                    "the solver process ended without a result: {}",
+                    serving
+                        .child
+                        .wait()
+                        .map_or_else(|error| error.to_string(), |status| status.to_string())
+                ))));
+            }
+        };
+        heard = true;
+        let event = serde_json::from_str::<WorkerEvent>(&line);
+        let outcome = match event {
+            Ok(WorkerEvent::Progress { progress }) => {
+                context.report(progress);
+                continue;
+            }
+            Ok(WorkerEvent::Finished { results }) => Ok(Done::Inline(*results)),
+            Ok(WorkerEvent::Stored { results }) => Ok(Done::Stored(*results)),
+            Ok(WorkerEvent::Failed { error }) => Err(failed(error)),
+            Ok(WorkerEvent::Cancelled) => Err(SolverError::Cancelled),
+            Err(error) => Err(failed(format!("the solver process said '{line}': {error}"))),
+        };
+        return Some(outcome);
+    }
 }
 
 impl Solver for ProcessSolver {
@@ -449,8 +620,7 @@ impl Solver for ProcessSolver {
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError> {
-        let child = self.start("run", input, context.gpu())?;
-        match self.follow(child, context)? {
+        match self.serve(input, context, None)? {
             Done::Inline(results) => Ok(results),
             Done::Stored(_) => Err(failed(
                 "the solver stored results it was not asked to".into(),
@@ -469,9 +639,7 @@ impl Solver for ProcessSolver {
             return crate::files::write_results(dir, results)
                 .map_err(|error| failed(format!("writing the results failed: {error}")));
         }
-        let subcommand = format!("run --data {}", quote(dir));
-        let child = self.start(&subcommand, input, context.gpu())?;
-        match self.follow(child, context)? {
+        match self.serve(input, context, Some(dir))? {
             Done::Stored(index) => Ok(index),
             Done::Inline(results) => crate::files::write_results(dir, results)
                 .map_err(|error| failed(format!("writing the results failed: {error}"))),
@@ -527,6 +695,7 @@ impl Mesher for ProcessMesher {
             info: self.solver.clone(),
             mesher: None,
             arrays: Arrays::Inline,
+            idle: Default::default(),
         };
         let mut child = solver.start("mesh", input, None)?;
         drop(child.stdin.take());
