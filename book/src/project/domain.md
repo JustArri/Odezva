@@ -61,6 +61,9 @@ padding on each face. The model reports it as `extent`, a box in meters
 padding has a value. A project without enabled objects has no extent: an
 `empty_domain` issue.
 
+The GUI's Domain section shows it as a table: per axis the domain's
+minimum, maximum and size, and the geometry's span inside it.
+
 Padding is a constant length, not negative; new projects have none. The
 padding is filled with the background material (Vacuum unless changed).
 

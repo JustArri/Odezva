@@ -111,6 +111,8 @@
     /** Whether clicks pass through a node: it or a group around it was set so. */
     const passes = (id: number) =>
         ui.clickThrough(store.id).some((node) => isWithin(details, id, node));
+    /** Whether a node is hidden in the views: it or a group around it. */
+    const hidden = (id: number) => ui.hidden(store.id).some((node) => isWithin(details, id, node));
     /** Whether a node is the selected one or inside the selected group. */
     const chosen = (id: number) =>
         inGeometry &&
@@ -1352,7 +1354,7 @@
                     stroke-width="1"
                     pointer-events="none" />
             {/each}
-            {#each objects as drawn (drawn.key)}
+            {#each objects.filter((drawn) => !hidden(drawn.id)) as drawn (drawn.key)}
                 {#if drawn.kind === 'object' && drawn.path}
                     {@const object = drawn.object}
                     <path
@@ -1425,7 +1427,7 @@
                 {/if}
             {/each}
             <!-- Sheets: segments on the plane, drawn over the objects. -->
-            {#each shownConductors(details) as { node, pieces } (node.id)}
+            {#each shownConductors(details).filter(({ node }) => !hidden(node.id)) as { node, pieces } (node.id)}
                 {@const fill = details.materials.find((m) => m.id === conductorMaterial(node))}
                 {@const selected = inGeometry && chosen(node.id)}
                 {#each pieces as [a, b], index (index)}

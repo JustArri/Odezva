@@ -77,6 +77,9 @@
     let height = $state(500);
     /** Objects drawn see-through, to show what lies inside others. */
     let seeThrough = $state(false);
+    /** The nodes hidden in the views, with what they hold. */
+    const hiddenNodes = $derived(ui.hidden(store.id));
+    const hidden = (id: number) => hiddenNodes.some((node) => isWithin(details, id, node));
     let showAxes = $state(true);
 
     // The mesh a setup's mesher makes, drawn on a plane normal to an axis.
@@ -314,7 +317,7 @@
         const beveledDrawn = new Set<number>();
         for (const { node, material: fill, tree } of bodies) {
             const surface = node.kind === 'boolean' ? beveledSurface(details, node) : null;
-            if (surface && beveledDrawn.has(node.id)) continue;
+            if (hidden(node.id) || (surface && beveledDrawn.has(node.id))) continue;
             const material = details.materials.find((m) => m.id === fill);
             const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
             const isSelected = inGeometry && chosen(node.id);
@@ -446,7 +449,7 @@
         for (const node of details.geometry.filter(isMesh)) {
             const view = meshView(details, node);
             const scale = meshScale(node);
-            if (!view || scale == null || !node.enabled) continue;
+            if (!view || scale == null || !node.enabled || hidden(node.id)) continue;
             const geometry = new THREE.BufferGeometry();
             geometry.setAttribute(
                 'position',
@@ -504,7 +507,7 @@
     function addBoards(inGeometry: boolean, accent: THREE.Color) {
         for (const node of details.geometry.filter(isBoard)) {
             const view = boardView(details, node);
-            if (!view || !view.outline.length || !node.enabled) continue;
+            if (!view || !view.outline.length || !node.enabled || hidden(node.id)) continue;
             const left = new Set(node.leave_out?.layers ?? []);
             const toVectors = (loop: number[][]) => loop.map(([x, y]) => new THREE.Vector2(x, y));
             const outline = new THREE.Shape(toVectors(view.outline[0]));
@@ -548,6 +551,7 @@
     /** Sheets as flat polygons, wires as lines, each copy where it is. */
     function addConductors(inGeometry: boolean, accent: THREE.Color, fg: THREE.Color) {
         for (const { node, pieces } of shownConductors(details)) {
+            if (hidden(node.id)) continue;
             const material = details.materials.find((m) => m.id === conductorMaterial(node));
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
@@ -1252,6 +1256,7 @@
             selectedNode,
             section,
             seeThrough,
+            hiddenNodes,
             showAxes,
             details.materials,
             details.domain,

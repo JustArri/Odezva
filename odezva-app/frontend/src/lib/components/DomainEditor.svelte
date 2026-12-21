@@ -84,6 +84,39 @@
         return edits.updateDomain(store, { padding });
     }
 
+    /** The domain's extent along each axis, and the geometry's inside it. */
+    const rows = $derived.by(() => {
+        type Row = { axis: string; min: number; max: number; inner: [number, number] };
+        if (plane)
+            return (['x', 'z'] as const).map(
+                (axis): Row => ({
+                    axis,
+                    min: plane.outer[axis][0],
+                    max: plane.outer[axis][1],
+                    inner: plane.box[axis]
+                })
+            );
+        if (space)
+            return ['x', 'y', 'z'].map(
+                (axis, i): Row => ({
+                    axis,
+                    min: space.outer.min[i],
+                    max: space.outer.max[i],
+                    inner: [space.box.min[i], space.box.max[i]]
+                })
+            );
+        if (extent)
+            return [
+                {
+                    axis: 'z',
+                    min: extent.start,
+                    max: extent.end,
+                    inner: [extent.box.start, extent.box.end]
+                } satisfies Row
+            ];
+        return null;
+    });
+
     const span = (range: [number, number]) =>
         `${formatNumber(range[0])} … ${formatNumber(range[1])}`;
 
@@ -107,54 +140,38 @@
                           : '1D along z.'} The domain spans the geometry plus the padding on each side;
                     the background fills everything the objects leave.
                 </p>
-                <p class="mt-3">
-                    {#if plane}
-                        Extent <span class="font-mono tabular-nums">
-                            x {span(plane.outer.x)}, z {span(plane.outer.z)}
-                            {unit}
-                        </span>
-                        <span class="text-muted">
-                            ({formatNumber(plane.outer.x[1] - plane.outer.x[0])} × {formatNumber(
-                                plane.outer.z[1] - plane.outer.z[0]
-                            )}
-                            {unit})
-                        </span>
-                    {:else if space}
-                        {@const size = [0, 1, 2].map(
-                            (i) => space.outer.max[i] - space.outer.min[i]
-                        )}
-                        Extent
-                        <span class="font-mono tabular-nums">
-                            {['x', 'y', 'z']
-                                .map(
-                                    (axis, i) =>
-                                        `${axis} ${span([space.outer.min[i], space.outer.max[i]])}`
-                                )
-                                .join(', ')}
-                            {unit}
-                        </span>
-                        <span class="text-muted">
-                            ({size.map((length) => formatNumber(length)).join(' × ')}
-                            {unit})
-                        </span>
-                    {:else if extent}
-                        Extent <span class="font-mono tabular-nums">
-                            {formatNumber(extent.start)} … {formatNumber(extent.end)}
-                            {unit}
-                        </span>
-                        <span class="text-muted">
-                            ({formatNumber(extent.end - extent.start)}
-                            {unit}; objects {formatNumber(extent.box.start)} … {formatNumber(
-                                extent.box.end
-                            )}
-                            {unit})
-                        </span>
-                    {:else}
-                        <span class="text-warn">
-                            No extent yet: add an object to give the domain a size.
-                        </span>
-                    {/if}
-                </p>
+                {#if rows}
+                    <table class="mt-3 w-fit text-xs tabular-nums">
+                        <thead>
+                            <tr class="text-muted text-left">
+                                <th class="pr-6 font-normal">Axis</th>
+                                <th class="pr-6 text-right font-normal">Min, {unit}</th>
+                                <th class="pr-6 text-right font-normal">Max, {unit}</th>
+                                <th class="pr-6 text-right font-normal">Size, {unit}</th>
+                                <th class="text-right font-normal">Geometry, {unit}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {#each rows as row (row.axis)}
+                                <tr class="border-line border-t">
+                                    <td class="py-1 pr-6">{row.axis}</td>
+                                    <td class="py-1 pr-6 text-right">{formatNumber(row.min)}</td>
+                                    <td class="py-1 pr-6 text-right">{formatNumber(row.max)}</td>
+                                    <td class="py-1 pr-6 text-right">
+                                        {formatNumber(row.max - row.min)}
+                                    </td>
+                                    <td class="text-muted py-1 text-right">
+                                        {span([row.inner[0], row.inner[1]])}
+                                    </td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                {:else}
+                    <p class="text-warn mt-3">
+                        No extent yet: add an object to give the domain a size.
+                    </p>
+                {/if}
                 {#if error}
                     <p class="text-danger mt-2 text-xs">{error}</p>
                 {/if}
