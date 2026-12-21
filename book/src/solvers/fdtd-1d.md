@@ -283,7 +283,7 @@ slabs match their reflection, transmission and absorption within 1 % at
   unreliable near resonances, below it sharp resonances come out broadened
   and rippled. A run at its time limit below −40 dB says only that it fell
   short of its level.
-- With `extrapolate: on` it also checks, 25 periods of the highest
+- With `extrapolate: on` it also checks, 3 periods of the highest
   frequency after the drives end and then each time a quarter of the time
   since has passed, the spectra of each port wave, source voltage and
   current, and probe, completed from the modes they ring with and
