@@ -43,6 +43,7 @@
     import TextCell from './TextCell.svelte';
     import MeshPreview from './MeshPreview.svelte';
     import MeshRules from './MeshRules.svelte';
+    import MeshPasses from './MeshPasses.svelte';
     import { lengthUnits } from '$lib/units';
     import PortModesView from './PortModesView.svelte';
     import LeaveOut from './LeaveOut.svelte';
@@ -458,6 +459,9 @@
                                         setup={target.id}
                                         {mesher}
                                         changed={settings.settings} />
+                                    {#if runner?.settings.some((spec) => spec.key === 'cells_per_wavelength')}
+                                        <MeshPasses {store} setup={target.id} />
+                                    {/if}
                                 {/if}
                                 {#if group.title === 'Ports'}
                                     <PortModesView

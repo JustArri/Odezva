@@ -4,7 +4,11 @@ Status: proposed on 2026-12-20; the user chose the recommendations
 below, to be built in the order of the proposal. Phase 1 (global
 settings) and phase 2's format and 3D mesher (mesh rules) built on
 2026-12-20; per CST, a rule's volume step applies over each selected
-part's box, not over the selection's union.
+part's box, not over the selection's union. Phase 2's GUI form and phase
+3 (adaptive passes, [Mesh passes](../jobs.md#mesh-passes)) built on
+2026-12-21: a job of its own whose passes raise the settings by a factor
+until the largest |ΔS| from the pass before is within a tolerance, each
+pass's settings written into the setup from the job's details.
 
 The rectilinear meshers size cells by the wavelength in each material,
 put lines at objects' boxes and, since 2026-12-20, refine across curved

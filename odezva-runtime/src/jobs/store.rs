@@ -21,6 +21,7 @@ use crate::{
     },
     jobs::{
         Job, JobId, JobSpec, JobState,
+        adapt::{AdaptOutcome, Adaptation, PassState},
         network::{NetworkParameters, convert_each},
         npy,
         packed::Footer,
@@ -384,6 +385,9 @@ impl JobStore {
             if job.study {
                 self.settle_study(job.id)?;
             }
+            if job.adapt {
+                self.settle_adaptation(job.id)?;
+            }
             if job.is_finished() {
                 continue;
             }
@@ -470,6 +474,38 @@ impl JobStore {
         study.proposal = None;
         study.closed = true;
         self.save_study(id, &study)
+    }
+
+    /// Writes adaptive mesh passes' record.
+    pub fn save_adaptation(&self, id: JobId, record: &Adaptation) -> Result<(), StoreError> {
+        let dir = self.dir(id);
+        if !dir.is_dir() {
+            return Err(StoreError::JobNotFound(id));
+        }
+        write_json(&dir.join("adaptation.json"), record)
+    }
+
+    pub fn adaptation(&self, id: JobId) -> Result<Adaptation, StoreError> {
+        read_json(&self.dir(id).join("adaptation.json")).map_err(|error| not_found(error, id))
+    }
+
+    /// Ends an adaptation's record as a stop left it: a pass that had not
+    /// run failed with it.
+    fn settle_adaptation(&self, id: JobId) -> Result<(), StoreError> {
+        let Ok(mut record) = self.adaptation(id) else {
+            return Ok(());
+        };
+        if record.outcome.is_some() {
+            return Ok(());
+        }
+        for pass in &mut record.passes {
+            if matches!(pass.state, PassState::Queued | PassState::Running) {
+                pass.state = PassState::Failed;
+                pass.error = Some("interrupted: the application stopped".into());
+            }
+        }
+        record.outcome = Some(AdaptOutcome::Stopped);
+        self.save_adaptation(id, &record)
     }
 
     pub fn study(&self, id: JobId) -> Result<Study, StoreError> {

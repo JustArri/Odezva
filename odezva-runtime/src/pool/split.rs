@@ -27,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) mod adapt;
 pub(super) mod study;
 mod sweep;
 
@@ -1487,6 +1488,79 @@ mod tests {
             "off by {}",
             worst(&joined, &alone)
         );
+    }
+
+    /// Mesh passes raise cells per wavelength by the factor each pass,
+    /// record how far each pass's S-parameters moved, and stop once they
+    /// settle or run out; their results are the passes' as sweep points.
+    #[test]
+    fn mesh_passes_raise_the_mesh_until_the_s_parameters_settle() {
+        use crate::jobs::adapt::{AdaptOutcome, AdaptSettings, AdaptSpec, PassState};
+        let fixture = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 2);
+        let manager = &fixture.manager;
+        let project = project(
+            SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "10")
+                .with("min_cell_size", "0.01"),
+            Some("50"),
+        );
+        let run = |tolerance: f64, max_passes: usize| {
+            let job = manager
+                .adapt(&AdaptSpec {
+                    spec: spec(&project),
+                    settings: AdaptSettings {
+                        factor: 1.5,
+                        tolerance,
+                        min_passes: 2,
+                        max_passes,
+                    },
+                })
+                .unwrap();
+            assert!(job.adapt);
+            let ended = ended(manager, job.id);
+            (ended, manager.adaptation_record(job.id).unwrap())
+        };
+
+        // Never settling: every pass runs.
+        let (job, record) = run(1e-12, 3);
+        assert!(
+            matches!(job.state, JobState::Finished { .. }),
+            "{:?}",
+            job.state
+        );
+        assert_eq!(record.outcome, Some(AdaptOutcome::Unsettled));
+        assert_eq!(record.passes.len(), 3);
+        let cells: Vec<f64> = record
+            .passes
+            .iter()
+            .map(|pass| pass.settings["cells_per_wavelength"])
+            .collect();
+        assert_eq!(cells, vec![10.0, 15.0, 22.5]);
+        assert!(
+            record
+                .passes
+                .iter()
+                .all(|pass| pass.state == PassState::Done)
+        );
+        assert!(record.passes[0].change.is_none());
+        let changes: Vec<f64> = record.passes[1..]
+            .iter()
+            .map(|pass| pass.change.unwrap())
+            .collect();
+        assert!(changes.iter().all(|&change| change > 0.0), "{changes:?}");
+        let results = manager.store().results(job.id).unwrap();
+        assert_eq!(results.points.len(), 3);
+        assert_eq!(job.parts.as_ref().map(Vec::len), Some(3));
+
+        // A loose tolerance settles at the fewest passes.
+        let (job, record) = run(10.0, 5);
+        assert!(
+            matches!(job.state, JobState::Finished { .. }),
+            "{:?}",
+            job.state
+        );
+        assert_eq!(record.outcome, Some(AdaptOutcome::Settled));
+        assert_eq!(record.passes.len(), 2);
     }
 
     /// A band split's parts each solve a slice of the frequency points,
