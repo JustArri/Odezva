@@ -12,6 +12,7 @@ import type {
     DomainPatch,
     ElementInput,
     ElementPatch,
+    CellsString,
     LatticeStepString,
     PointString,
     CircuitString,
@@ -128,6 +129,8 @@ function nodeFields(info: NodeInfo): NodeInput {
         parent: info.parent ?? null,
         index: info.index
     };
+    // A copy node's excitations are set either way, so that undo sets them back.
+    const copies = { excitations: info.excitations ?? 'first' } as const;
     switch (info.kind) {
         case 'group':
             return { ...common, kind: 'group' };
@@ -148,12 +151,15 @@ function nodeFields(info: NodeInfo): NodeInput {
         case 'array':
             return {
                 ...common,
+                ...copies,
                 kind: 'array',
-                steps: toSource(info.steps) as LatticeStepString[]
+                steps: toSource(info.steps) as LatticeStepString[],
+                cells: info.cells ? (toSource(info.cells) as CellsString) : null
             };
         case 'mirror':
             return {
                 ...common,
+                ...copies,
                 kind: 'mirror',
                 axis: info.axis,
                 ...(info.origin ? { origin: toSource(info.origin) as PointString } : {})
@@ -161,6 +167,7 @@ function nodeFields(info: NodeInfo): NodeInput {
         case 'polar':
             return {
                 ...common,
+                ...copies,
                 kind: 'polar',
                 ...(info.axis ? { axis: info.axis } : {}),
                 ...(info.origin ? { origin: toSource(info.origin) as PointString } : {}),
@@ -169,6 +176,7 @@ function nodeFields(info: NodeInfo): NodeInput {
         case 'symmetric':
             return {
                 ...common,
+                ...copies,
                 kind: 'symmetric',
                 group: info.group,
                 ...(info.axis ? { axis: info.axis } : {}),

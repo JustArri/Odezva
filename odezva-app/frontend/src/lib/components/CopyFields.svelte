@@ -17,12 +17,16 @@
     import type { CopyInfo } from '$lib/nodes';
     import { copyMaps, groupLabels } from '$lib/copies';
     import ExprInput from './ExprInput.svelte';
+    import MaskCard from './MaskCard.svelte';
+    import MaskGrid from './MaskGrid.svelte';
+    import type { ProjectStore } from '$lib/state/project.svelte';
 
     let {
         node,
         unit,
         dimension,
         masks = [],
+        store,
         commit
     }: {
         /** A copy node as the server last reported it. */
@@ -32,6 +36,8 @@
         dimension: Dimension;
         /** The project's masks' names, which an array may read. */
         masks?: string[];
+        /** The project, to show and edit the array's mask in place. */
+        store?: ProjectStore;
         /** Sends the changed fields; throws with the server's message. */
         commit: (patch: NodePatch) => Promise<unknown>;
     } = $props();
@@ -111,6 +117,29 @@
         });
     }
 
+    const shownMask = $derived(
+        node.kind === 'array' && node.cells?.mask
+            ? store?.details?.masks.find((mask) => mask.name === node.cells?.mask)
+            : undefined
+    );
+
+    /** The states a state expression gives, as a grid, or `null` before it has them. */
+    const expressionStates = $derived.by(() => {
+        if (node.kind !== 'array' || !node.cells?.states) return null;
+        const cells = store?.details?.cell_states?.find((array) => array.id === node.id);
+        if (!cells?.copies.length) return null;
+        const size = [0, 1, 2].map((d) =>
+            Math.max(0, ...cells.copies.map((copy) => (copy.index[d] ?? 0) + 1))
+        );
+        const states = Array<number>(size[0] * size[1] * size[2]).fill(0);
+        for (const copy of cells.copies) {
+            const [i = 0, j = 0, k = 0] = copy.index;
+            states[i + size[0] * (j + size[1] * k)] = copy.state;
+        }
+        const levels = Math.max(2, ...states.map((state) => state + 1));
+        return { size: size.slice(0, node.steps.length), states, levels };
+    });
+
     const zero: ExprInfo = { expression: '0', value: { kind: 'value', value: 0 } };
     const or = (info: ExprInfo | undefined | null) => info ?? zero;
 </script>
@@ -175,11 +204,24 @@
                 </label>
             {/if}
         </div>
+        {#if cellsMode === 'mask' && shownMask && store}
+            <MaskCard {store} mask={shownMask} compact />
+        {/if}
         {#if cellsMode === 'states' && node.cells?.states}
             <ExprInput
                 label="State"
                 info={node.cells.states}
                 commit={(states) => setCells({ states })} />
+            {#if expressionStates}
+                <MaskGrid
+                    size={expressionStates.size}
+                    states={expressionStates.states}
+                    levels={expressionStates.levels}
+                    cell={Math.max(
+                        4,
+                        Math.min(16, Math.floor(240 / Math.max(...expressionStates.size)))
+                    )} />
+            {/if}
         {/if}
         {#if cellsMode !== 'all'}
             <div class="flex flex-wrap items-end gap-3">

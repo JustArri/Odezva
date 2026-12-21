@@ -595,7 +595,13 @@ checkerboard `"2 * fract(($i + $j) / 2)"`:
 - The mesh does not move when a cell flips: a masked array is meshed
   as if every copy were there, in its top state, so the cost of a
   search changes by the cells alone. The model lists those lines in
-  `mask_planes`, and the FDTD solvers mesh through them.
+  `mask_planes`, and the FDTD solvers mesh through them. With
+  `corners`, they also hold the faces of a corner's square at every
+  face inside the lattice, since any of them may hold one.
+- In the GUI, an array's **Cells** shows its mask: click a cell to step
+  its state, or use Random, Clear, Fill, Invert and the value as text,
+  as the **Masks** tab does. A state expression shows the states it
+  gives, as a grid.
 - `GET /geometry/cells` gives each array's copy states, as the GUI
   uses them: the views draw left-out copies as dashed outlines (faint
   edges in 3D).

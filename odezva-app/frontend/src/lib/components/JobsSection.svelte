@@ -544,7 +544,7 @@
                             : ''}{state.progress.fraction != null
                             ? ` · ${Math.round(state.progress.fraction * 100)} %`
                             : ''}
-                        {#if state.progress.message}<span class="text-muted">
+                        {#if state.progress.message && !job.study}<span class="text-muted">
                                 · {state.progress.message}
                             </span>{/if}
                     </p>

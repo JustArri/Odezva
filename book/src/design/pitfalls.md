@@ -877,3 +877,22 @@ left-out copies were keyed by their node and their place in its body,
 but every left-out copy is a body of its own with the same node, so
 the keys repeated. Each outline's key now holds its body's place in
 the list too.
+
+## One mask, two costs
+
+A genetic run scored one mask at 0.11; the next run, started from that
+mask, scored it at 0.25. Its mesh had changed. The fixed mesh of a
+masked array took the faces of every copy there, and with every copy
+there no two copies meet only at a corner, so the 0.3 mm squares that
+join such corners were left out. Each mask's squares then added lines
+of their own, and the mesh moved with the cells: on a coarse mesh,
+by 0.8 dB at the band's edge. `mask_planes` now holds a square's faces
+at every inner face of the lattice. Mesh-sensitive costs also
+show that the mesh is too coarse for the goal: verify on a finer one.
+
+## Undo that left an array's cells
+
+Undoing a change to an array's cells, or to **Copy excitations**, did
+nothing, and undoing an array's deletion brought it back with every
+copy there. The GUI turns a node back into a request field by field,
+and those fields came after it was written. Copy nodes now send both.
