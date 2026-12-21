@@ -655,6 +655,12 @@ pub struct SMatrix<A> {
     /// `reference_impedances` then gives that one at the mode frequency.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub reference_impedance_spectrum: Option<A>,
+    /// Ω, complex, `[frequency, terminal]`: each discrete port's load's
+    /// impedance, NaN for a port without one. The values stay referred to
+    /// the reference impedances; views and goals refer S to the loads as
+    /// power waves. Absent when no port has a load.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub load_impedances: Option<A>,
     /// In a part of a split job, the columns it ran, by terminal index.
     /// Its other columns are NaN, and its values are not referred to the
     /// reference impedances, which takes every column: they stay power
@@ -1019,6 +1025,11 @@ impl<A> OutputData<A> {
                         .as_ref()
                         .map(|values| ("reference_impedance_spectrum", values)),
                 );
+                arrays.extend(
+                    data.load_impedances
+                        .as_ref()
+                        .map(|values| ("load_impedances", values)),
+                );
                 arrays
             }
             OutputData::PortSignals(data) => vec![
@@ -1185,6 +1196,10 @@ impl<A> OutputData<A> {
                 reference_impedance_spectrum: data
                     .reference_impedance_spectrum
                     .map(|values| f("reference_impedance_spectrum", values))
+                    .transpose()?,
+                load_impedances: data
+                    .load_impedances
+                    .map(|values| f("load_impedances", values))
                     .transpose()?,
                 driven: data.driven,
             }),
@@ -1533,6 +1548,7 @@ mod tests {
             cutoff_frequencies: vec![],
             line_impedances: Some(array("line_impedances")),
             reference_impedance_spectrum: Some(array("reference_impedance_spectrum")),
+            load_impedances: Some(array("load_impedances")),
             driven: vec![],
         });
         let listed: Vec<(&str, String)> = data
@@ -1546,7 +1562,7 @@ mod tests {
             Ok::<_, ()>(())
         })
         .unwrap();
-        assert_eq!(listed.len(), 8);
+        assert_eq!(listed.len(), 9);
         assert_eq!(listed, visited);
         assert!(listed.iter().all(|(name, unit)| name == unit));
     }

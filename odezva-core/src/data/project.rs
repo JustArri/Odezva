@@ -5243,6 +5243,53 @@ mod tests {
         );
         let _ = inside;
 
+        // A load is a constant RLC circuit or a Touchstone block.
+        for (circuit, field, code) in [
+            (
+                Circuit::Rlc {
+                    topology: crate::data::element::Topology::Series,
+                    resistance: Some("15 + t".into()),
+                    inductance: None,
+                    capacitance: Some("1.3".into()),
+                },
+                "load.circuit.resistance",
+                IssueCode::VariableNotAllowed,
+            ),
+            (
+                Circuit::Diode(Box::new(
+                    serde_json::from_value(serde_json::json!({ "angle": "0", "pitch": "1" }))
+                        .unwrap(),
+                )),
+                "load.circuit",
+                IssueCode::Unsupported,
+            ),
+        ] {
+            let mut kind = ExcitationKind::discrete_port_z("3");
+            if let ExcitationKind::DiscretePort { load, .. } = &mut kind {
+                *load = Some(crate::data::excitation::PortLoad { circuit });
+            }
+            project
+                .update_excitation(
+                    inside,
+                    crate::data::excitation::ExcitationPatch {
+                        kind: Some(kind),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let model = project.update_model();
+            assert!(
+                model
+                    .issues
+                    .iter()
+                    .any(|issue| issue.target == target(inside)
+                        && issue.field.as_deref() == Some(field)
+                        && issue.code == code),
+                "{field}: {:?}",
+                model.issues
+            );
+        }
+
         // A position on an axis 1D does not have is refused.
         let mut kind = ExcitationKind::discrete_port_z("4");
         if let ExcitationKind::DiscretePort { position, .. } = &mut kind {

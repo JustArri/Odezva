@@ -2719,6 +2719,7 @@ fn a_discrete_port_across_a_strip_line_sees_both_halves() {
                         polarization: Polarization { angle: "0".into() },
                     }],
                     impedance: Some(resistance.to_string()),
+                    load: None,
                 },
             })
             .unwrap();
@@ -2774,6 +2775,7 @@ fn a_resistor_and_a_capacitor_on_a_strip_line_load_its_port_as_the_line_model_sa
                         polarization: Polarization { angle: "0".into() },
                     }],
                     impedance: Some("50".into()),
+                    load: None,
                 },
             })
             .unwrap();
@@ -2824,6 +2826,7 @@ fn dipole(project: &mut Project, name: &str, (x, y): (&str, &str), (z0, z1): (&s
                     polarization: Polarization { angle: "0".into() },
                 }],
                 impedance: Some("50".into()),
+                load: None,
             },
         })
         .unwrap();
@@ -4605,6 +4608,7 @@ fn elements_and_discrete_ports_run_on_the_gpu_as_on_the_cpu() {
                     polarization: Polarization { angle: "0".into() },
                 }],
                 impedance: Some("50".into()),
+                load: None,
             },
         })
         .unwrap();

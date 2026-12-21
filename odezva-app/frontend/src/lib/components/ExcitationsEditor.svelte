@@ -67,6 +67,8 @@
     const length = $derived(unitOf(details.units, 'length'));
     const voltage = $derived(unitOf(details.units, 'voltage'));
     const current = $derived(unitOf(details.units, 'current'));
+    const inductance = $derived(unitOf(details.units, 'inductance'));
+    const capacitance = $derived(unitOf(details.units, 'capacitance'));
     let error = $state<string | null>(null);
 
     const typeLabels: Record<ExcitationKindString['type'], string> = {
@@ -712,6 +714,67 @@
                                 initial={formatNumber(50 / resistance.scale)}
                                 commit={(value) => patchKind(target, ['impedance'], value)} />
                         </div>
+                        {@const load = kind.load?.circuit}
+                        <section class="grid gap-2">
+                            <div class="flex items-center gap-3">
+                                <h3 class="font-semibold">Load</h3>
+                                <select
+                                    class="control w-52"
+                                    aria-label="Load of {target.name}"
+                                    value={load?.type === 'rlc'
+                                        ? load.topology
+                                        : (load?.type ?? 'none')}
+                                    disabled={load != null && load.type !== 'rlc'}
+                                    onchange={(event) => {
+                                        const topology = event.currentTarget.value;
+                                        const circuit =
+                                            load?.type === 'rlc'
+                                                ? toSource(load)
+                                                : { resistance: '15', capacitance: '1' };
+                                        patchKind(
+                                            target,
+                                            ['load'],
+                                            topology === 'none'
+                                                ? undefined
+                                                : { circuit: { ...circuit, type: 'rlc', topology } }
+                                        );
+                                    }}>
+                                    <option value="none">None</option>
+                                    <option value="series">Series R, L and C</option>
+                                    <option value="parallel">Parallel R, L and C</option>
+                                    {#if load != null && load.type !== 'rlc'}
+                                        <option value={load.type}>{load.type}</option>
+                                    {/if}
+                                </select>
+                            </div>
+                            {#if load?.type === 'rlc'}
+                                <div class="grid grid-cols-3 gap-3">
+                                    {#each [['resistance', 'R', resistance], ['inductance', 'L', inductance], ['capacitance', 'C', capacitance]] as const as [field, letter, quantity] (field)}
+                                        <OptionalExpr
+                                            label={letter}
+                                            unit={quantity.symbol}
+                                            info={load[field]}
+                                            fallback={load.topology === 'series' ? 'short' : 'open'}
+                                            initial="1"
+                                            commit={(value) =>
+                                                patchKind(
+                                                    target,
+                                                    ['load', 'circuit', field],
+                                                    value
+                                                )} />
+                                    {/each}
+                                </div>
+                            {/if}
+                            <p class="text-muted text-xs">
+                                The device the port feeds, such as a chip, whose impedance changes
+                                with frequency: 15 Ω in series with 1.3 pF is about 15 − j141 Ω at
+                                866 MHz. The run drives through the port's impedance; S-parameter
+                                views and goals are then referred to the load as power waves, zero
+                                at the conjugate match, which for a linear structure is what driving
+                                through the load would give. A Touchstone block as a load is set
+                                through the API.
+                            </p>
+                        </section>
                     {/if}
                     <section class="grid gap-2">
                         <div class="flex items-center justify-between">

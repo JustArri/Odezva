@@ -253,6 +253,7 @@ pub fn join_columns(parts: &[&SMatrix<Array>]) -> Result<SMatrix<Array>, String>
             || part.wave_impedances != first.wave_impedances
             || part.line_impedances != first.line_impedances
             || part.reference_impedance_spectrum != first.reference_impedance_spectrum
+            || part.load_impedances != first.load_impedances
             || part.values.shape != first.values.shape
         {
             return Err(format!(

@@ -247,6 +247,9 @@
                     ...(data.line_impedances
                         ? [{ name: 'line_impedances', ref: data.line_impedances }]
                         : []),
+                    ...(data.load_impedances
+                        ? [{ name: 'load_impedances', ref: data.load_impedances }]
+                        : []),
                     ...conversionRefs(data.conversion)
                 ];
             case 'port_signals':
@@ -1101,6 +1104,15 @@
             ? renormalized
             : null;
     });
+    /** Whether S is referred to the ports' loads, where they have them. */
+    let toLoads = $state(true);
+    const loadsShown = $derived(
+        result.data.type === 's_matrix' &&
+            result.data.load_impedances != null &&
+            network === 's' &&
+            toLoads &&
+            !target
+    );
     /** A complex target: power waves, which Touchstone files cannot hold. */
     const complexTarget = $derived(target?.some((z) => z.im !== 0) ?? false);
 
@@ -1113,7 +1125,7 @@
         const impedances = target;
         networkArray = null;
         networkError = null;
-        if (data.type !== 's_matrix' || (parameters === 's' && !impedances)) return;
+        if (data.type !== 's_matrix' || (parameters === 's' && !impedances && !loadsShown)) return;
         let current = true;
         loadNetwork(job.id, result.output, parameters, impedances ?? undefined, result.point)
             .then((loaded) => {
@@ -1714,7 +1726,10 @@
         {@const frequencyCount = arrays.frequencies.data.length}
         {@const name = networkNames[network]}
         {@const references = target ?? data.reference_impedances.map(real)}
-        {@const values = network === 's' && !target ? arrays.values : networkArray}
+        {@const loads = loadsShown ? arrays.load_impedances : null}
+        {@const hasLoad = (i: number) =>
+            loads != null && Number.isFinite(complexSeries(loads, i, frequencyCount, count).re[0])}
+        {@const values = network === 's' && !target && !loadsShown ? arrays.values : networkArray}
         <div class="grid gap-2">
             <div class="flex flex-wrap items-center gap-3 text-xs">
                 <span class="text-muted">Parameters</span>
@@ -1797,7 +1812,10 @@
                                     count * count
                                 ),
                                 reflection: network === 's' && i === j,
-                                reference: references[i]
+                                reference: hasLoad(i)
+                                    ? complexSeries(loads!, i, frequencyCount, count)
+                                    : references[i],
+                                referenceLabel: `the load of ${terminalLabel(details, ports[i])}`
                             };
                         })}
                     unit={network === 's' ? '' : network === 'z' ? 'Ω' : 'S'}
@@ -1829,8 +1847,17 @@
             <div class="text-muted flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
                 {#each ports as port, index (index)}
                     <span class="inline-flex items-center gap-1.5">
-                        {index + 1} = {terminalLabel(details, port)}
                         {#if network === 's'}
+                            Reference impedance of port {index + 1} ({terminalLabel(
+                                details,
+                                port
+                            )}):
+                        {:else}
+                            Port {index + 1} = {terminalLabel(details, port)}
+                        {/if}
+                        {#if network === 's' && hasLoad(index)}
+                            <span class="text-faint">its load, at each frequency</span>
+                        {:else if network === 's'}
                             <input
                                 class="control w-28 py-0.5 text-xs"
                                 aria-label="Reference impedance of port {index + 1}"
@@ -1850,16 +1877,38 @@
                         {/if}
                     </span>
                 {/each}
-                {#if network === 's' && target}
+                {#if network === 's' && (target || loadsShown)}
                     <button
                         type="button"
                         class="btn btn-secondary btn-sm"
-                        onclick={() => (renormalized = null)}>
+                        title="The impedances the run was referred to"
+                        onclick={() => {
+                            renormalized = null;
+                            toLoads = false;
+                        }}>
                         The ports’ own
                     </button>
                 {/if}
+                {#if network === 's' && data.load_impedances && !loadsShown}
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        onclick={() => {
+                            renormalized = null;
+                            toLoads = true;
+                        }}>
+                        Their loads
+                    </button>
+                {/if}
             </div>
-            {#if network === 's' && target}
+            {#if loadsShown}
+                <p class="text-muted text-xs">
+                    Referred after the run to each port’s load, such as a chip, at each frequency,
+                    as the power wave reflected at it (Kurokawa): zero at its conjugate match. The
+                    stored result and the Touchstone downloads keep the ports’ own impedances, which
+                    Touchstone files need to be real.
+                </p>
+            {:else if network === 's' && target}
                 <p class="text-muted text-xs">
                     Renormalized after the run from the ports’ reference impedances; the stored
                     result stays as the run made them.{complexTarget

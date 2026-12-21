@@ -3363,6 +3363,65 @@ fn a_discrete_port_in_a_line_sees_the_two_halves_in_parallel() {
 }
 
 #[test]
+fn a_discrete_ports_load_lets_s_be_referred_to_a_chip() {
+    use crate::data::{
+        element::{Circuit, Topology},
+        excitation::PortLoad,
+    };
+    let eta_0 = super::medium::MU_0 * C_0;
+    let mut project = project("100");
+    let mut kind = ExcitationKind::discrete_port_z("40");
+    if let ExcitationKind::DiscretePort { load, .. } = &mut kind {
+        *load = Some(PortLoad {
+            circuit: Circuit::Rlc {
+                topology: Topology::Series,
+                resistance: Some("15".into()),
+                inductance: None,
+                capacitance: Some("1.3".into()),
+            },
+        });
+    }
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "chip".into(),
+            signal: None,
+            kind,
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    let results = run(&mut project);
+    let matrix = results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::SMatrix(matrix) => Some(matrix),
+            _ => None,
+        })
+        .expect("an S-matrix");
+    let loads = complex(&matrix.load_impedances.as_ref().expect("loads").data);
+    let (frequencies, values, _) = s_values(&results);
+    // The run itself is referred to the port's 50 Ω; the chip's power
+    // waves are (Z − L*)/(Z + L) with Z the line's η₀/2.
+    let z = Complex::new(eta_0 / 2.0, 0.0);
+    for k in (100..frequencies.len()).step_by(200) {
+        let omega = std::f64::consts::TAU * frequencies[k];
+        let load = Complex::new(15.0, -1.0 / (omega * 1.3e-12));
+        assert!(
+            (loads[k] - load).abs() < 1e-9 * load.abs(),
+            "{:?}",
+            loads[k]
+        );
+        let referred = crate::jobs::network::power_waves(&values[k..k + 1], &[50.0], &[load])[0];
+        let expected = (z - load.conj()) / (z + load);
+        assert!(
+            (referred - expected).abs() < 0.01,
+            "{referred:?} {expected:?}"
+        );
+    }
+}
+
+#[test]
 fn two_discrete_ports_follow_their_nodal_equations() {
     // Sheets of R at 30 and 70 mm in an infinite line of η₀: with the line
     // between them as a two-port, Y = [[−j cot θ, j csc θ], [j csc θ,

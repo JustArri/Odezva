@@ -3383,6 +3383,56 @@ fn build_excitations(
                     }
                 }
             }
+            if let ExcitationKind::DiscretePort {
+                load: Some(load), ..
+            } = &kind
+            {
+                match &load.circuit {
+                    Circuit::Diode(_) | Circuit::Netlist(_) => issue(
+                        "load.circuit",
+                        IssueCode::Unsupported,
+                        format!(
+                            "port '{name}': a load is an RLC circuit or a Touchstone block, \
+                             whose impedance results can be referred to"
+                        ),
+                    ),
+                    Circuit::Touchstone(block) => {
+                        if let Err(error) = block.fit() {
+                            issue(
+                                "load.circuit",
+                                IssueCode::OutOfRange,
+                                format!("port '{name}': its load: {error}"),
+                            );
+                        }
+                    }
+                    Circuit::Rlc {
+                        resistance,
+                        inductance,
+                        capacitance,
+                        ..
+                    } => {
+                        for (field, value) in [
+                            ("resistance", resistance),
+                            ("inductance", inductance),
+                            ("capacitance", capacitance),
+                        ] {
+                            if value
+                                .as_ref()
+                                .is_some_and(|value| value.constant().is_none())
+                            {
+                                issue(
+                                    &format!("load.circuit.{field}"),
+                                    IssueCode::VariableNotAllowed,
+                                    format!(
+                                        "port '{name}': its load's {field} must be constant, so \
+                                         that results can be referred to it"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             let place = match &kind {
                 ExcitationKind::WaveguidePort { face, .. } => {
                     let boundary = boundaries.get(*face).copied().unwrap_or(Boundary::Open);

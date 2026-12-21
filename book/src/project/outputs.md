@@ -210,7 +210,9 @@ The scattering matrix between [ports](excitations.md#waveguide-port).
 - After the run, the S-matrix can be had against other reference
   impedances, and as Z and Y matrices: see
   [Results](../results.md#z-and-y-matrices-and-renormalized-s); and as
-  [Touchstone files](../results.md#touchstone-files).
+  [Touchstone files](../results.md#touchstone-files). Ports with a
+  [load](excitations.md#a-ports-load) add `load_impedances`
+  (`[frequency, i]`, complex Ω), which views refer S to by default.
 - With a [conversion](#conversion), the conversion matrix comes with them.
 
 ### Active S-parameters and F-parameters

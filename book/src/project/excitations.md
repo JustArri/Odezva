@@ -300,7 +300,8 @@ launches and receives, and defines S-parameters referred to its impedance.
 | `position` | a point of constant lengths, `{ "z": … }` in 1D, `{ "x": …, "z": … }` in 2D, `{ "x": …, "y": …, "z": … }` in 3D | Where it is, strictly inside the domain |
 | `end` | 2D, optional; 3D, required; a point | The other end of the edge it spans in the plane, or of its path in 3D |
 | `modes` | at least one; one in 2D | The polarizations it drives, each a terminal |
-| `impedance` | optional, resistance unit (Ω by default), positive, 50 Ω by default | Its internal impedance, which S-parameters are referred to |
+| `impedance` | optional, resistance unit (Ω by default), positive, 50 Ω by default | Its internal impedance, which the run's S-parameters are referred to |
+| `load` | optional; `{ "circuit": … }`, an RLC circuit or a Touchstone block as an [element's](elements.md) | The device it feeds, such as a chip, which S-parameter views and goals are referred to by default |
 
 ```json
 { "name": "feed", "signal": 0,
@@ -335,6 +336,36 @@ launches and receives, and defines S-parameters referred to its impedance.
   it brings in 1 √W. Its S-parameters are referred to the path's ends, and
   its impedance is the device's: across a strip line of impedance Z it
   sees both halves, Z/2.
+
+### A port's load
+
+An antenna is often matched to a device whose impedance is complex and
+changes with frequency, such as an RFID chip: 15 Ω in series with 1.3 pF
+is 15 − j141 Ω at 866 MHz and 15 − j134 Ω at 915 MHz. A discrete port's
+`load` describes it:
+
+```json
+"load": { "circuit": { "type": "rlc", "topology": "series",
+                       "resistance": "15", "capacitance": "1.3" } }
+```
+
+The run still drives through the port's `impedance`, and the stored
+S-matrix stays referred to it. The result also holds each port's load
+impedance at each frequency (`load_impedances`, NaN for a port without
+one), and the [network view](../results.md#z-and-y-matrices-and-renormalized-s)
+and [optimization goals](sweeps-optimizations.md#optimizations) refer S to
+it by default, as the power wave reflected at the load (Kurokawa), zero at
+its conjugate match. For a linear structure that is exactly what driving
+it through the load would give, so the run needs no complex impedance in
+the time domain. Touchstone files can hold only real reference
+impedances, so they keep the port's own.
+
+- The load is an RLC circuit, in series or parallel, of constant values,
+  or a Touchstone block (its fitted impedance). Values that change with
+  time are refused (`variable_not_allowed`), as are diodes and netlists
+  (`unsupported`).
+- In the GUI it is the port's **Load** section; the S-parameters chart
+  shows **The ports' own** and **Their loads** to switch.
 
 Every project with ports of either kind can request
 [S-parameters](outputs.md#s-parameters); waveguide and discrete ports mix in
