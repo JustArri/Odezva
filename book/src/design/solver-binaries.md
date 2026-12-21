@@ -34,6 +34,13 @@ Unchanged from [workers](workers.md), plus where arrays go: `solvers` and
 `meshers` describe, `mesh` meshes, and `run` reads a job spec line and
 writes JSON-line events until `finished`, `failed` or `cancelled`.
 
+`serve` runs job after job in one process: each job is a line
+`{"spec": <job spec>, "data": <dir or null>}`, answered as `run` answers
+it, and a `cancel` line cancels the job before it. It ends at the end of
+its input, or when no job has come for `--idle` seconds (30 by default,
+given before the subcommand: `<program> --idle 5 serve`). What a solver
+opens once stays open for the next job: the 3D GPU solver keeps its GPU.
+
 `run --data <dir>` writes the arrays as `.npy` files under `dir`, laid out
 as the job store keeps them (`<output id>/<dataset>.npy`,
 `diagnostics/<id>/<dataset>.npy`), and ends with `stored`, carrying only
@@ -71,8 +78,16 @@ picks up another version's solver by accident. `--solver` names any other.
   remote worker; and a solver can be written in any language. Dynamic
   libraries would share the job service's address space and need a stable
   ABI; servers would need ports, discovery and authentication.
-- **A process per job.** Starting one costs a few milliseconds; the FDFD
-  job of the test project, 1001 frequencies, takes 30 ms in all.
+- **Processes that serve job after job**, rather than one per job.
+  Starting a process costs a few milliseconds, but opening a GPU on WSL
+  takes over a second, which an 18-point study of a small RFID tag paid
+  per point: serving them all from one process took the study from 142
+  to 129 s. The process itself ends when no job comes for a while, so the
+  job service keeps no timer: it keeps the processes that finished a job,
+  per GPU, and gives the next job to one still running, else starts one.
+  A process that ends just as a job comes, without a word, passes the job
+  to a new one. A process whose job failed or was cancelled is ended,
+  since its state, such as its GPU, may be the cause.
 - **Arrays as `.npy` files** where the store reads them, because JSON
   costs about 20 bytes and a parse per number. Over SSH the directory is
   not shared, so `--remote` keeps them inline.

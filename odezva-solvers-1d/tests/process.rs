@@ -294,3 +294,30 @@ fn a_program_runs_only_a_parts_band() {
     assert_eq!(frequencies.len(), 11);
     assert!((frequencies[0] - 2e9).abs() < 1.0 && (frequencies[10] - 4e9).abs() < 1.0);
 }
+
+#[test]
+fn a_program_serves_job_after_job_even_after_it_ended_waiting() {
+    let command = format!("{} --idle 0.3", env!("CARGO_BIN_EXE_odezva-fdtd-1d"));
+    let solver = program(&command, "fdtd_1d", Arrays::Inline);
+    let spec = spec(FDTD);
+    let here = run_job(&spec, &Fdtd1d, &mut RunContext::detached()).unwrap();
+    let run = || run_job(&spec, solver.as_ref(), &mut RunContext::detached()).unwrap();
+    assert_eq!(run(), here);
+    assert_eq!(run(), here);
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert_eq!(run(), here);
+}
+
+#[test]
+fn a_program_runs_the_next_job_after_one_is_cancelled() {
+    let solver = fdtd(Arrays::Inline);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let mut context = RunContext::new(cancelled, move |_| flag.store(true, Ordering::Relaxed));
+    let error = run_job(&spec(LONG), solver.as_ref(), &mut context).unwrap_err();
+    assert!(error.is_cancelled(), "{error}");
+    let spec = spec(FDTD);
+    let here = run_job(&spec, &Fdtd1d, &mut RunContext::detached()).unwrap();
+    let there = run_job(&spec, solver.as_ref(), &mut RunContext::detached()).unwrap();
+    assert_eq!(there, here);
+}

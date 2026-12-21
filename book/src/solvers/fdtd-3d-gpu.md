@@ -109,7 +109,9 @@ sphere):
 | 40 (2.5 M points) | 2953 | 33.9 s | 3.3 s | 10.3× |
 
 The GPU opens on a thread of its own while the grid is built, which
-hides the second WSL takes to find it, and a solve's runs share it. Of
+hides the second WSL takes to find it, and a solve's runs share it, as
+do the later jobs of the same solver process
+([solver programs](../design/solver-binaries.md#the-protocol)). Of
 the 40-cell run, the GPU steps for about 1.8 s, some 4 billion points a
 second. The update moves some 85 bytes a point and step: each point's
 place in the table of coefficients takes 16 bits where the table has

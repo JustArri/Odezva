@@ -30,9 +30,11 @@ one and again before it runs: it trusts no caller.
 
 `odezva-runtime --remote <command>` runs `<command> solvers` and `<command>
 meshers` at start, and hosts each solver it lists as a `ProcessSolver`: an
-implementation of the same `Solver` trait whose `run` starts `<command>
-run`, sends the spec, forwards progress to the job's context, writes
-`cancel` when the job is cancelled, and returns the results or the error.
+implementation of the same `Solver` trait whose `run` sends the spec to a
+`<command> serve` process (one that waits from an earlier job, or a new
+one), forwards progress to the job's context, writes `cancel` when the
+job is cancelled, and returns the results or the error
+([solver programs](solver-binaries.md#the-protocol)).
 Everything around it stays: the queue, the store, events, checks, results
 endpoints and the GUI. A worker solver replaces a built-in one with the
 same id.
