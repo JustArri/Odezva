@@ -632,6 +632,11 @@ pub struct Job {
     /// record is the adaptation, and its results the passes'.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adapt: bool,
+
+    /// For a study, the project's optimization it ran, as its editor
+    /// numbers them: a label, so clients can run it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<crate::data::optimization::OptimizationId>,
 }
 
 /// What a split job divides among its parts.
@@ -724,6 +729,7 @@ impl Job {
             values: spec.values.clone(),
             study: false,
             adapt: false,
+            optimization: None,
         })
     }
 

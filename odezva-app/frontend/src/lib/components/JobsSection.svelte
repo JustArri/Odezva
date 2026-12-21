@@ -25,6 +25,9 @@
         partLabels,
         shownJobs,
         rerunJob,
+        runOptimization,
+        runMeshPasses,
+        adaptationRecord,
         RunRefused,
         runSetup,
         shortId,
@@ -90,9 +93,19 @@
             await open(next);
         });
 
+    /** Runs what `job` ran from the project as it is now. */
     const runCurrent = (job: Job) =>
         act(async () => {
-            const next = await runSetup(store.id, job.setup);
+            const next =
+                job.study && job.optimization != null
+                    ? await runOptimization(store.id, job.optimization)
+                    : job.adapt
+                      ? await runMeshPasses(
+                            store.id,
+                            job.setup,
+                            (await adaptationRecord(job.id)).settings
+                        )
+                      : await runSetup(store.id, job.setup);
             await open(next);
         });
 
@@ -480,7 +493,6 @@
                                     <button
                                         type="button"
                                         class={iconButton}
-                                        hidden={job.study}
                                         title="Rerun the same snapshot"
                                         aria-label="Rerun"
                                         onclick={(event) => {
@@ -609,12 +621,17 @@
                 {#if job.adapt}
                     <AdaptationView {job} {store} />
                 {/if}
-                {#if !isActive(job) && !job.study && !job.adapt}
+                {#if !isActive(job)}
+                    {@const again = job.study
+                        ? job.optimization != null &&
+                          (store.details?.optimizations.some((o) => o.id === job.optimization) ??
+                              false)
+                        : setupExists}
                     <div class="flex gap-2">
                         <button type="button" class="btn btn-secondary" onclick={() => rerun(job)}>
                             <Icon icon={rotate} class="size-3.5" /> Rerun
                         </button>
-                        {#if combinable && !combining}
+                        {#if combinable && !combining && !job.study && !job.adapt}
                             <button
                                 type="button"
                                 class="btn btn-secondary"
@@ -623,7 +640,7 @@
                                 <Icon icon={merge} class="size-3.5" /> Combine
                             </button>
                         {/if}
-                        {#if outdated && setupExists}
+                        {#if outdated && again}
                             <button
                                 type="button"
                                 class="btn btn-primary"

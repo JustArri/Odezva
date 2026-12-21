@@ -462,7 +462,9 @@ export const optimizations = collection<
         drive: info.drive ?? 'auto',
         batch: info.batch ?? null,
         budget: info.budget ?? 100,
-        tolerance: info.tolerance ?? 1e-3
+        tolerance: info.tolerance ?? 1e-3,
+        verify: info.verify ?? null,
+        fixed_mesh: info.fixed_mesh ?? false
     }),
     create: async (project, input) => ok(await api.createOptimization(project, input)).data.id,
     update: (project, id, patch) => api.updateOptimization(project, id, patch),

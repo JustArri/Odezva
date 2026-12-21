@@ -289,9 +289,14 @@ impl JobManager {
     pub fn rerun(&self, id: JobId) -> Result<Job, JobsError> {
         let old = self.job(id)?;
         if old.study {
-            return Err(JobsError::Split(
-                "a study is not rerun: start another, and evaluate its points again".into(),
-            ));
+            return self.rerun_study(&old);
+        }
+        if old.adapt {
+            let request = crate::jobs::adapt::AdaptSpec {
+                spec: self.store.spec(id)?,
+                settings: self.store.adaptation(id)?.settings,
+            };
+            return self.adapt(&request);
         }
         let spec = self.store.spec(id)?;
         if let Some(parts) = &old.parts
