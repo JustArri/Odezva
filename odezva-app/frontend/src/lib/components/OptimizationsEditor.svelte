@@ -17,7 +17,7 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { RunRefused, runOptimization } from '$lib/state/jobs.svelte';
     import { jobServices } from '$lib/state/jobServices.svelte';
-    import { hostsSolver } from '$lib/state/solvers.svelte';
+    import { hostsSolver, solverById } from '$lib/state/solvers.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import { describeTarget } from '$lib/issues';
     import { select, selectedId } from '$lib/selection';
@@ -136,6 +136,12 @@
         );
         if (free) return update(target, { parameters: [...target.parameters, bounds(free.name)] });
     }
+
+    /** Whether the solver of `target`'s setup can keep a mesh fixed. */
+    const keepsMesh = (target: OptimizationInfo) =>
+        solverById(
+            store.details?.setups.find((setup) => setup.id === target.setup)?.setup.solver ?? ''
+        )?.capabilities.fixed_mesh ?? false;
 
     function setGoal(target: OptimizationInfo, index: number, goal: Goal) {
         const goals = (target.goals ?? []).slice();
@@ -921,6 +927,27 @@
                             </label>
                         {/if}
                     </div>
+                    {#if keepsMesh(target) || target.fixed_mesh}
+                        <label
+                            class="flex items-start gap-2 text-sm"
+                            title="Mesh every point through the start point's mesh lines">
+                            <input
+                                type="checkbox"
+                                class="mt-1 accent-(--c-accent)"
+                                checked={target.fixed_mesh ?? false}
+                                onchange={(event) =>
+                                    update(target, { fixed_mesh: event.currentTarget.checked })} />
+                            <span>
+                                Keep the start point's mesh
+                                <span class="text-muted block text-xs">
+                                    Every point is meshed through the start's lines, with only those
+                                    what it moves needs added, so points differ by their geometry
+                                    rather than by a new mesh: the search sees smoother costs.
+                                    Verify runs mesh as usual.
+                                </span>
+                            </span>
+                        </label>
+                    {/if}
                 </section>
 
                 {#if error}

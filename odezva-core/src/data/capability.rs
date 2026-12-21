@@ -68,6 +68,10 @@ pub struct Capabilities {
     /// Setups' mesh rules: local refinement over selected geometry.
     #[serde(default)]
     pub mesh_rules: bool,
+    /// Jobs given mesh lines to keep (`JobSpec::mesh_lines`): an
+    /// optimization's points meshed as its start point was.
+    #[serde(default)]
+    pub fixed_mesh: bool,
     pub boundaries: Vec<Boundary>,
     /// Booleans of the geometry tree: unions, subtractions and
     /// intersections of shapes.

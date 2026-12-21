@@ -822,6 +822,7 @@ mod tests {
             part_of: None,
             band: None,
             values: None,
+            mesh_lines: None,
         }
     }
 

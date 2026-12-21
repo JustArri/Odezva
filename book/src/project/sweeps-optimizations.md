@@ -115,6 +115,27 @@ report and cost; the GUI's view of a run adds a column of verified costs
 and shows the best point's goals as verified beside the coarse ones
 ([design](../design/verified-optimization.md)).
 
+### Keeping the mesh fixed
+
+A rectilinear mesh puts lines where the geometry has edges and grades
+the cells between them, so moving one edge can shift lines across the
+whole model: two nearby points then differ by a new mesh as well as by
+what moved, and the cost gets small steps of mesh noise that a search
+can chase. `fixed_mesh` (off by default; *Keep the start point's mesh*
+in the GUI, for solvers that can) meshes the search's start point, or
+the project as it is when the client drives, once as the study starts,
+and every point keeps those lines (`mesh_lines` in its job spec). A point
+adds the lines its own geometry needs: an edge that moved gets a line,
+and a kept line closer to it than the minimum cell gives way. A cell
+larger than the point's materials allow, such as where a finer part
+moved to, is filled as usual. A point with the start's values meshes
+exactly as the start did. Verify runs mesh as usual, since they judge
+the mesh's error.
+
+```json
+"fixed_mesh": true
+```
+
 A study does not survive its job service stopping: it ends as
 interrupted, its record kept, and points that had not run fail.
 

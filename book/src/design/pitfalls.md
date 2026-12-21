@@ -828,3 +828,16 @@ bevel's tangent line. The view also outlines only edges between two faces
 at an angle, since the cut and the strip still meet without shared
 vertices. A test checks that a plate's top reaches a fillet's foot all
 round.
+
+## Kept mesh lines split when fed back as breakpoints
+
+The first idea for a fixed mesh was to pass the start's lines to the
+mesher as extra breakpoints. The mesher turns every gap between
+breakpoints narrower than its targets allow into a target of its own,
+which then grades its neighbors; a kept cell next to a smaller one is
+allowed less than its own width at its edge, its cell count rounds up to
+two, and lines split all along the axis. The kept lines now bypass the
+fill: `fixed_mesh_lines` keeps them as they are, adds the breakpoints,
+and fills only cells larger than the targets allow, so the start's
+values give back the start's mesh exactly (tested in the grid and the 3D
+mesher).

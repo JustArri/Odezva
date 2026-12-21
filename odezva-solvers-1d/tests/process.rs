@@ -90,6 +90,7 @@ fn spec(setup: SetupId) -> JobSpec {
         part_of: None,
         band: None,
         values: None,
+        mesh_lines: None,
     }
 }
 

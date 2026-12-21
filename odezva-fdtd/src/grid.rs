@@ -77,26 +77,7 @@ pub fn mesh_lines(
     }
     merged.push(end);
 
-    let growth = (settings.max_grading - 1.0).max(0.0);
-    let floor = settings.min_cell_size;
-    // The largest cell allowed at x: every target's size, growing with the
-    // distance from it.
-    let allowed = |targets: &[Target], x: f64| {
-        targets
-            .iter()
-            .map(|target| {
-                let distance = if x < target.start {
-                    target.start - x
-                } else if x > target.end {
-                    x - target.end
-                } else {
-                    0.0
-                };
-                target.size + growth * distance
-            })
-            .fold(f64::INFINITY, f64::min)
-            .max(floor)
-    };
+    let allowed = |targets: &[Target], x: f64| allowed(targets, settings, x);
     // Two breakpoints closer than the targets allow make a cell that small,
     // so its neighbors must grade from it as from a target's.
     let mut targets = targets.to_vec();
@@ -144,6 +125,107 @@ pub fn mesh_lines(
             lines.push(a + (k as f64 + fraction) * step);
         }
         lines.push(b);
+    }
+    Ok(lines)
+}
+
+/// The largest cell allowed at `x`: every target's size, growing with the
+/// distance from it by the grading, and never below the minimum cell size.
+fn allowed(targets: &[Target], settings: &LineSettings, x: f64) -> f64 {
+    let growth = (settings.max_grading - 1.0).max(0.0);
+    targets
+        .iter()
+        .map(|target| {
+            let distance = if x < target.start {
+                target.start - x
+            } else if x > target.end {
+                x - target.end
+            } else {
+                0.0
+            };
+            target.size + growth * distance
+        })
+        .fold(f64::INFINITY, f64::min)
+        .max(settings.min_cell_size)
+}
+
+/// Mesh lines over `[start, end]` that keep `fixed`, another mesh's lines,
+/// such as an optimization's start point's: every breakpoint goes in, a
+/// kept line closer than the minimum cell size to one giving way to it,
+/// and only a cell larger than the targets allow is filled, as
+/// [`mesh_lines`] fills it. A mesh of the geometry `fixed` was made for is
+/// `fixed` again; one of moved geometry differs only around what moved.
+pub fn fixed_mesh_lines(
+    (start, end): (f64, f64),
+    fixed: &[f64],
+    breakpoints: &[f64],
+    targets: &[Target],
+    settings: &LineSettings,
+) -> Result<Vec<f64>, String> {
+    if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
+        return Err("the domain has no length along an axis".into());
+    }
+    let floor = settings.min_cell_size;
+    // The breakpoints as `mesh_lines` merges them.
+    let mut points: Vec<f64> = breakpoints
+        .iter()
+        .copied()
+        .filter(|&p| p > start && p < end)
+        .collect();
+    points.sort_by(f64::total_cmp);
+    let mut own = vec![start];
+    for p in points {
+        if p - own.last().expect("starts with the start") >= floor {
+            own.push(p);
+        }
+    }
+    while own.len() > 1 && end - own.last().expect("not empty") < floor {
+        own.pop();
+    }
+    own.push(end);
+    // Kept lines clear of every breakpoint and of each other.
+    let near_own = |p: f64| {
+        let at = own.partition_point(|&q| q < p);
+        [at.checked_sub(1), Some(at)]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| own.get(index))
+            .any(|&q| (q - p).abs() < floor)
+    };
+    let mut merged = own.clone();
+    merged.extend(
+        fixed
+            .iter()
+            .copied()
+            .filter(|&p| p > start && p < end && !near_own(p)),
+    );
+    merged.sort_by(f64::total_cmp);
+    let mut kept = vec![start];
+    for &p in &merged[1..] {
+        let last = *kept.last().expect("starts with the start");
+        if p - last >= floor {
+            kept.push(p);
+        } else if own.binary_search_by(|q| q.total_cmp(&p)).is_ok() {
+            // A breakpoint wins over a kept line just before it.
+            *kept.last_mut().expect("not empty") = p;
+        }
+    }
+    *kept.last_mut().expect("ends with the end") = end;
+
+    let size = |x: f64| allowed(targets, settings, x);
+    let mut lines = vec![start];
+    for pair in kept.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let largest = [a, (a + b) / 2.0, b]
+            .into_iter()
+            .map(size)
+            .fold(0.0, f64::max);
+        if b - a > largest * (1.0 + 1e-6) {
+            let filled = mesh_lines((a, b), &[], targets, settings)?;
+            lines.extend_from_slice(&filled[1..]);
+        } else {
+            lines.push(b);
+        }
     }
     Ok(lines)
 }
@@ -290,6 +372,89 @@ mod tests {
             min_cell_size: 1e-6,
             max_grading: 1.5,
         }
+    }
+
+    /// A background of 0.1 and a finer part where a block of 0.02 sits.
+    fn block_targets(low: f64, high: f64) -> Vec<Target> {
+        vec![
+            Target {
+                start: 0.0,
+                end: 10.0,
+                size: 0.1,
+            },
+            Target {
+                start: low,
+                end: high,
+                size: 0.02,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_fixed_mesh_of_the_same_geometry_is_the_mesh_itself() {
+        let breakpoints = [2.0, 2.37, 6.1];
+        let targets = block_targets(2.0, 2.37);
+        let first = mesh_lines((0.0, 10.0), &breakpoints, &targets, &settings()).unwrap();
+        let again =
+            fixed_mesh_lines((0.0, 10.0), &first, &breakpoints, &targets, &settings()).unwrap();
+        assert_eq!(again, first);
+    }
+
+    /// Moving the block's end adds a line there and drops the kept one
+    /// beside it; lines away from it stay where they were.
+    #[test]
+    fn a_fixed_mesh_changes_only_around_what_moved() {
+        let targets = block_targets(2.0, 2.37);
+        let first = mesh_lines((0.0, 10.0), &[2.0, 2.37, 6.1], &targets, &settings()).unwrap();
+        let moved = [2.0, 2.4123, 6.1];
+        let lines = fixed_mesh_lines(
+            (0.0, 10.0),
+            &first,
+            &moved,
+            &block_targets(2.0, 2.4123),
+            &settings(),
+        )
+        .unwrap();
+        assert!(lines.contains(&2.4123));
+        assert!(lines.windows(2).all(|pair| pair[1] > pair[0]));
+        let away = |p: f64| !(2.3..2.6).contains(&p);
+        let kept: Vec<f64> = first.iter().copied().filter(|&p| away(p)).collect();
+        let now: Vec<f64> = lines.iter().copied().filter(|&p| away(p)).collect();
+        assert_eq!(now, kept);
+        // A fresh mesh of the moved block moves lines far from it too.
+        let fresh = mesh_lines(
+            (0.0, 10.0),
+            &moved,
+            &block_targets(2.0, 2.4123),
+            &settings(),
+        )
+        .unwrap();
+        let fresh: Vec<f64> = fresh.into_iter().filter(|&p| away(p)).collect();
+        assert_ne!(fresh, kept);
+    }
+
+    /// A kept cell the targets no longer allow, such as where a finer
+    /// block moved to, is filled.
+    #[test]
+    fn a_fixed_mesh_fills_cells_too_large_for_the_targets() {
+        let first = mesh_lines(
+            (0.0, 10.0),
+            &[2.0, 2.37],
+            &block_targets(2.0, 2.37),
+            &settings(),
+        )
+        .unwrap();
+        let targets = block_targets(7.0, 7.37);
+        let lines =
+            fixed_mesh_lines((0.0, 10.0), &first, &[7.0, 7.37], &targets, &settings()).unwrap();
+        let inside = lines
+            .windows(2)
+            .filter(|pair| pair[0] >= 7.0 && pair[1] <= 7.37)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max);
+        assert!(inside <= 0.02 * 1.001, "{inside}");
+        // The old block's fine lines stay.
+        assert!(lines.iter().filter(|&&p| (2.0..2.37).contains(&p)).count() >= 18);
     }
 
     #[test]

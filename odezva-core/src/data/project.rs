@@ -3065,6 +3065,7 @@ mod tests {
             part_of: None,
             band: None,
             values: Some(vec![value("w", "1.5")]),
+            mesh_lines: None,
         };
 
         // As if `w` were edited, `h` following it; the snapshot unchanged.
@@ -5259,6 +5260,7 @@ mod tests {
             diodes: false,
             simultaneous: false,
             mesh_rules: false,
+            fixed_mesh: false,
             boundaries: vec![crate::data::domain::Boundary::Open],
             shapes: vec![crate::data::object::ShapeKind::Box],
             excitations: vec![

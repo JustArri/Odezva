@@ -59,7 +59,7 @@ use bloch::{Bloch, Feed};
 use edges::{EdgeRun, Edges};
 use fields::Fields;
 use general::General;
-use grid::{End, Line, LineSettings, Target, mesh_lines};
+use grid::{End, Line, LineSettings, Target, fixed_mesh_lines, mesh_lines};
 use medium::{C_0, EPS_0, MU_0, Materials};
 use odezva_fdtd::{elements::Owner, stop};
 use port::{PortIncident, PortSettings, Ports};
@@ -136,6 +136,7 @@ impl Solver for Fdtd2d {
                 diodes: true,
                 simultaneous: true,
                 mesh_rules: false,
+                fixed_mesh: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,
@@ -857,7 +858,14 @@ impl<'a> Problem<'a> {
                     });
                 }
             }
-            mesh_lines((start, end), &breakpoints, &targets, &line_settings)
+            // The plane's axes are x and z.
+            let kept = input.mesh_lines.and_then(|kept| kept.axis(2 * axis));
+            match kept {
+                Some(kept) => {
+                    fixed_mesh_lines((start, end), kept, &breakpoints, &targets, &line_settings)
+                }
+                None => mesh_lines((start, end), &breakpoints, &targets, &line_settings),
+            }
         };
         let lines_x = lines(0, extent_x)?;
         let lines_z = lines(1, extent_z)?;
