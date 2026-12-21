@@ -142,8 +142,9 @@ pub(in super::super) fn reach(
     reach
 }
 
-/// The fine box over `reach` widened by `margin`, on the lines of `lines`
-/// (the fully fine grid's, PML included). Inside it the coarse grid
+/// The fine box over `reach` widened by `margin`, and by `cells` of its
+/// own cells at least, on the lines of `lines` (the fully fine grid's, PML
+/// included). Inside it the coarse grid
 /// groups up to `ratio` fine cells, no larger than `near`; outside, it
 /// grades up from the box's cells as `settings` allow, to `near` beside
 /// the model's reach and `far` beyond.
@@ -151,6 +152,7 @@ pub(in super::super) fn boxed(
     lines: &[Line; 3],
     reach: [(f64, f64); 3],
     margin: f64,
+    cells: usize,
     (near, far): (f64, f64),
     ratio: usize,
     settings: &LineSettings,
@@ -168,18 +170,28 @@ pub(in super::super) fn boxed(
         }
         let nodes = &line.nodes[line.first..=line.last];
         let tolerance = 1e-9 * (nodes[nodes.len() - 1] - nodes[0]);
+        let reaches = || {
+            format!(
+                "the model with its margin reaches the domain's faces along {}",
+                names[a]
+            )
+        };
+        let below = nodes
+            .iter()
+            .rposition(|&x| x <= low + tolerance)
+            .ok_or_else(reaches)?;
+        let above = nodes
+            .iter()
+            .position(|&x| x >= high - tolerance)
+            .ok_or_else(reaches)?;
         let Some(first) = nodes.iter().rposition(|&x| x <= low - margin + tolerance) else {
-            return Err(format!(
-                "the model with its margin reaches the domain's faces along {}",
-                names[a]
-            ));
+            return Err(reaches());
         };
+        let first = first.min(below.checked_sub(cells).ok_or_else(reaches)?);
         let Some(last) = nodes.iter().position(|&x| x >= high + margin - tolerance) else {
-            return Err(format!(
-                "the model with its margin reaches the domain's faces along {}",
-                names[a]
-            ));
+            return Err(reaches());
         };
+        let last = last.max(above + cells);
         // Two cells of the extent outside, the coarse surface's and one more.
         if first < 2 || last + 2 >= nodes.len() {
             return Err(format!(
@@ -256,8 +268,11 @@ pub(in super::super) fn boxed(
     })
 }
 
-/// The coarse grid on `lines` around `fine`, stepping at its time step:
-/// the background alone, the model's objects set aside while it is built.
+/// The coarse grid on `lines` around `fine`, stepping at its time step,
+/// or with `local` at its own (`courant` of its limit), as many of the
+/// fine box's steps at once as fit, `local` at most: the background
+/// alone, the model's objects set aside while it is built. Returns a note
+/// on the local time steps, or why there are none.
 pub(in super::super) fn outer(
     input: &SolverInput,
     fine: &Space,
@@ -265,7 +280,8 @@ pub(in super::super) fn outer(
     (origin, extent): ([usize; 3], [usize; 3]),
     materials: &mut Materials,
     settings: &SpaceSettings,
-) -> Result<Outer, String> {
+    (local, courant_limit): (Option<usize>, f64),
+) -> Result<(Outer, Option<String>), String> {
     let fastest = materials
         .media
         .iter()
@@ -274,7 +290,9 @@ pub(in super::super) fn outer(
         .fold(0.0, f64::max);
     let smallest = |line: &Line| line.h.iter().copied().fold(f64::INFINITY, f64::min);
     let sum: f64 = lines.iter().map(|line| smallest(line).powi(-2)).sum();
-    let courant = fine.dt * fastest * sum.sqrt();
+    let shared = fine.dt * fastest * sum.sqrt();
+    let steps = local.map_or(1, |most| ((courant_limit / shared) as usize).clamp(1, most));
+    let courant = shared * steps as f64;
     let objects = std::mem::take(&mut materials.objects);
     let resistive = std::mem::take(&mut materials.resistive);
     let wires = std::mem::take(&mut materials.wires);
@@ -283,9 +301,18 @@ pub(in super::super) fn outer(
     materials.resistive = resistive;
     materials.wires = wires;
     let coarse = coarse?;
-    if (coarse.dt / fine.dt - 1.0).abs() > 1e-9 {
+    if (coarse.dt / (steps as f64 * fine.dt) - 1.0).abs() > 1e-9 {
         return Err("the coarse grid steps at another time step than the fine box".into());
     }
     let eps = materials.media[materials.background].eps;
-    Outer::new(coarse, fine, origin, extent, eps)
+    let mut outer = Outer::new(coarse, fine, origin, extent, eps)?;
+    let note = match local {
+        None => None,
+        Some(_) if steps == 1 => Some(
+            "no local time steps: the coarse grid's cells are no larger than the fine box's"
+                .to_owned(),
+        ),
+        Some(_) => Some(outer.localize(fine, steps)?),
+    };
+    Ok((outer, note))
 }
