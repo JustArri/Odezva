@@ -24,6 +24,11 @@ Vulkan driver (Mesa's Dozen) is not conformant and is hidden by default,
 run steps 4–6 times faster than on 12 CPU threads, a small one is spent
 in meshing and port modes on the CPU, as on `fdtd_2d`.
 
+It opens its GPU once per process and keeps it for the later jobs its
+process serves ([solver programs](../design/solver-binaries.md#the-protocol)):
+a small scattering job takes 1.5 s in a new process on WSL, where
+finding the GPU takes most of it, and 0.2 s after that.
+
 Its kernels are compiled without wgpu's checks of every index into a
 buffer, as the [3D FDTD's](fdtd-3d-gpu.md#speed) are: every index they
 form is in range by construction. With `ODEZVA_GPU_CHECKED` set, a run
