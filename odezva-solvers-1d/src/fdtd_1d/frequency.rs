@@ -100,6 +100,7 @@ impl Solver for Fdfd1d {
                 .filter(|spec| spec.id == diagnose::MESH)
                 .collect(),
             mesher: Some(MESHER.into()),
+            gpu: crate::data::capability::GpuUse::None,
         }
     }
 

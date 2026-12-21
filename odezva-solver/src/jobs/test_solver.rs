@@ -241,6 +241,7 @@ impl Solver for TestSolver {
                 "Each step of a run and how far along it was.",
             )],
             mesher: None,
+            gpu: crate::data::capability::GpuUse::None,
         }
     }
 

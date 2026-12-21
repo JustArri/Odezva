@@ -458,6 +458,7 @@ impl JobManager {
                     super::Active {
                         job: job.clone(),
                         cancel: cancel.clone(),
+                        gpu: None,
                     },
                 );
                 None
