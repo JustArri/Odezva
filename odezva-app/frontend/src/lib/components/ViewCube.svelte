@@ -21,10 +21,11 @@
     const BOX = 120;
     /** From about as far as the view's camera sees a model it frames. */
     const DISTANCE = 3.3 * HALF * Math.sqrt(3);
-    /** The axes start just outside the corner at −x, −y, −z, and reach past
-     * the cube. */
-    const CORNER = -HALF - 1;
-    const LENGTH = 2 * HALF + 18;
+    /** The axes run a gap away from the cube's edges at −x, −y, −z, and end
+     * a little past its far faces. */
+    const GAP = 5;
+    const CORNER = -HALF - GAP;
+    const LENGTH = 2 * HALF + GAP + 5;
     const AXES = [0, 1, 2].map((axis) => {
         const along: Vec3 = [0, 0, 0];
         along[axis] = 1;
@@ -71,13 +72,20 @@
         return `matrix3d(${[...along, 0, ...across, 0, ...normal, 0, ...at, 1].join(',')})`;
     }
 
-    /** Where an axis' tip falls on the box, from its middle. */
-    function tip(axis: number): [number, number] {
-        const p = [CORNER, CORNER, CORNER];
-        p[axis] += LENGTH + 8;
-        const q = [0, 1, 2].map((i) => p.reduce((sum, x, j) => sum + turn[j * 4 + i] * x, 0));
-        const scale = orthographic ? 1 : DISTANCE / (DISTANCE - q[2]);
-        return [q[0] * scale, -q[1] * scale];
+    /** Undoes the cube's turn, so that a letter faces the viewer. */
+    const facing = $derived(
+        `matrix3d(${Array.from({ length: 16 }, (_, index) => {
+            const [column, row] = [Math.floor(index / 4), index % 4];
+            if (column === 3 || row === 3) return column === row ? 1 : 0;
+            return turn[row * 4 + column] * (column === 1 ? -1 : 1);
+        }).join(',')})`
+    );
+
+    /** An axis' letter, just past its tip. */
+    function letter(axis: number): string {
+        const at = [CORNER, CORNER, CORNER];
+        at[axis] += LENGTH + 7;
+        return `translate3d(${at.join('px,')}px) ${facing} translate(-50%, -50%)`;
     }
 
     /** The view from cell (row, column) of a face: its face, an edge or a
@@ -114,9 +122,16 @@
                 </div>
             {/each}
         {/each}
+        {#each AXES as { axis } (axis)}
+            <span
+                class="absolute top-0 left-0 text-[11px] leading-none font-semibold"
+                style="transform: {letter(axis)}; color: {axisColors[axis]}">
+                {'XYZ'[axis]}
+            </span>
+        {/each}
         {#each faces as face (face.name)}
             <div
-                class="border-line bg-panel/90 text-muted pointer-events-auto absolute grid grid-cols-3 grid-rows-3 border text-[9px] font-medium"
+                class="border-line bg-panel text-muted pointer-events-auto absolute grid grid-cols-3 grid-rows-3 border text-[9px] font-medium"
                 style="left: {-HALF}px; top: {-HALF}px; width: {2 * HALF}px; height: {2 *
                     HALF}px; transform: {placed(face)}; backface-visibility: hidden">
                 <span
@@ -138,13 +153,4 @@
             </div>
         {/each}
     </div>
-    {#each AXES as { axis } (axis)}
-        {@const [x, y] = tip(axis)}
-        <span
-            class="absolute text-[11px] font-semibold"
-            style="left: {BOX / 2 + x}px; top: {BOX / 2 +
-                y}px; transform: translate(-50%, -50%); color: {axisColors[axis]}">
-            {'XYZ'[axis]}
-        </span>
-    {/each}
 </div>
