@@ -87,6 +87,7 @@
     let {
         overlay,
         panel,
+        mode,
         iso = null,
         fog = null,
         isolines: isolineCount = null,
@@ -146,6 +147,8 @@
         overlay?: Snippet;
         /** Controls over the view's right side, which a button shows or hides. */
         panel?: Snippet;
+        /** What the view is, such as a cut or a 3D view, a switch at its top middle. */
+        mode?: Snippet;
         /** Isosurfaces of `values` over the whole volume, at `level` of the color range;
          * a signed range has one at each sign. */
         /** How many isolines each plane draws, inside the color scale; none when null. */
@@ -1334,7 +1337,7 @@ the top left, the color bar at the left edge, the controls on the right, a playe
             }} />
     </div>
     {#if panel}
-        <ViewPanel>{@render panel()}</ViewPanel>
+        <ViewPanel {mode}>{@render panel()}</ViewPanel>
     {/if}
     {#if overlay}
         <div class="absolute inset-x-0 bottom-0">{@render overlay()}</div>

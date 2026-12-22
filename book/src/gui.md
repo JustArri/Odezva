@@ -529,7 +529,8 @@ player and phase animation; a plane monitor opens across its thin axis,
 and a line of points plots along its axis. **Structure** draws the
 objects' section by the plane. Probe and region texts give x, y and z.
 
-**3D** beside **Cut** shows the field in a 3D view instead: a plane normal
+**Cut** and **3D**, a switch at the view's top middle since it changes
+the whole view, choose between the flat cut and a 3D view, which has a plane normal
 to each axis, each switched on or off and moved through the nodes by its
 own position field, crossing inside the volume's box with the objects drawn
 see-through (**Structure** and **Fill** apply). A drag turns it, a
@@ -560,9 +561,9 @@ together when taller than the view, with a thin bar that shows only
 while the pointer is over them, as in
 Blender's side panels: the first, titled with what the result is (such
 as **Field at 5 GHz**), lists its quantity, frequency and region;
-**Value** picks what value shows (**Shows**) and when (**Time**), and
-holds everything that draws it: **Cut** or **3D** with the planes, the
-isosurface and fog; **Vectors** holds arrows and field lines, which draw
+**Scalars** picks what value shows (**Shows**) and when (**Time**), and
+holds everything that draws it: the cutting plane, or in 3D the planes,
+the isosurface and fog; **Vectors** holds arrows and field lines, which draw
 the whole vector instead; then **Display** and **Data and downloads**.
 The first and the last are closed at first; each
 card stays open or folded as last left. The player lies over the view's

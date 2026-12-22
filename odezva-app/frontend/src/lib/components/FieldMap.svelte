@@ -26,6 +26,7 @@
     let {
         overlay,
         panel,
+        mode,
         x,
         z,
         values,
@@ -101,6 +102,8 @@
         overlay?: Snippet;
         /** Controls over the map's right side, which a button shows or hides. */
         panel?: Snippet;
+        /** What the map is, such as a cut or a 3D view, a switch at its top middle. */
+        mode?: Snippet;
     } = $props();
 
     const xLabel = $derived(`${axes[0]} (${lengthUnit})`);
@@ -277,7 +280,7 @@
     bind:this={root}
     bind:clientWidth={containerWidth}>
     {#if panel}
-        <ViewPanel>{@render panel()}</ViewPanel>
+        <ViewPanel {mode}>{@render panel()}</ViewPanel>
     {/if}
     {#if values && !vectors}
         <button
