@@ -705,6 +705,7 @@ impl ProjectDefinition {
                             magnetic_dispersion_table: None,
                             anisotropy: None,
                             nonlinear: None,
+                            ferrite: None,
                         }),
                     };
                     self.materials.create(input, &mut self.expressions)?.0
@@ -3007,6 +3008,7 @@ mod tests {
             magnetic_dispersion_table: None,
             anisotropy: None,
             nonlinear: None,
+            ferrite: None,
         }
     }
 
@@ -5431,6 +5433,7 @@ mod tests {
             loss_tangent: false,
             anisotropic_materials: false,
             lossy_metal: false,
+            ferrites: false,
             nonlinear_materials: false,
             dispersion_tables: false,
             touchstone_blocks: false,

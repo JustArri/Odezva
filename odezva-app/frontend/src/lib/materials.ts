@@ -214,6 +214,7 @@ export function summarize(material: MaterialInfo): string {
     if (terms.length)
         parts.push(`${terms.length} dispersion ${terms.length === 1 ? 'term' : 'terms'}`);
     if (kind.nonlinear) parts.push('nonlinear');
+    if (kind.ferrite) parts.push('ferrite');
     const anisotropy = kind.anisotropy;
     if (
         anisotropy &&

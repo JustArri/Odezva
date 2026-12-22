@@ -11,6 +11,7 @@
 mod bloch;
 mod edges;
 mod eigen;
+mod ferrite;
 mod fields;
 mod general;
 mod gpu;
@@ -138,6 +139,7 @@ impl Solver for Fdtd3d {
                 loss_tangent: true,
                 anisotropic_materials: true,
                 lossy_metal: true,
+                ferrites: true,
                 nonlinear_materials: true,
                 dispersion_tables: true,
                 touchstone_blocks: true,
@@ -247,6 +249,7 @@ impl Solver for Fdtd3dGpu {
             discrete ports, sources, lumped elements, diodes, circuits and Touchstone \
             blocks, probes and monitors."
             .into();
+        info.capabilities.ferrites = false;
         // It steps in single precision on the GPU.
         info.settings
             .retain(|setting| setting.key != "precision" && setting.key != "subgrid_steps");
@@ -2419,6 +2422,9 @@ impl<'a> Problem<'a> {
         };
         let mut fields = Fields::new(space, precision);
         let mut general = General::new(input, space, &self.materials).map_err(failed)?;
+        if general.ferrite_points() > 0 && opened.is_some() {
+            return Err(failed("ferrites step on the CPU only".into()));
+        }
         let mut outer_run = match &self.outer {
             Some(outer) if opened.is_none() => Some(outer.run(
                 General::new(input, &outer.space, &self.materials).map_err(failed)?,

@@ -34,6 +34,10 @@ pub struct Capabilities {
     /// Diagonal anisotropy: per-axis bulk properties.
     #[serde(default)]
     pub anisotropic_materials: bool,
+    /// Magnetized ferrites: the gyrotropic permeability of the Polder
+    /// tensor.
+    #[serde(default)]
+    pub ferrites: bool,
     /// Lossy metal, by its surface impedance.
     #[serde(default)]
     pub lossy_metal: bool,

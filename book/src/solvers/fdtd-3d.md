@@ -9,7 +9,7 @@ domain on a graded rectilinear Yee grid in x, y and z, for
 This is the last of five phases. It takes materials averaged where they
 meet and anisotropic along the axes, that may vary in space and time, be
 dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
-(χ⁽²⁾, χ⁽³⁾); perfect conductors and lossy metals with conformal walls,
+(χ⁽²⁾, χ⁽³⁾), and magnetized ferrites (on the CPU); perfect conductors and lossy metals with conformal walls,
 every boundary with a convolutional PML on open faces, plane waves at
 any angle, Bloch-periodic cells for plane waves crossing periodic faces
 at an angle, waveguide ports with S-parameters and port signals, lumped
@@ -150,6 +150,12 @@ solvers: each advances D (or B) with its poles and recovers E (or H)
 from it, every step. They cost far more than the fixed update, so a
 large dispersive object slows a run; `fdtd_3d_gpu` steps only materials
 that vary in space.
+
+A magnetized ferrite's H points carry its magnetization, which turns
+about the bias and reaches the other H components through their four
+nearest points; they step together after the H update, by a few
+fixed-point iterations of the trapezoid rule ([design](../design/ferrites.md)).
+`fdtd_3d_gpu` refuses ferrites.
 
 ## Plane waves
 

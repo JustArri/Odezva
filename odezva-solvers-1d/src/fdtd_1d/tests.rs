@@ -437,6 +437,7 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
                     magnetic_dispersion_table: None,
                     anisotropy: None,
                     nonlinear: None,
+                    ferrite: None,
                 }),
             })
             .unwrap();
@@ -817,6 +818,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         magnetic_dispersion_table: None,
         anisotropy: None,
         nonlinear: None,
+        ferrite: None,
     }
 }
 

@@ -26,7 +26,9 @@ kind
     ├── magnetic_loss_tangent?  the same, for μ
     ├── anisotropy?           { x?, y?, z? }, each with any of the four
     │                         bulk properties
-    └── nonlinear?            { chi2?, chi3? } in SI, constants
+    ├── nonlinear?            { chi2?, chi3? } in SI, constants
+    └── ferrite?              { bias: { x, y, z }, larmor_frequency,
+                                magnetization_frequency, damping? }, constants
 ```
 
 ## Built-in materials
@@ -316,6 +318,45 @@ A model with one is nonlinear: its runs are not combined linearly or
 extrapolated, and energy balances hold over the whole run only. Solvers
 need the `nonlinear_materials` [capability](../solvers/capabilities.md).
 See [the design](../design/nonlinear-materials.md).
+
+## Ferrite
+
+`ferrite` makes the material a ferrite saturated by a static field along
+`bias`: its permeability across the bias is the Polder tensor, and
+`mu_r` stays the value along it (μ∞, usually 1). For a bias along z,
+with time as e^{jωt}, Ω = ω₀ + jωα, ω₀ = 2π `larmor_frequency` and
+ω_m = 2π `magnetization_frequency`:
+
+```text
+      ⎡ μ    jκ   0  ⎤
+μ_r = ⎢ −jκ  μ    0  ⎥ ,   μ = mu_r + ω_m Ω / (Ω² − ω²),   κ = ω ω_m / (Ω² − ω²)
+      ⎣ 0    0   mu_r⎦
+```
+
+```json
+{ "type": "normal", "epsilon_r": "15", "mu_r": "1", "sigma": "0", "sigma_m": "0",
+  "ferrite": { "bias": { "x": "0", "y": "0", "z": "1" },
+               "larmor_frequency": "1", "magnetization_frequency": "5",
+               "damping": "0.001" } }
+```
+
+| Field | Meaning |
+|---|---|
+| `bias` | The static field's direction, any length but not zero; reversing it reverses the ferrite's sense |
+| `larmor_frequency` | f₀ = γμ₀H₀/2π, frequency unit: the precession in the static field H₀ *inside* the ferrite, about 2.8 MHz per oersted (35.2 kHz per A/m) for g = 2 |
+| `magnetization_frequency` | f_m = γμ₀M_s/2π, frequency unit: about 2.8 MHz per gauss of 4πM_s, as data sheets give it (1780 G is 5.0 GHz) |
+| `damping` | Gilbert's α, absent 0: γμ₀ΔH/2ω at the frequency where the linewidth ΔH was measured, or ΔH[Oe]·1.4 MHz / f |
+
+- The fields are constants. The static field inside is the applied
+  field less the demagnetizing field, which depends on the shape: for a
+  thin disk biased across it, H₀ = H_applied − 4πM_s.
+- `mu_r` must be constant, and a ferrite takes no magnetic dispersion
+  terms, magnetic loss tangent or table, nor an anisotropic `mu_r` or
+  `sigma_m` (`conflict`); its damping is its magnetic loss. `epsilon_r`
+  and the electric side take anything.
+- 3D only (`dimension_mismatch` otherwise). Solvers need the `ferrites`
+  [capability](../solvers/capabilities.md); the 3D FDTD on the CPU has
+  it. See [the design](../design/ferrites.md).
 
 ## Lossy metal
 

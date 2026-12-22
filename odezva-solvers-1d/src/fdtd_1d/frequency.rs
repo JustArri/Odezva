@@ -64,6 +64,7 @@ impl Solver for Fdfd1d {
                 loss_tangent: true,
                 anisotropic_materials: false,
                 lossy_metal: false,
+                ferrites: false,
                 nonlinear_materials: false,
                 dispersion_tables: true,
                 touchstone_blocks: false,

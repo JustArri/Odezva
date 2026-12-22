@@ -101,7 +101,58 @@ pub struct NormalMaterial<F> {
     /// An instantaneous nonlinear polarization added to D.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub nonlinear: Option<Nonlinear<F>>,
+    /// A magnetized ferrite's gyrotropic permeability, added to `mu_r`;
+    /// excludes magnetic dispersion terms, a magnetic loss tangent and
+    /// table, and an anisotropic μ_r or σ_m, and needs a constant `mu_r`.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub ferrite: Option<Ferrite<F>>,
 }
+
+/// A ferrite saturated along `bias` by a static field, by the Polder
+/// tensor with Gilbert damping. Across the bias, with ω₀ = 2π
+/// `larmor_frequency`, ω_m = 2π `magnetization_frequency` and
+/// Ω = ω₀ + jωα (time as e^{jωt}):
+///
+/// ```text
+/// μ = μ_r + ω_m Ω / (Ω² − ω²),   κ = ω ω_m / (Ω² − ω²),   μ_xy = jκ = −μ_yx
+/// ```
+///
+/// for a bias along z; along the bias μ stays `mu_r`. f₀ = γμ₀H₀/2π, H₀
+/// the static field inside the ferrite, and f_m = γμ₀M_s/2π: 2.8 MHz per
+/// oersted of H₀ and per gauss of 4πM_s, for g = 2. All constant.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ferrite<F> {
+    /// The static field's direction; its length does not matter.
+    pub bias: BiasDirection<F>,
+    /// f₀, Hz: the precession frequency in the static field.
+    pub larmor_frequency: F,
+    /// f_m, Hz: γμ₀M_s / 2π, from the saturation magnetization.
+    pub magnetization_frequency: F,
+    /// α, Gilbert's damping: γμ₀ΔH / 2ω at a frequency where the linewidth
+    /// ΔH was measured. Absent is lossless.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub damping: Option<F>,
+}
+
+/// A bias direction by its x, y and z parts.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BiasDirection<F> {
+    pub x: F,
+    pub y: F,
+    pub z: F,
+}
+
+static BIAS: FieldSpec = FieldSpec::constant("bias", Quantity::Dimensionless);
+static LARMOR_FREQUENCY: FieldSpec =
+    FieldSpec::constant("larmor_frequency", Quantity::Frequency).non_negative();
+static MAGNETIZATION_FREQUENCY: FieldSpec =
+    FieldSpec::constant("magnetization_frequency", Quantity::Frequency).positive();
+static GILBERT_DAMPING: FieldSpec =
+    FieldSpec::constant("damping", Quantity::Dimensionless).non_negative();
 
 /// D gains ε₀(χ⁽²⁾ E² + χ⁽³⁾ E³) along E: second-order and Kerr
 /// nonlinearity, instantaneous and isotropic. Both in SI, m/V and m²/V²,
@@ -323,6 +374,28 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
                 }
             }
         }
+        if let Some(ferrite) = &self.ferrite {
+            for (name, spec, value) in [
+                ("bias.x", &BIAS, &ferrite.bias.x),
+                ("bias.y", &BIAS, &ferrite.bias.y),
+                ("bias.z", &BIAS, &ferrite.bias.z),
+                (
+                    "larmor_frequency",
+                    &LARMOR_FREQUENCY,
+                    &ferrite.larmor_frequency,
+                ),
+                (
+                    "magnetization_frequency",
+                    &MAGNETIZATION_FREQUENCY,
+                    &ferrite.magnetization_frequency,
+                ),
+            ] {
+                fields.push((format!("ferrite.{name}"), spec, value));
+            }
+            if let Some(damping) = &ferrite.damping {
+                fields.push(("ferrite.damping".to_owned(), &GILBERT_DAMPING, damping));
+            }
+        }
         if let Some(anisotropy) = &self.anisotropy {
             for (axis, values) in [
                 ("x", &anisotropy.x),
@@ -369,6 +442,19 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
             nonlinear: self.nonlinear.map(|nonlinear| Nonlinear {
                 chi2: nonlinear.chi2.map(|value| f(&CHI2, value)),
                 chi3: nonlinear.chi3.map(|value| f(&CHI3, value)),
+            }),
+            ferrite: self.ferrite.map(|ferrite| Ferrite {
+                bias: BiasDirection {
+                    x: f(&BIAS, ferrite.bias.x),
+                    y: f(&BIAS, ferrite.bias.y),
+                    z: f(&BIAS, ferrite.bias.z),
+                },
+                larmor_frequency: f(&LARMOR_FREQUENCY, ferrite.larmor_frequency),
+                magnetization_frequency: f(
+                    &MAGNETIZATION_FREQUENCY,
+                    ferrite.magnetization_frequency,
+                ),
+                damping: ferrite.damping.map(|value| f(&GILBERT_DAMPING, value)),
             }),
             anisotropy: self.anisotropy.map(|anisotropy| {
                 let mut axis = |values: AxisProperties<F>| AxisProperties {
@@ -626,6 +712,7 @@ impl Materials {
             magnetic_dispersion_table: None,
             anisotropy: None,
             nonlinear: None,
+            ferrite: None,
         });
         let mut materials = Self::default();
         let mut changes = ChangeSet::default();

@@ -154,6 +154,7 @@ fn material(project: &mut Project, epsilon_r: &str, sigma: &str) -> MaterialId {
                 magnetic_dispersion_table: None,
                 anisotropy: None,
                 nonlinear: None,
+                ferrite: None,
             }),
         })
         .unwrap()
@@ -680,6 +681,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         magnetic_dispersion_table: None,
         anisotropy: None,
         nonlinear: None,
+        ferrite: None,
     }
 }
 

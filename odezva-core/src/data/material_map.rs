@@ -440,6 +440,7 @@ mod tests {
                     magnetic_dispersion_table: None,
                     anisotropy: None,
                     nonlinear: None,
+                    ferrite: None,
                 }),
             })
             .unwrap();

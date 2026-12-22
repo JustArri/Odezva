@@ -94,6 +94,7 @@ memory.
 | `anisotropic_materials` | [Per-axis properties](../project/materials.md#anisotropy) |
 | `lossy_metal` | [Lossy metal](../project/materials.md#lossy-metal), by its surface impedance |
 | `nonlinear_materials` | [Nonlinear](../project/materials.md#nonlinear) χ⁽²⁾ and χ⁽³⁾ |
+| `ferrites` | [Magnetized ferrites](../project/materials.md#ferrite), the Polder tensor |
 | `dispersion_tables` | [Dispersion tables](../project/materials.md#dispersion-table), by their fitted poles |
 | `output_bands` | [Absolute spectra](../project/outputs.md#absolute-spectra) over a probe's band |
 | `conversion` | [Conversion](../project/outputs.md#conversion) functions and matrices |

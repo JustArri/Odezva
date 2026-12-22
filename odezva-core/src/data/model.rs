@@ -806,6 +806,81 @@ pub enum IssueCode {
     SidebandsOverlap,
 }
 
+/// Checks what a ferrite needs beyond its fields' ranges: a bias with a
+/// direction, three dimensions, a constant μ_r, and nothing else on the
+/// magnetic side.
+fn check_ferrite(material: &ModelMaterial, dimension: Dimension, issues: &mut Vec<ModelIssue>) {
+    let MaterialKind::Normal(normal) = &material.kind else {
+        return;
+    };
+    let Some(ferrite) = &normal.ferrite else {
+        return;
+    };
+    let target = IssueTarget::Material { id: material.id };
+    let name = &material.name;
+    let mut issue = |field: &str, code, message: String| {
+        issues.push(ModelIssue {
+            target,
+            field: Some(field.into()),
+            code,
+            message,
+        })
+    };
+    let bias = [&ferrite.bias.x, &ferrite.bias.y, &ferrite.bias.z].map(|v| v.constant());
+    if bias.iter().all(|v| v.is_some()) && bias.iter().all(|v| v == &Some(0.0)) {
+        issue(
+            "ferrite.bias",
+            IssueCode::OutOfRange,
+            format!("material '{name}' has a ferrite bias without a direction"),
+        );
+    }
+    if dimension != Dimension::Three {
+        issue(
+            "ferrite",
+            IssueCode::DimensionMismatch,
+            format!("material '{name}' is a ferrite, which needs a 3D project"),
+        );
+    }
+    if matches!(normal.mu_r, ExpressionValue::Varying { .. }) {
+        issue(
+            "mu_r",
+            IssueCode::VariableNotAllowed,
+            format!("material '{name}' is a ferrite, so mu_r must be constant"),
+        );
+    }
+    let anisotropic = normal.anisotropy.as_ref().is_some_and(|a| {
+        [&a.x, &a.y, &a.z]
+            .iter()
+            .any(|axis| axis.mu_r.is_some() || axis.sigma_m.is_some())
+    });
+    for (conflict, field, what) in [
+        (
+            !normal.magnetic_dispersion.is_empty(),
+            "magnetic_dispersion",
+            "magnetic dispersion terms",
+        ),
+        (
+            normal.magnetic_loss_tangent.is_some(),
+            "magnetic_loss_tangent",
+            "a magnetic loss tangent",
+        ),
+        (
+            normal.magnetic_dispersion_table.is_some(),
+            "magnetic_dispersion_table",
+            "a magnetic dispersion table",
+        ),
+        (anisotropic, "anisotropy", "an anisotropic mu_r or sigma_m"),
+    ] {
+        if conflict {
+            issue(
+                field,
+                IssueCode::Conflict,
+                format!("material '{name}' is a ferrite and has {what}; its damping is the loss"),
+            );
+        }
+    }
+}
+
 /// Checks what each loss tangent needs beyond its fields' ranges: a
 /// constant relative value, no dispersion terms on its side, and a loss the
 /// band can hold. Field ranges are checked with the other fields.
@@ -1220,6 +1295,7 @@ impl Model {
                 &mut issues,
             );
             check_loss_tangent(material, &mut issues);
+            check_ferrite(material, dimension, &mut issues);
 
             let values = check_fields(
                 target,
@@ -4497,6 +4573,13 @@ fn check_capabilities(
                     target,
                     Some("nonlinear"),
                     format!("nonlinear materials ('{}')", material.name),
+                );
+            }
+            if normal.ferrite.is_some() && !capabilities.ferrites {
+                unsupported(
+                    target,
+                    Some("ferrite"),
+                    format!("ferrites ('{}')", material.name),
                 );
             }
             if normal.is_anisotropic() && !capabilities.anisotropic_materials {

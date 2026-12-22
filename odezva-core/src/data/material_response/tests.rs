@@ -30,6 +30,7 @@ fn normal(epsilon_r: &str, sigma: &str) -> NormalMaterial<String> {
         magnetic_dispersion_table: None,
         anisotropy: None,
         nonlinear: None,
+        ferrite: None,
     }
 }
 

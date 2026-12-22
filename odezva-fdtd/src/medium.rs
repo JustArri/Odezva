@@ -268,8 +268,37 @@ pub struct Material {
     pub sigma_m: Property,
     pub electric: Vec<Term<Property>>,
     pub magnetic: Vec<Term<Property>>,
+    /// A magnetized ferrite's gyrotropy, on top of `mu_r`.
+    pub ferrite: Option<Gyrotropy>,
     /// Whether a property depends on `$t`.
     pub time_varying: bool,
+}
+
+/// A saturated ferrite's magnetization m, A/m, across its bias b:
+/// dm/dt = b × (ω₀ m − ω_m h + α dm/dt), the Polder tensor's motion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gyrotropy {
+    /// b, of length 1.
+    pub bias: [f64; 3],
+    /// ω₀, rad/s.
+    pub larmor: f64,
+    /// ω_m, rad/s.
+    pub magnetization: f64,
+    /// α.
+    pub damping: f64,
+}
+
+impl Gyrotropy {
+    /// The relative permeabilities of the two circular polarizations
+    /// about the bias, μ_r + ω_m / (ω₀ + jωα ∓ ω), at `w` (rad/s), with
+    /// at least `damping`.
+    pub fn circular(&self, mu_r: f64, w: f64, damping: f64) -> [Complex; 2] {
+        let omega = Complex::new(self.larmor, w * self.damping.max(damping));
+        [-w, w].map(|sign| {
+            Complex::new(mu_r, 0.0)
+                + Complex::new(self.magnetization, 0.0) / (omega + Complex::new(sign, 0.0))
+        })
+    }
 }
 
 impl Material {
@@ -361,6 +390,7 @@ impl Materials {
                     sigma_m: Property::Constant(0.0),
                     electric: Vec::new(),
                     magnetic: Vec::new(),
+                    ferrite: None,
                     time_varying: false,
                 });
                 continue;
@@ -577,6 +607,37 @@ impl Materials {
                 Some(terms) => (constant(&terms.chi2)?, constant(&terms.chi3)?),
                 None => (0.0, 0.0),
             };
+            let ferrite = match &normal.ferrite {
+                None => None,
+                Some(ferrite) => {
+                    let value = |value: &ExpressionValue| {
+                        value.constant().ok_or_else(|| {
+                            format!(
+                                "ferrite '{}' has a value that is not constant",
+                                material.name
+                            )
+                        })
+                    };
+                    let bias = [
+                        value(&ferrite.bias.x)?,
+                        value(&ferrite.bias.y)?,
+                        value(&ferrite.bias.z)?,
+                    ];
+                    let length = bias.iter().map(|b| b * b).sum::<f64>().sqrt();
+                    if length.is_nan() || length <= 0.0 {
+                        return Err(format!("ferrite '{}' has no bias direction", material.name));
+                    }
+                    Some(Gyrotropy {
+                        bias: bias.map(|b| b / length),
+                        larmor: 2.0 * PI * value(&ferrite.larmor_frequency)?,
+                        magnetization: 2.0 * PI * value(&ferrite.magnetization_frequency)?,
+                        damping: match &ferrite.damping {
+                            Some(damping) => value(damping)?,
+                            None => 0.0,
+                        },
+                    })
+                }
+            };
             list.push(Material {
                 name: material.name.clone(),
                 pec: false,
@@ -588,6 +649,7 @@ impl Materials {
                 sigma_m,
                 electric,
                 magnetic,
+                ferrite,
                 time_varying,
             });
         }
@@ -734,6 +796,12 @@ impl Materials {
                         mu_r,
                         max_frequency,
                     ));
+                    if let Some(ferrite) = &material.ferrite {
+                        extremes.index =
+                            extremes
+                                .index
+                                .max(ferrite_index(ferrite, eps_r, mu_r, max_frequency));
+                    }
                     if index == 0 && extremes.sigma.is_none() {
                         extremes.sigma = Some((sigma, sigma_m));
                     }
@@ -819,6 +887,26 @@ fn natural(terms: &[Term], relative: f64) -> f64 {
         .map(|term| term.natural_frequency(relative).powi(2))
         .sum()
 }
+
+/// The index a ferrite's cells take, as [`max_index`] for its circular
+/// polarizations' permeabilities, damped by at least [`MESH_DAMPING`] so
+/// that a band across its resonance does not ask for cells without end.
+fn ferrite_index(ferrite: &Gyrotropy, eps_r: f64, mu_r: f64, max_frequency: f64) -> f64 {
+    (1..=FREQUENCY_SAMPLES)
+        .map(|n| {
+            let fraction = n as f64 / FREQUENCY_SAMPLES as f64;
+            let w = 2.0 * PI * max_frequency * fraction;
+            ferrite
+                .circular(mu_r, w, MESH_DAMPING)
+                .iter()
+                .map(|mu| fraction * (mu.abs() * eps_r).sqrt())
+                .fold(0.0, f64::max)
+        })
+        .fold((eps_r * mu_r).sqrt(), f64::max)
+}
+
+/// The least damping a ferrite's permeability takes for its cells.
+const MESH_DAMPING: f64 = 0.05;
 
 /// The index that sizes cells at one sample: the largest (f / f_max)·|n(f)|
 /// over the band, with dispersion, so that the shortest wavelength (or
