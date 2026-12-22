@@ -1,0 +1,144 @@
+ok   c01 f(1, 0, 1)               got 6.24568 want 6.24568
+ok   c01 f(0, 1, 1)               got 8.37945 want 8.37945
+ok   c01 f(1, 0, 2)               got 9.00764 want 9.00764
+ok   c01 f(1, 1, 0)               got 9.00764 want 9.00764
+ok   c01 f(1, 1, 1)               got 9.75606 want 9.75606
+ok   c01 f(0, 1, 2)               got 10.5993 want 10.5993
+ok   c01 f(2, 0, 1)               got 10.6726 want 10.6726
+ok   c01 (1,1,1) count            got 2 want 2
+ok   c05 Q σ=5.8e7                got 10806 want 10806
+ok   c05 Q σ=1e6                  got 1418.9 want 1418.9
+ok   c08 cutoff                   got 6.55714 want 6.55714
+ok   c08 beta                     got 158.238 want 158.238
+ok   c08 phase                    got -453.319 want -453.32
+ok   c08 decay dB                 got 38.6129 want 38.61
+ok   c09 9 |S11|                  got 0.710661 want 0.71066
+ok   c09 9 |S21|                  got 0.703535 want 0.70354
+ok   c09 9 argS11                 got 158.899 want 158.9
+ok   c09 9 argS21                 got -111.101 want -111.1
+ok   c09 10 |S11|                 got 0.588894 want 0.58889
+ok   c09 10 |S21|                 got 0.808211 want 0.80821
+ok   c09 10 argS11                got 144.359 want 144.36
+ok   c09 10 argS21                got -125.641 want -125.64
+ok   c09 11 |S11|                 got 0.425256 want 0.42526
+ok   c09 11 |S21|                 got 0.905073 want 0.90507
+ok   c09 11 argS11                got 127.446 want 127.45
+ok   c09 11 argS21                got -142.554 want -142.55
+ok   c09 12 |S11|                 got 0.214713 want 0.21471
+ok   c09 12 |S21|                 got 0.976677 want 0.97668
+ok   c09 12 argS11                got 108.368 want 108.37
+ok   c09 12 argS21                got -161.632 want -161.63
+ok   c10 Z air                    got 50.0085 want 50.009
+ok   c10 Z 2.1                    got 34.5092 want 34.509
+ok   c10 loss                     got 0.340266 want 0.3403
+ok   c17 εr4 0° |R|               got 0.402572 want 0.40257
+ok   c17 εr4 0° |T|               got 0.915388 want 0.91539
+ok   c17 εr4 0° argR              got 132.141 want 132.14
+ok   c17 εr4 0° argT              got -137.859 want -137.86
+ok   c17 εr4 45 TE |R|            got 0.626914 want 0.62691
+ok   c17 εr4 45 TE |T|            got 0.779088 want 0.77909
+ok   c17 εr4 45 TE argR           got 146.708 want 146.71
+ok   c17 εr4 45 TE argT           got -123.292 want -123.29
+ok   c17 εr4 45 TM |R|            got 0.288888 want 0.28889
+ok   c17 εr4 45 TM |T|            got 0.957363 want 0.95736
+ok   c17 εr4 45 TM argR           got 137.584 want 137.58
+ok   c17 εr4 45 TM argT           got -132.416 want -132.42
+ok   c17 εr4 Brewster TE |R|      got 0.824937 want 0.82494
+ok   c17 εr4 Brewster TE |T|      got 0.565225 want 0.56523
+ok   c17 εr4 Brewster TE argR     got 159.216 want 159.22
+ok   c17 εr4 Brewster TE argT     got -110.784 want -110.78
+ok   c17 εr4 Brewster TM |R|      got 1.30362e-06 want 0
+ok   c17 εr4 Brewster TM |T|      got 1 want 1
+ok   c17 εr4 Brewster TM argT     got -128.887 want -128.89
+ok   c17 εr2 μr3 0° |R|           got 0.0125126 want 0.01251
+ok   c17 εr2 μr3 0° |T|           got 0.999922 want 0.99992
+ok   c17 εr2 μr3 0° argR          got -86.4131 want -86.41
+ok   c17 εr2 μr3 0° argT          got -176.413 want -176.41
+ok   c17 εr4(1-0.1j) 0° |R|       got 0.366244 want 0.36624
+ok   c17 εr4(1-0.1j) 0° |T|       got 0.812454 want 0.81245
+ok   c17 εr4(1-0.1j) 0° argR      got 136.463 want 136.46
+ok   c17 εr4(1-0.1j) 0° argT      got -138.654 want -138.65
+ok   c24 P mW                     got 4.38953 want 4.3895
+ok   c24 D dBi                    got 1.76091 want 1.761
+ok   c32 PEC ka=0.1               got 8.98337 want 8.98337
+ok   c32 PEC ka=0.5               got 5.29576 want 5.29576
+ok   c32 PEC ka=1                 got 3.63757 want 3.63757
+ok   c32 PEC ka=2                 got 1.00814 want 1.00814
+ok   c32 PEC ka=3                 got 5.20765 want 5.20765
+ok   c32 PEC ka=5                 got 1.16884 want 1.16884
+ok   c32 PEC ka=10                got 9.2923 want 9.2923
+ok   c32 diel ka=0.1              got 9.9817 want 9.9817
+ok   c32 diel ka=0.5              got 5.89991 want 5.89991
+ok   c32 diel ka=1                got 5.35788 want 5.35788
+ok   c32 diel ka=2                got 1.38543 want 1.38543
+ok   c32 diel ka=3                got 5.42505 want 5.42505
+ok   c32 diel ka=5                got 6.34721 want 6.34721
+ok   c32 diel ka=10               got 6.13179 want 6.13179
+ok   c32 PEC Qsca ka=1            got 2.03586 want 2.0359
+ok   c32 diel Qsca ka=1           got 0.79683 want 0.79683
+ok   c42 R=Z0                     got 0 want 0
+ok   c42 R=2Z0                    got 0.333333 want 0.333333
+ok   c42 R=Z0/2                   got -0.333333 want -0.333333
+ok   c42 C X=-Z0 arg              got -90 want -90
+ok   c42 L X=+Z0 arg              got 90 want 90
+ok   c03 TM010                    got 5.73713 want 5.73713
+ok   c03 TE111                    got 6.65275 want 6.65275
+ok   c03 sphere TM                got 6.54559 want 6.54559
+ok   c03 sphere TE                got 10.7198 want 10.7198
+ok   c04 TE101                    got 3.62553 want 3.62553
+ok   c04 TE102                    got 6.16999 want 6.16999
+ok   c04 TE103                    got 8.51724 want 8.51724
+ok   c04 TE104                    got 10.3208 want 10.3208
+ok   c11 TE11                     got 7.32077 want 7.32077
+ok   c11 TM01                     got 9.56188 want 9.56188
+ok   c13 stripline                got 57.3746 want 57.375
+ok   c13 microstrip Z             got 50.6173 want 50.62
+ok   c13 microstrip εeff          got 3.32545 want 3.325
+ok   c14 Zeven                    got 66.1682 want 66.168
+ok   c14 Zodd                     got 45.6648 want 45.665
+ok   c18 Drude 5 |R|              got 0.819052 want 0.81905
+ok   c18 Drude 5 |T|              got 0.538812 want 0.53881
+ok   c18 Debye 5 |R|              got 0.70724 want 0.70724
+ok   c18 Debye 5 |T|              got 0.527132 want 0.52713
+ok   c18 Lorentz 5 |R|            got 0.624333 want 0.62433
+ok   c18 Lorentz 5 |T|            got 0.753437 want 0.75344
+ok   c18 Drude 8 |R|              got 0.643942 want 0.64394
+ok   c18 Drude 8 |T|              got 0.746677 want 0.74668
+ok   c18 Debye 8 |R|              got 0.386398 want 0.3864
+ok   c18 Debye 8 |T|              got 0.477492 want 0.47749
+ok   c18 Lorentz 8 |R|            got 0.382026 want 0.38203
+ok   c18 Lorentz 8 |T|            got 0.705009 want 0.70501
+ok   c18 Drude 15 |R|             got 0.280573 want 0.28057
+ok   c18 Drude 15 |T|             got 0.954088 want 0.95409
+ok   c18 Debye 15 |R|             got 0.503767 want 0.50377
+ok   c18 Debye 15 |T|             got 0.187329 want 0.18733
+ok   c18 Lorentz 15 |R|           got 0.328957 want 0.32896
+ok   c18 Lorentz 15 |T|           got 0.745456 want 0.74546
+ok   c19 Tco                      got 0.724511 want 0.72451
+ok   c19 Tx                       got 0.569596 want 0.5696
+ok   c19 Rco                      got 0.266923 want 0.26692
+ok   c19 Rx                       got 0.281772 want 0.28177
+ok   c20 μ                        got 0.851128 want 0.851128
+ok   c20 |κ|                      got 0.531684 want 0.531684
+ok   c20 Tco                      got 0.464956 want 0.46496
+ok   c20 Tx                       got 0.540445 want 0.54044
+ok   c20 Rco                      got 0.52915 want 0.52915
+ok   c20 Rx                       got 0.460147 want 0.46015
+ok   c22 8 GHz dB                 got -15.8982 want -15.9
+ok   c22 9 GHz dB                 got -22.0534 want -22.05
+ok   c22 10 GHz < -40 dB          got 1 want 1
+ok   c33 plate dB                 got 38.9509 want 38.95
+ok   c34 trihedral dB             got 34.1797 want 34.18
+ok   c37 5 GHz                    got -0.80261 want -0.803
+ok   c37 7 GHz                    got -2.50183 want -2.502
+ok   c37 10 GHz                   got -42.1443 want -42.14
+ok   c41 C pF                     got 17.7084 want 17.71
+ok   c41 L nH                     got 38.6438 want 38.64
+ok   c44 C fF                     got 123.959 want 124
+FAIL c47 S11 dB                   got -4.43228 want -4.44
+ok   c47 S21 dB                   got -1.94084 want -1.94
+ok   c47 TDR Γ                    got -0.333559 want -0.333333
+ok   c52 Qabs                     got 1.17487 want 1.17487
+ok   c52 P mW                     got 9.22737 want 9.227
+
+141 of 142 check values reproduced

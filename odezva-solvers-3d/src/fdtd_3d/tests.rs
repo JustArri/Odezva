@@ -408,6 +408,113 @@ fn a_slab_across_a_periodic_cell_reflects_and_transmits_as_the_analytic_slab() {
     }
 }
 
+/// A slab whose faces lie on mesh lines where the cells grade: each face's
+/// node takes the slab's share of its dual cell, which there is not half.
+/// Its four samples once rounded that share to half, which left the
+/// reflection off at first order in the cells.
+#[test]
+fn a_slab_where_the_cells_grade_reflects_as_the_analytic_slab() {
+    let eps = Complex::new(4.0, 0.0);
+    let frequencies = [6e9, 8e9, 10e9];
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let slab = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            cuboid(("0", "0", "40"), ("2", "2", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    for frequency in ["6", "8", "10"] {
+        line_monitor(&mut project, frequency, "1", "100");
+    }
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+            .with("max_grading", "1.5")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    for (index, frequency) in frequencies.into_iter().enumerate() {
+        // |R| from the standing wave before the slab, fitted as two waves.
+        let k = 2.0 * PI * frequency / C_0;
+        let samples: Vec<(f64, Complex)> = along_z(&results, index, 0)
+            .into_iter()
+            .filter(|(z, _)| (10e-3..=38e-3).contains(z))
+            .collect();
+        let (mut aa, mut ab, mut bb) = (0.0, Complex::new(0.0, 0.0), 0.0);
+        let (mut ya, mut yb) = (Complex::new(0.0, 0.0), Complex::new(0.0, 0.0));
+        for &(z, value) in &samples {
+            let (a, b) = (Complex::cis(-k * z), Complex::cis(k * z));
+            aa += 1.0;
+            bb += 1.0;
+            ab += a.conj() * b;
+            ya += a.conj() * value;
+            yb += b.conj() * value;
+        }
+        let det = Complex::new(aa * bb, 0.0) - ab * ab.conj();
+        let incident = (ya * bb - ab * yb) / det;
+        let reflected = (yb * aa - ab.conj() * ya) / det;
+        let found = reflected.abs() / incident.abs();
+        let expected =
+            (slab_field(frequency, eps, 40e-3, 50e-3, 0.0) - Complex::new(1.0, 0.0)).abs();
+        eprintln!("{frequency} Hz: |R| {found:.5} against {expected:.5}");
+        assert!(
+            (found - expected).abs() < 0.01,
+            "{frequency} Hz: |R| {found} against {expected}"
+        );
+    }
+}
+
+/// Lossy layers across E, thinner than the cells, a tenth of each period:
+/// the cells they share take the harmonic mean of the complex
+/// permittivities, so the block reflects as a slab of that mean. Their
+/// conductivity once took the plain mean, which overstates the loss.
+#[test]
+fn lossy_layers_across_e_take_the_harmonic_mean_of_their_complex_permittivity() {
+    let (z1, z2) = (40e-3, 50e-3);
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let lossy = material(&mut project, "4", "0.5");
+    project
+        .create_object(ObjectInput::new(
+            "layer",
+            lossy,
+            cuboid(("0.3", "0", "40"), ("0.5", "2", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    for frequency in ["3", "5"] {
+        line_monitor(&mut project, frequency, "1", "100");
+    }
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with("thin_layers", "0.5")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    for (index, frequency) in [3e9, 5e9].into_iter().enumerate() {
+        let omega = 2.0 * PI * frequency;
+        let one = Complex::new(1.0, 0.0);
+        let layer = Complex::new(4.0, -0.5 / (omega * super::medium::EPS_0));
+        let mean = one / (one / layer * 0.1 + one * 0.9);
+        let worst = along_z(&results, index, 0)
+            .into_iter()
+            .filter(|(z, _)| !(39e-3..=51e-3).contains(z))
+            .map(|(z, value)| (value - slab_field(frequency, mean, z1, z2, z)).abs())
+            .fold(0.0, f64::max);
+        eprintln!("{frequency:.0e} Hz: off by {worst:.4}");
+        assert!(worst < 0.015, "{frequency} Hz: off by {worst}");
+    }
+}
+
 /// A slab far thinner than the cells gets no lines of its own, yet
 /// reflects as the analytic slab, as closely as when it is meshed: the
 /// cells it crosses take its share.
@@ -1609,6 +1716,102 @@ fn a_lossy_metal_plate_reflects_what_its_surface_impedance_says() {
 }
 
 #[test]
+fn a_lossy_metal_face_another_object_cuts_keeps_its_loss() {
+    // The plate's lit face at z = 40 mm belongs to the air box placed
+    // after it, as overlapping solids leave it. Its wall must absorb and
+    // reflect as the plate drawn alone does, conformal and on the
+    // staircase, where it must not move a cell into the metal either; the
+    // conformal one as the surface impedance says.
+    let eta = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+    for subpixel in ["4", "1"] {
+        let mut runs = Vec::new();
+        for cut in [false, true] {
+            let mut project = project(("2", "2", "60"), Boundary::Periodic, Boundary::Open);
+            let metal = lossy_metal(&mut project, "100");
+            let air = material(&mut project, "1", "0");
+            let objects = if cut {
+                vec![("block", metal, "30", "50"), ("cut", air, "20", "40")]
+            } else {
+                vec![("plate", metal, "40", "50")]
+            };
+            for (name, material, from, to) in objects {
+                project
+                    .create_object(ObjectInput::new(
+                        name,
+                        material,
+                        cuboid(("0", "0", from), ("2", "2", to)),
+                    ))
+                    .unwrap();
+            }
+            plane_wave(&mut project, "0", "0", "0");
+            line_monitor(&mut project, "5", "1", "60");
+            energy_balance(&mut project);
+            let results = run_setup(
+                &mut project,
+                SolverSetup::new("fdtd_3d")
+                    .with("cells_per_wavelength", "60")
+                    .with("min_cell_size", "0.01")
+                    .with("subpixel", subpixel)
+                    .with_choice("stop", "energy_decay")
+                    .with("level_db", "-60"),
+            )
+            .unwrap();
+            let balance = balance_of(&results);
+            let frequencies = real(&balance.frequencies.data).to_vec();
+            let incident = real(&balance.incident.data);
+            let absorbed: Vec<f64> = row(&balance.materials, 0)
+                .iter()
+                .zip(incident)
+                .map(|(a, i)| a / i)
+                .collect();
+            // The standing wave before the face at 5 GHz, off the one a
+            // wall at 40 mm makes.
+            let k = 2.0 * PI * 5e9 / C_0;
+            let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, 5e9);
+            let r = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+            let field = along_z(&results, 0, 0)
+                .into_iter()
+                .filter(|(z, _)| (21e-3..39e-3).contains(z))
+                .map(|(z, value)| {
+                    let expected = Complex::cis(-k * z) + r * Complex::cis(-k * (80e-3 - z));
+                    (value - expected).abs()
+                })
+                .fold(0.0, f64::max);
+            runs.push((frequencies, absorbed, field));
+        }
+        let ((frequencies, alone, alone_field), (_, cut, cut_field)) = (&runs[0], &runs[1]);
+        let mut apart: f64 = 0.0;
+        let mut analytic: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            if !(2e9..=9e9).contains(&frequency) {
+                continue;
+            }
+            let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, frequency);
+            let r = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+            apart = apart.max((cut[k] - alone[k]).abs());
+            analytic = analytic.max((cut[k] - (1.0 - r.abs().powi(2))).abs());
+        }
+        eprintln!(
+            "subpixel {subpixel}: absorption {apart:.2e} from the plate alone's, {analytic:.2e} \
+             from the analytic; the field {cut_field:.2e} from a wall at 40 mm, the plate \
+             alone's {alone_field:.2e}"
+        );
+        // The cut adds mesh lines, so the two staircases differ a little.
+        assert!(
+            apart < 2e-3,
+            "subpixel {subpixel}: absorption {apart} apart"
+        );
+        assert!(
+            *cut_field < 0.015,
+            "subpixel {subpixel}: the field {cut_field} off"
+        );
+        if subpixel == "4" {
+            assert!(analytic < 2e-3, "absorption {analytic} from the analytic");
+        }
+    }
+}
+
+#[test]
 fn curved_walls_stay_stable_over_a_long_run() {
     // A perfectly conducting and a lossy metal sphere cut faces at every
     // share; their floors keep the uncut time step. Over some 3·10⁴ steps
@@ -2083,7 +2286,17 @@ fn a_filled_stretch_of_guide_reflects_as_the_matched_lines_say() {
 /// an inner conductor of 3 mm and an outer of 10 mm radius, 30 mm long,
 /// 2–6 GHz, where only the TEM mode propagates.
 fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
+    filled_coaxial_line(subpixel, "1")
+}
+
+/// [`coaxial_line`] filled with a dielectric of `epsilon_r` up to its ports.
+fn filled_coaxial_line(subpixel: &str, epsilon_r: &str) -> (f64, f64, f64, f64) {
     let mut project = guide(("24", "24", "30"), ("2", "6"));
+    let filling = if epsilon_r == "1" {
+        VACUUM
+    } else {
+        material(&mut project, epsilon_r, "0")
+    };
     project
         .create_object(ObjectInput::new(
             "outer",
@@ -2098,7 +2311,7 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
         inner_radius: None,
     };
     project
-        .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
+        .create_object(ObjectInput::new("dielectric", filling, cylinder("10")))
         .unwrap();
     project
         .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
@@ -2132,7 +2345,8 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
         reflected = reflected.max(r);
         balance = balance.max((r * r + t * t - 1.0).abs());
         let omega = 2.0 / dt * (PI * f * dt).sin();
-        let beta = 2.0 / dz * (omega * dz / (2.0 * C_0)).asin();
+        let speed = C_0 / epsilon_r.parse::<f64>().unwrap().sqrt();
+        let beta = 2.0 / dz * (omega * dz / (2.0 * speed)).asin();
         phase = phase.max((at(1, 0) * Complex::cis(beta * 30e-3)).arg().abs());
     }
     eprintln!(
@@ -2140,6 +2354,66 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
          {phase:.2e}, energy off by {residual:.2e}"
     );
     (reflected, balance, phase, residual)
+}
+
+/// What a copper WR-90's walls absorb of its TE10 at 10 GHz, the guide
+/// cut out of a block and turned `angle` degrees about its axis.
+fn turned_copper_guide(angle: &str) -> f64 {
+    use crate::data::{geometry::Axis, node::NodeInput, transform::Transform};
+
+    let mut project = guide(("28", "28", "50"), ("6", "12.4"));
+    let copper = lossy_metal(&mut project, "5.8e7");
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            copper,
+            cuboid(("0", "0", "0"), ("28", "28", "50")),
+        ))
+        .unwrap();
+    project
+        .create_node(
+            NodeInput::object(
+                "bore",
+                VACUUM,
+                cuboid(("2.57", "8.92", "0"), ("25.43", "19.08", "50")),
+            )
+            .with_transform(Transform {
+                rotate: Some(angle.into()),
+                axis: Some(Axis::Z),
+                origin: Some(point("14", "14", "25")),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    energy_balance(&mut project);
+    let results = port_run_with(&mut project, "30", "4");
+    let balance = balance_of(&results);
+    let frequencies = real(&balance.frequencies.data);
+    let k = (0..frequencies.len())
+        .min_by(|&a, &b| {
+            (frequencies[a] - 10e9)
+                .abs()
+                .total_cmp(&(frequencies[b] - 10e9).abs())
+        })
+        .unwrap();
+    row(&balance.materials, 0)[k] / real(&balance.incident.data)[k]
+}
+
+/// A lossy wall at an angle to the grid takes the loss it takes square to
+/// it. Each H component once counted only the share of the wall its faces
+/// cross, √(1 − n_u²) for the wall's normal n: the guide turned 30° lost
+/// 9 % less.
+#[test]
+fn a_turned_lossy_guide_absorbs_as_the_straight_one() {
+    let straight = turned_copper_guide("0");
+    let turned = turned_copper_guide("30");
+    eprintln!("absorbed {straight:.4e} straight, {turned:.4e} turned 30°");
+    assert!(
+        (turned / straight - 1.0).abs() < 0.02,
+        "{turned} against {straight}"
+    );
 }
 
 /// A port on `face` with eigenmode 1, its line along `direction`.
@@ -2420,6 +2694,18 @@ fn a_coaxial_line_carries_its_tem_mode_past_conformal_walls() {
     // keep their areas, so the conformal line's TEM mode is as exact as the
     // staircase's, and the walls keep the energy.
     let (reflected, balance, phase, residual) = coaxial_line("4");
+    assert!(reflected < 1e-4, "|S11| up to {reflected}");
+    assert!(balance < 1e-4, "|S11|² + |S21|² off by up to {balance}");
+    assert!(phase < 1e-4, "S21's phase off by up to {phase}");
+    assert!(residual < 1e-4, "the energy off by up to {residual}");
+}
+
+#[test]
+fn a_filled_coaxial_line_crosses_its_ports() {
+    // A dielectric up to the faces left the held edges inside the conductors
+    // with another medium on the face than inside, which the ports' check
+    // took for a changing structure.
+    let (reflected, balance, phase, residual) = filled_coaxial_line("4", "2.1");
     assert!(reflected < 1e-4, "|S11| up to {reflected}");
     assert!(balance < 1e-4, "|S11|² + |S21|² off by up to {balance}");
     assert!(phase < 1e-4, "S21's phase off by up to {phase}");
@@ -3024,6 +3310,62 @@ fn a_thin_wire_dipole_resonates_by_its_length_and_radius() {
     assert!(
         (finer / medium - 1.0).abs() < 0.01,
         "{finer} against {medium}"
+    );
+}
+
+#[test]
+fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
+    // Half of the 150 mm dipole on an electric z_min with no padding, fed
+    // across its lowest 1 mm: by its image it resonates as the dipole.
+    // The wire's radius once reached past its foot, so the domain, and the
+    // wall, began 0.5 mm below it, and the feed met the wall across a gap.
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("200", "200", "150"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_node(NodeInput::new(
+            "monopole",
+            NodeKind::Wire {
+                material: PEC,
+                path: vec![point("100", "100", "0"), point("100", "100", "75")],
+                radius: "0.5".into(),
+            },
+        ))
+        .unwrap();
+    dipole(&mut project, "feed", ("100", "100"), ("0", "1"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with("frequency_points", "401")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    let monopole = first_resonance(&results) / (C_0 / 0.3);
+    let dipole = wire_dipole("0.5", "40");
+    eprintln!("of c/2L: the monopole {monopole:.4}, the dipole {dipole:.4}");
+    assert!(
+        (monopole / dipole - 1.0).abs() < 0.01,
+        "{monopole} against {dipole}"
     );
 }
 

@@ -1096,3 +1096,172 @@ and the magnitude's, counted in one pass in a histogram of 64 bins an
 octave (by the exponent and six mantissa bits of each value), so no frame
 is sorted or held. A series' color scale tops out there, as a snapshot's
 does.
+
+## Lossless modes the resonance fit left out
+
+**Symptom.** In the validation's empty PEC box (`c01`), the resonances
+of a probe that rang with three modes, at 8.375, 9.754 and 10.595 GHz,
+came back as the first alone, with a residual of 0.48.
+
+**Cause.** The fit keeps the roots of its prediction polynomial inside
+the unit circle as modes. A lossless mode's root lies on the circle, and
+rounding put two of the three outside it, by 9·10⁻¹² and 4·10⁻¹¹.
+
+**Fix.** A root up to 10⁻⁸ outside the circle is a mode too; its decay
+rate is then of either sign and too small to tell from 0, so its Q is
+very large. The extraneous roots lie further out. Guarded by
+`lossless_modes_are_all_found`.
+
+## A filled line its own ports refused
+
+**Symptom.** In the validation's coaxial line (`c10`) filled with ε_r 2.1
+up to both faces, the 3D FDTD refused its waveguide ports: "the structure
+changes between the z_min face and the port's measuring plane". The same
+line in vacuum ran, as did the filled one with `subpixel` 1.
+
+**Cause.** The check compared every E point's medium on each plane from
+the face to the measuring plane, those held at 0 inside the conductors
+too. With the materials averaged, a held point on the face took the
+vacuum's ε and the same point inside the line the filling's, though a
+held point's coefficients are never used.
+
+**Fix.** Only the free points' media must match. Guarded by
+`a_filled_coaxial_line_crosses_its_ports`.
+
+## A wall another object's face cut lost its loss
+
+**Symptom.** In the validation's WR-90 of copper (`c46`), the guide built
+as air cut out of a copper block lost nothing at the default `subpixel`
+4, against 0.1027 dB/m when built as four copper slabs. With `subpixel` 1
+it lost 11 % too little, and its cutoff fell from 6.555 to 6.285 GHz.
+
+**Cause.** A point on a face two objects share is the later object's, so
+the guide's walls on the mesh lines were the air's. Conformal walls: the
+copper beside each wall is a strip of no area, so the step's cap closed
+the E edge on the wall. That moves the wall onto the edge, but the face
+in front, which then holds the wall, looked for its conductor only along
+that edge, found air and took no surface impedance; its wall length came
+from the uncapped edges too, and was 0. On a periodic axis' first node
+the cap was skipped, as the edge seemed to have three faces. Staircase:
+the wall's E stayed free, so the metal began a node further in.
+
+**Fix.** A cap keeps the strip's conductor, which the face in front takes
+when its own edges show none, and the wall's length comes from the capped
+edges. An edge on a periodic axis' first node has its fourth face a
+period back, and its copy on the last node shares its cap. On the
+staircase a point on a conductor's face counts as in the conductor, so
+the face's E is held and its edges into the metal join it; the lossy
+wall finder looks a hair beside the edge too. Guarded by
+`a_lossy_metal_face_another_object_cuts_keeps_its_loss`.
+
+## A Bloch cell's PML that sent steep waves back
+
+**Symptom.** In the validation's εr 4 slab in the 2D Bloch-periodic cell
+(`c17`), oblique incidence missed: at 45° TE |T| was 0.725 against
+0.779, at 63.4° TM (Brewster's angle) |R| was 0.335 against 0, and the
+errors grew as the mesh was refined. Normal incidence and an empty cell
+were exact. Moving the slab 17 mm further from the open faces moved |T|²
+from 0.540 to 0.692 (0.607 expected): what the slab scattered came back
+off the PML.
+
+**Cause.** A Bloch run's PML takes a matched loss, the same rate for E and
+H, so that fields evanescent along its normal, as guided modes below
+their cutoff are, cannot slowly grow in it. Such a loss is matched at
+normal incidence only. It was 2 % of the PML's σ, which grows as 1/h:
+at 160 cells per wavelength its rate reached 1.6 ω at the PML's back,
+over only 12 cells, and steep waves reflected strongly. An empty cell
+never showed it, as nothing scattered reaches the PML there.
+
+**Fix.** The loss rises to 4 % of ω_max per wavelength of the PML's
+thickness, so it rises as steeply on any mesh and reflects alike: the
+slab at 45° and 63.4° is within 2·10⁻³ of the transfer matrix at 40–160
+cells per wavelength, its errors shrinking as the cells do. It still
+keeps the guided modes below cutoff and a grating's evanescent orders in
+hand. Guarded by
+`an_oblique_slab_in_a_bloch_cell_stays_right_at_steep_angles_and_fine_cells`.
+
+## A wire's foot the domain left a gap under
+
+**Symptom.** In the validation's monopole (`c27`), a thin wire standing on
+an electric z_min with no padding, fed across its lowest 1 mm, had the
+right pattern (3.016 dB over the dipole, 3.010 by its image) but no
+resonance: at the dipole's resonance it read −50, −174 and −500 Ω of
+reactance at 20, 40 and 80 cells per wavelength, against 0. The same
+wire on a PEC block resonated as the dipole.
+
+**Cause.** The domain's box took each wire's points widened by its
+radius on every side, its ends too, so the domain, and the electric wall
+with it, began 0.5 mm below the wire's foot. The feed met the wall
+across that gap: a series capacitance whose reactance grew as the cells
+shrank.
+
+**Fix.** A thin wire is its path, with no caps: each run widens the box
+by the radius across it only, so a wire on a domain face keeps its foot
+on the face. Guarded by
+`a_wire_monopole_on_an_electric_face_resonates_as_its_dipole`.
+
+## A face on a graded node that took half its dual cell
+
+**Symptom.** In the validation's dielectric plug in WR-90 (`c09`), 12 GHz
+|S11| was 0.1525, 0.1864 and 0.2011 at 15, 30 and 60 cells per
+wavelength against 0.2147: first order. The same plug with uniform
+cells converged at second order. A 1D Yee model on the solver's own z
+lines, with exact dual-cell shares, converged at second order on the
+graded lines too; one that rounded the faces' nodes' shares as four
+samples do matched the solver to four digits.
+
+**Cause.** A box face on a mesh line was no cut: the node's dual cell
+was sampled at its own four points. On uniform cells the face lies in
+the dual cell's middle and four samples split it exactly; where the
+cells grade, the node sits off the middle (0.131 mm of air against
+0.1 mm of plug), and the samples still gave half, so each face of the
+plug was off by a share fixed per cell, which is first order.
+
+**Fix.** With subpixel samples, a box face on a mesh line cuts the dual
+cells it crosses as a face between lines does, so its node takes the
+exact share; the staircase (subpixel 1) still gives the node its own
+material. Guarded by
+`a_slab_where_the_cells_grade_reflects_as_the_analytic_slab`.
+
+## A lossy wall at an angle that lost too little
+
+**Symptom.** In the validation's copper coax (`c10`) the walls absorbed
+0.265 dB/m against 0.340, about the same at every mesh. A copper WR-90
+turned 30° about its axis lost 9.4 % less than the same guide straight,
+just what its broad walls' transverse H carries times 0.225.
+
+**Cause.** A lossy wall's surface impedance enters each cut H face with
+the wall's length across that face. Faces with normal u meet a wall of
+normal n √(1 − n_u²) as often per unit of wall as faces square to it,
+while H along u is tangential to the wall all the same, so each H
+component took only that share of the wall's loss: 0.775 on the turned
+guide's broad walls, 8/(3π) = 0.849 around a cylinder.
+
+**Fix.** Each lossy wall's length grows by 1/√(1 − n_u²), n from the
+conductor's first moment in a cube about the face, at most twice. Walls
+square to the grid keep theirs exactly. Guarded by
+`a_turned_lossy_guide_absorbs_as_the_straight_one`. Curved walls are
+still about 11 % low in c10, for another cause (open).
+
+## A lossy dielectric's loss overstated across its face
+
+**Symptom.** In the validation's lossy sphere (`c52`, εr 41.5, σ 0.97 S/m
+at 900 MHz, a loss tangent of 0.47) the absorption came out 16.5 %, 8.3 %
+and 4.0 % high at 10, 20 and 40 cells per wavelength against the Mie
+series.
+
+**Cause.** A point a lossy material shared with another took its
+permittivity as the harmonic mean across the face and the arithmetic
+mean along it, but its conductivity always as the arithmetic mean. Across
+the face, where D is continuous, the field sees the harmonic mean of the
+complex permittivities ε − jσ/ω, whose loss is far below the plain mean
+of σ: E across a lossy face lost too much.
+
+**Fix.** Such a point now averages each material's complex permittivity
+(and permeability) at the band's center, harmonic across and arithmetic
+along, and takes the real part as its value and −ω times the imaginary
+part as its conductivity. Without loss it is the old mean exactly.
+Guarded by
+`lossy_layers_across_e_take_the_harmonic_mean_of_their_complex_permittivity`.
+The sphere now reads +2.3 %, still first order, as the lossless spheres
+of c32 do (the averaging keeps only the tensor's diagonal).

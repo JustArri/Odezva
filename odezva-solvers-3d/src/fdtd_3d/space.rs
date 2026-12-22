@@ -170,6 +170,9 @@ pub(super) struct SpaceSettings {
     /// The highest frequency, Hz, up to which lossy metals' impedances
     /// hold.
     pub max_frequency: f64,
+    /// The band's center, Hz, where a point that lossy and other materials
+    /// share takes their mean.
+    pub center_frequency: f64,
     /// Whether to list the lossy points, for an energy balance.
     pub lossy: bool,
     /// A matched loss in the PML, as a share of its σ: Bloch-periodic
@@ -375,7 +378,13 @@ impl Space {
             lossy: Default::default(),
             pool,
         };
-        space.average(input, materials, settings.subpixel.max(1), settings.lossy)?;
+        space.average(
+            input,
+            materials,
+            settings.subpixel.max(1),
+            settings.lossy,
+            2.0 * std::f64::consts::PI * settings.center_frequency,
+        )?;
         space.resistive(materials)?;
         if settings.pml_loss > 0.0 {
             space.pml_loss(settings.pml_loss);
@@ -542,6 +551,7 @@ impl Space {
         materials: &Materials,
         subpixel: usize,
         keep_lossy: bool,
+        omega: f64,
     ) -> Result<(), String> {
         let layout = self.layout;
         let dt = self.dt;
@@ -606,18 +616,19 @@ impl Space {
                             {
                                 plane.lossy.push((component, site));
                             }
-                            let entry =
-                                match classify(component, index, fill, position, materials, dt) {
-                                    Found::Entry(entry) => entry,
-                                    Found::Site(site, entry) => {
-                                        plane.sites.push((component, site));
-                                        entry
-                                    }
-                                    Found::Varying(fill, position) => {
-                                        plane.varying.push((component, index, fill, position));
-                                        continue;
-                                    }
-                                };
+                            let entry = match classify(
+                                component, index, fill, position, materials, dt, omega,
+                            ) {
+                                Found::Entry(entry) => entry,
+                                Found::Site(site, entry) => {
+                                    plane.sites.push((component, site));
+                                    entry
+                                }
+                                Found::Varying(fill, position) => {
+                                    plane.varying.push((component, index, fill, position));
+                                    continue;
+                                }
+                            };
                             let found = key(&entry);
                             if found != last.0 {
                                 let entries = &mut plane.entries;
@@ -715,7 +726,7 @@ impl Space {
                     }
                     Ok((vacuum * value, sigma))
                 };
-                let entry = entry_of(fill, electric, values, dt)?;
+                let entry = entry_of(fill, electric, values, dt, omega)?;
                 self.places[component.index() * layout.size() + index] =
                     place(&mut self.table, entry);
             }
@@ -939,11 +950,12 @@ struct Regions<'a> {
     filled: Vec<Option<[f64; 6]>>,
     /// Beyond tilted ports' faces.
     shears: Vec<Shear>,
-    /// Per axis, the faces of untransformed boxes that lie off the mesh
-    /// lines, such as a thin layer's, sorted, with the box: a dual cell
-    /// they cross is sampled on each side of them alike, so that a layer
-    /// far thinner than the cell takes its exact share.
-    cuts: [Vec<(f64, [f64; 6])>; 3],
+    /// Per axis, the faces of untransformed boxes, sorted, with the box
+    /// and whether the face lies on a mesh line: a dual cell they cross is
+    /// sampled on each side of them alike, so that a layer far thinner than
+    /// the cell takes its exact share, and so does a face on a node off its
+    /// dual cell's middle, as on a graded axis.
+    cuts: [Vec<(f64, [f64; 6], bool)>; 3],
 }
 
 impl<'a> Regions<'a> {
@@ -993,14 +1005,14 @@ impl<'a> Regions<'a> {
                     .filter_map(|k| line.nodes.get(k))
                     .any(|&node| (node - x).abs() <= 1e-6 * smallest)
             };
-            let mut cuts: Vec<(f64, [f64; 6])> = self
+            let mut cuts: Vec<(f64, [f64; 6], bool)> = self
                 .materials
                 .objects
                 .iter()
                 .zip(&self.filled)
                 .filter_map(|((_, b, _), filled)| filled.map(|_| *b))
                 .flat_map(|b| [(b[axis], b), (b[axis + 3], b)])
-                .filter(|&(x, _)| !on_line(x))
+                .map(|(x, b)| (x, b, on_line(x)))
                 .collect();
             cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
             self.cuts[axis] = cuts;
@@ -1008,24 +1020,28 @@ impl<'a> Regions<'a> {
     }
 
     /// The fractions of `span` along `axis` where cuts of boxes reaching
-    /// into the whole span lie strictly inside it.
-    fn cuts_within(&self, axis: usize, span: &[[f64; 2]; 3]) -> Vec<f64> {
+    /// into the whole span lie strictly inside it; faces on mesh lines
+    /// only if `lines`.
+    fn cuts_within(&self, axis: usize, span: &[[f64; 2]; 3], lines: bool) -> Vec<f64> {
         let [low, high] = span[axis];
         if high <= low {
             return Vec::new();
         }
         let cuts = &self.cuts[axis];
-        let from = cuts.partition_point(|&(x, _)| x <= low);
-        cuts[from..]
+        let from = cuts.partition_point(|&(x, _, _)| x <= low);
+        let mut within: Vec<f64> = cuts[from..]
             .iter()
-            .take_while(|&&(x, _)| x < high)
-            .filter(|(_, b)| {
-                (0..3)
-                    .filter(|&a| a != axis)
-                    .all(|a| b[a] <= span[a][1] && b[a + 3] >= span[a][0])
+            .take_while(|&&(x, _, _)| x < high)
+            .filter(|&&(_, b, on_line)| {
+                (lines || !on_line)
+                    && (0..3)
+                        .filter(|&a| a != axis)
+                        .all(|a| b[a] <= span[a][1] && b[a + 3] >= span[a][0])
             })
-            .map(|&(x, _)| (x - low) / (high - low))
-            .collect()
+            .map(|&(x, _, _)| (x - low) / (high - low))
+            .collect();
+        within.dedup();
+        within
     }
 
     /// The material [`Materials::at`] finds at every point whose
@@ -1089,22 +1105,55 @@ fn point_fill(
         std::array::from_fn(|a| (unclamped[a] + shift[a]).clamp(extent[a][0], extent[a][1]));
     let own = materials.at(position);
     let pec = |material: usize| materials.values[material][axis].pec;
+    // An E's edge along its axis; H has none.
+    let (from, to) = if component.electric() {
+        let line = &lines[axis];
+        (
+            (line.nodes[p[axis] - 1] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
+            (line.nodes[p[axis]] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
+        )
+    } else {
+        (position[axis], position[axis])
+    };
+    let sample = |k: usize| {
+        let mut point = position;
+        point[axis] = from + k as f64 / EDGE_SAMPLES as f64 * (to - from);
+        point
+    };
+    // On the staircase a point on a conductor's face is the conductor's,
+    // whichever object the face belongs to: a wall another object cuts
+    // stays where it is drawn, as one drawn alone does, and its edges join
+    // nodes in the conductor.
+    let small: [f64; 3] = std::array::from_fn(|a| 1e-6 * (span[a][1] - span[a][0]).max(1e-12));
+    let closed = |point: [f64; 3]| -> Option<usize> {
+        let material = materials.at(point);
+        if pec(material) {
+            return Some(material);
+        }
+        if subpixel != 1 {
+            return None;
+        }
+        (0..6).find_map(|k| {
+            let mut near = point;
+            near[k % 3] += if k < 3 { small[k % 3] } else { -small[k % 3] };
+            let material = materials.at(near);
+            pec(material).then_some(material)
+        })
+    };
+    if subpixel == 1
+        && component.electric()
+        && !pec(own)
+        && let Some(conductor) = closed(position)
+        && (0..=EDGE_SAMPLES).all(|k| closed(sample(k)).is_some())
+    {
+        return (Fill::Conductor, position, conductor);
+    }
     // An E in a conductor whose edge, ends included, is partly outside it
     // stands for the open part, which the conformal walls take; on the
     // staircase too it stays free, so that every held edge joins nodes in
     // the conductor, where its surface charge sits.
     let mut edge = None;
     if component.electric() && pec(own) {
-        let line = &lines[axis];
-        let (from, to) = (
-            (line.nodes[p[axis] - 1] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
-            (line.nodes[p[axis]] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
-        );
-        let sample = |k: usize| {
-            let mut point = position;
-            point[axis] = from + k as f64 / EDGE_SAMPLES as f64 * (to - from);
-            point
-        };
         let mut ranges = position.map(|x| [x, x]);
         for k in 0..=EDGE_SAMPLES {
             let x = sample(k)[axis];
@@ -1113,8 +1162,8 @@ fn point_fill(
         edge = match regions.filled(ranges) {
             Some(material) => (!pec(material)).then_some(material),
             None => (0..=EDGE_SAMPLES)
-                .map(|k| materials.at(sample(k)))
-                .find(|&material| !pec(material)),
+                .find(|&k| closed(sample(k)).is_none())
+                .map(|k| materials.at(sample(k))),
         };
         if edge.is_none() {
             return (Fill::Conductor, position, own);
@@ -1130,7 +1179,8 @@ fn point_fill(
     let bounds = [
         span[0][0], span[1][0], span[2][0], span[0][1], span[1][1], span[2][1],
     ];
-    let cuts: [Vec<f64>; 3] = std::array::from_fn(|a| regions.cuts_within(a, &span));
+    // The staircase keeps a node's own material where a face lies on it.
+    let cuts: [Vec<f64>; 3] = std::array::from_fn(|a| regions.cuts_within(a, &span, subpixel > 1));
     let mixed = materials.touched(bounds)
         && (cuts.iter().any(|c| !c.is_empty()) || {
             let ranges: [[f64; 2]; 3] = std::array::from_fn(|a| {
@@ -1192,7 +1242,8 @@ fn point_fill(
             }
         }
     }
-    if count <= 0.0 {
+    // A face on the node with the same material either side.
+    if count <= 0.0 || matches!(counts[..], [(material, _)] if material == side) {
         return (alone(own), position, side);
     }
     // In each axis' own units, so cells of any shape weigh alike.
@@ -1263,6 +1314,7 @@ fn classify(
     position: [f64; 3],
     materials: &Materials,
     dt: f64,
+    omega: f64,
 ) -> Found {
     let (electric, axis) = (component.electric(), component.axis());
     if fill
@@ -1320,16 +1372,18 @@ fn classify(
             (values.mu, values.sigma_m)
         })
     };
-    Found::Entry(entry_of(&fill, electric, values, dt).expect("constant values"))
+    Found::Entry(entry_of(&fill, electric, values, dt, omega).expect("constant values"))
 }
 
 /// The update of a point of `fill`, from each material's value and
-/// conductivity there: arithmetic means along an interface, harmonic across.
+/// conductivity there: arithmetic means along an interface, harmonic across,
+/// of each material's complex value at `omega` (rad/s).
 fn entry_of(
     fill: &Fill,
     electric: bool,
     values: impl Fn(usize) -> Result<(f64, f64), String>,
     dt: f64,
+    omega: f64,
 ) -> Result<Entry, String> {
     let (value, sigma) = match fill {
         Fill::Conductor if electric => {
@@ -1343,14 +1397,20 @@ fn entry_of(
         Fill::Conductor => (MU_0, 0.0),
         Fill::One(material) => values(*material)?,
         Fill::Mixed { shares, across } => {
-            let (mut mean, mut mean_inverse, mut sigma) = (0.0, 0.0, 0.0);
+            // A conductivity averages with its material's value, as
+            // ε − jσ/ω: across an interface the field normal to it sees
+            // the harmonic mean, whose loss the plain mean of σ overstates.
+            use odezva_core::jobs::results::Complex;
+            let one = Complex::new(1.0, 0.0);
+            let (mut mean, mut mean_inverse) = (Complex::ZERO, Complex::ZERO);
             for &(material, weight) in shares {
                 let (value, conductivity) = values(material)?;
-                mean += weight * value;
-                mean_inverse += weight / value;
-                sigma += weight * conductivity;
+                let complex = Complex::new(value, -conductivity / omega);
+                mean = mean + complex * weight;
+                mean_inverse = mean_inverse + one / complex * weight;
             }
-            (1.0 / (across * mean_inverse + (1.0 - across) / mean), sigma)
+            let effective = one / (mean_inverse * *across + one / mean * (1.0 - *across));
+            (effective.re, -omega * effective.im)
         }
     };
     Ok(coefficients(value, sigma, dt))

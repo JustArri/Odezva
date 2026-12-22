@@ -1466,24 +1466,43 @@ impl Model {
             if !conductor(wire.material) {
                 issues.push(not_conductor(wire.id, "wire", wire.material));
             }
+            // A thin wire is its path, with no caps: each run, along x, then
+            // y, then z from point to point, reaches the radius across it
+            // only, so a wire standing on a domain face with no padding
+            // keeps its foot on the face.
             let r = wire.radius;
-            let corner = |pick: fn(Real, Real) -> Real, sign: Real| -> Point<Real> {
-                let mut at = wire.points[0];
-                for point in &wire.points {
-                    for axis in 0..3 {
-                        at[axis] = pick(at[axis], point[axis]);
-                    }
-                }
-                Point {
-                    anchor: None,
-                    x: Some(at[0] + sign * r),
-                    y: Some(at[1] + sign * r),
-                    z: Some(at[2] + sign * r),
+            let mut low = wire.points[0];
+            let mut high = wire.points[0];
+            let mut reach = |from: [Real; 3], to: [Real; 3], along: usize| {
+                for axis in 0..3 {
+                    let r = if axis == along { 0.0 } else { r };
+                    low[axis] = low[axis].min(from[axis].min(to[axis]) - r);
+                    high[axis] = high[axis].max(from[axis].max(to[axis]) + r);
                 }
             };
+            for pair in wire.points.windows(2) {
+                let mut at = pair[0];
+                for axis in 0..3 {
+                    let mut to = at;
+                    to[axis] = pair[1][axis];
+                    if to[axis] != at[axis] {
+                        reach(at, to, axis);
+                    }
+                    at = to;
+                }
+            }
+            if wire.points.len() < 2 {
+                reach(wire.points[0], wire.points[0], 3);
+            }
+            let corner = |at: [Real; 3]| Point {
+                anchor: None,
+                x: Some(at[0]),
+                y: Some(at[1]),
+                z: Some(at[2]),
+            };
             boxes.push(Bounds {
-                min: corner(Real::min, -1.0),
-                max: corner(Real::max, 1.0),
+                min: corner(low),
+                max: corner(high),
             });
         }
 
