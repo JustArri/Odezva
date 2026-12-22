@@ -1038,6 +1038,18 @@ each lies in one; and the lookups along a line start from its last
 cell. A phase takes about 100 ms, and a few workers make phases side by
 side.
 
+That still left a period at about 3 s, with each phase taking 150–350 ms
+in the browser and 60,000–100,000 segments. A few lines were trapped:
+along a conductor's edge, or at a node of the field, they circled or
+turned back and forth in tiny steps until the 2000-step cap, and the
+step, a share of the cell's shortest side, was tiny wherever a thin
+board layer flattened the cells. Now a step crosses a share of the cell
+along the line's own direction; a line stops after three lengths of the
+box or when it keeps to one spot; points on straight, even stretches are
+left out; and the field is filled into its array in one loop rather than
+a call per node. A phase takes about 80 ms with about 1,500 segments,
+and a period is ready in about 1.2 s.
+
 ## A ferrite that lost its edges in a periodic cell
 
 **Symptom.** A ferrite slab filling a periodic unit cell, biased along

@@ -585,6 +585,7 @@
      * while it is off. */
     function fogValues(values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null): {
         density: number;
+        from: number;
         values: () => ArrayLike<number>;
         skip?: (node: number) => boolean;
         key?: string;
@@ -593,6 +594,7 @@
         if (!ui.fieldFog.show || planes3dShown.length !== 3 || !source) return null;
         return {
             density: ui.fieldFog.density,
+            from: ui.fieldFog.from,
             values: () => values(source) ?? new Float64Array(),
             skip: inConductor,
             key: snapshotKey(
@@ -3080,21 +3082,15 @@ the domain out along marked, what that means in their tooltip. -->
                                 })} />
                         Field lines
                     </label>
-                    <select
-                        class="control h-7 w-auto py-0 text-xs"
-                        aria-label="How many field lines"
-                        title="How many lines at most"
-                        disabled={!streams.show}
+                    <DragNumber
+                        label="How many field lines"
+                        title="How many lines at most: drag, click to type, or scroll"
+                        suffix=" lines"
+                        min={5}
+                        max={400}
                         value={streams.count}
-                        onchange={(event) =>
-                            (ui.fieldStreams = {
-                                ...streams,
-                                count: Number(event.currentTarget.value)
-                            })}>
-                        {#each [10, 20, 40, 80, 160] as n (n)}
-                            <option value={n}>{n} lines</option>
-                        {/each}
-                    </select>
+                        disabled={!streams.show}
+                        onchange={(count) => (ui.fieldStreams = { ...streams, count })} />
                 </div>
             {/if}
         {/if}
@@ -3301,6 +3297,16 @@ the domain out along marked, what that means in their tooltip. -->
                             value={fog.density}
                             disabled={!fog.show}
                             onchange={(density) => (ui.fieldFog = { ...fog, density })} />
+                        <DragNumber
+                            label="Where the fog starts"
+                            title="Where the fog starts, as a share of the color range: weaker values stay clear. Drag, click to type, or scroll"
+                            prefix="from "
+                            suffix=" %"
+                            min={0}
+                            max={95}
+                            value={Math.round(fog.from * 100)}
+                            disabled={!fog.show}
+                            onchange={(from) => (ui.fieldFog = { ...fog, from: from / 100 })} />
                     </div>
                 {/if}
             {/if}

@@ -12,6 +12,9 @@ export type VectorGrid = {
     z: ArrayLike<number>;
     /** The field at a node, numbered x outer, z inner. */
     at: (node: number) => [number, number, number];
+    /** The field at every node at once, x, y and z of each, which spares a call per node;
+     * filled in place. */
+    fill?: (field: Float64Array) => void;
     /** Nodes cells must not touch, such as those in conductors. */
     skip?: (node: number) => boolean;
 };
@@ -35,7 +38,7 @@ export type StreamOptions = {
 };
 
 export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Streamline[] {
-    const { count = 40, step: share = 0.4, floor = 0.02, steps = 2000 } = options;
+    const { count = 40, step: share = 1, floor = 0.02, steps = 2000 } = options;
     const axes = [grid.x, grid.y, grid.z];
     const [nx, ny, nz] = axes.map((a) => a.length);
     const total = nx * ny * nz;
@@ -44,14 +47,21 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
     const field = new Float64Array(3 * total);
     const strength = new Float64Array(total);
     const skipped = new Uint8Array(total);
+    grid.fill?.(field);
     for (let node = 0; node < total; node++) {
         if (grid.skip?.(node)) {
             skipped[node] = 1;
             continue;
         }
-        const v = grid.at(node);
-        for (let c = 0; c < 3; c++) field[3 * node + c] = Number.isFinite(v[c]) ? v[c] : 0;
-        const [x, y, z] = [field[3 * node], field[3 * node + 1], field[3 * node + 2]];
+        const at = 3 * node;
+        if (!grid.fill) {
+            const v = grid.at(node);
+            field[at] = v[0];
+            field[at + 1] = v[1];
+            field[at + 2] = v[2];
+        }
+        for (let c = at; c < at + 3; c++) if (!Number.isFinite(field[c])) field[c] = 0;
+        const [x, y, z] = [field[at], field[at + 1], field[at + 2]];
         strength[node] = Math.sqrt(x * x + y * y + z * z);
     }
     // The strong end of the field, not its peak: a feed's gap or a sheet's edge holds a
@@ -64,9 +74,10 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
     const top = sampled[Math.ceil(0.99 * (sampled.length - 1))] ?? 0;
     if (!(top > 0)) return [];
 
-    // The step is a share of the cell a line is in, so it crosses fine and coarse cells
-    // alike in about as many steps.
-    let local = 0;
+    // The step is a share of the cell a line is in, measured along the line, so it crosses
+    // fine and coarse cells alike in about as many steps, and a flat cell, such as a board's
+    // layer, does not shorten the steps of a line running along it.
+    const size = new Float64Array(3);
     const node = (i: number, j: number, k: number) => (i * ny + j) * nz + k;
 
     /** The cell holding `value` along an axis, and where in it, or null outside. */
@@ -116,11 +127,9 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         if (!find(0, p[0]) || !find(1, p[1]) || !find(2, p[2])) return false;
         const [i, j, k] = [cell[0], cell[1], cell[2]];
         const [fx, fy, fz] = [fraction[0], fraction[1], fraction[2]];
-        local = Math.min(
-            grid.x[i + 1] - grid.x[i],
-            grid.y[j + 1] - grid.y[j],
-            grid.z[k + 1] - grid.z[k]
-        );
+        size[0] = grid.x[i + 1] - grid.x[i];
+        size[1] = grid.y[j + 1] - grid.y[j];
+        size[2] = grid.z[k + 1] - grid.z[k];
         let o0 = 0;
         let o1 = 0;
         let o2 = 0;
@@ -176,12 +185,29 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
     // Runge–Kutta's four slopes and the point each is taken at, reused by every step.
     const k = [new Float64Array(3), new Float64Array(3), new Float64Array(3), new Float64Array(3)];
     const q = [0, 0, 0];
+    const span = Math.hypot(
+        grid.x[nx - 1] - grid.x[0],
+        grid.y[ny - 1] - grid.y[0],
+        grid.z[nz - 1] - grid.z[0]
+    );
+    // A line stops once it has looked at what it shows: past a few lengths of the box, or
+    // where it keeps to one spot, circling or turning back and forth, as at a node of the
+    // field or along a conductor's edge.
+    const LOOK = 16;
     const trace = (seed: number[], sign: number): number[][] => {
         const points: number[][] = [];
         const p = [...seed];
+        let travelled = 0;
+        let since = 0;
         for (let n = 0; n < steps; n++) {
             if (!direction(p, sign)) break;
-            const h = share * local;
+            // Where the unit direction leaves a cell-sized box first.
+            const across = Math.max(
+                Math.abs(out[0]) / (size[0] || Infinity),
+                Math.abs(out[1]) / (size[1] || Infinity),
+                Math.abs(out[2]) / (size[2] || Infinity)
+            );
+            const h = share / (across || 1);
             k[0].set(out);
             let stopped = false;
             for (const [stage, part] of [
@@ -201,8 +227,21 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
             for (let c = 0; c < 3; c++)
                 p[c] += (h / 6) * (k[0][c] + 2 * k[1][c] + 2 * k[2][c] + k[3][c]);
             points.push([p[0], p[1], p[2]]);
+            travelled += h;
+            since += h;
+            if (travelled > 3 * span) break;
             // Back where it began: a closed line, as around a wire.
-            if (n > 8 && Math.hypot(p[0] - seed[0], p[1] - seed[1], p[2] - seed[2]) < h) break;
+            if (
+                travelled > 8 * h &&
+                Math.hypot(p[0] - seed[0], p[1] - seed[1], p[2] - seed[2]) < 2 * h
+            )
+                break;
+            if (n >= LOOK && n % LOOK === 0) {
+                const back = points[n - LOOK];
+                const moved = Math.hypot(p[0] - back[0], p[1] - back[1], p[2] - back[2]);
+                if (moved < 0.2 * since) break;
+                since = 0;
+            }
         }
         return points;
     };
@@ -255,10 +294,34 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         }
         seeded.marks[own] = 1;
         const strengths = points.map((p) => (sample(p) ? Math.hypot(out[0], out[1], out[2]) : 0));
-        lines.push({
-            points: Float32Array.from(points.flat()),
-            strengths: Float32Array.from(strengths)
-        });
+        lines.push(simplified(points, strengths, top));
     }
     return lines;
+}
+
+/** Turns of less than this, radians, and changes of strength of less than this share of the
+ * top, leave a point out: a straight, even stretch needs only its ends. */
+const BEND = 0.02;
+const SHADE = 0.01;
+
+/** A traced line with the points it can do without left out: those where it neither turns
+ * nor changes in strength enough to show, measured from the last point kept. */
+function simplified(points: number[][], strengths: number[], top: number): Streamline {
+    const kept = [0];
+    for (let i = 1; i + 1 < points.length; i++) {
+        const last = points[kept[kept.length - 1]];
+        const [p, next] = [points[i], points[i + 1]];
+        const a = [p[0] - last[0], p[1] - last[1], p[2] - last[2]];
+        const b = [next[0] - p[0], next[1] - p[1], next[2] - p[2]];
+        const la = Math.hypot(a[0], a[1], a[2]);
+        const lb = Math.hypot(b[0], b[1], b[2]);
+        const cos = la && lb ? (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb) : 1;
+        const turn = Math.acos(Math.min(1, Math.max(-1, cos)));
+        const shade = Math.abs(strengths[i] - strengths[kept[kept.length - 1]]) / top;
+        if (turn > BEND || shade > SHADE) kept.push(i);
+    }
+    if (points.length > 1) kept.push(points.length - 1);
+    const out = new Float32Array(3 * kept.length);
+    kept.forEach((at, i) => out.set(points[at], 3 * i));
+    return { points: out, strengths: Float32Array.from(kept, (at) => strengths[at]) };
 }

@@ -95,6 +95,22 @@ export function regionText(min: Coordinates, max: Coordinates, unit: string): st
 }
 
 /** An output's parameters, for showing next to its results: values where they are known. */
+/** What an output measures, shortly, for lists of results; null where its kind says it. */
+export function outputQuantity(kind: OutputKindExprInfo): string | null {
+    switch (kind.type) {
+        case 'field_probe':
+            return `${probeFields[kind.field]}${kind.component}`;
+        case 'voltage':
+            return 'Voltage';
+        case 'current':
+            return 'Current';
+        case 'field_monitor':
+            return monitorFields[kind.field];
+        default:
+            return null;
+    }
+}
+
 export function outputParameters(
     kind: OutputKindExprInfo,
     units: Units,
