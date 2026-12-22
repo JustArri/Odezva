@@ -31,6 +31,65 @@ def at(f, values, f0):
     return values[i]
 
 
+def c20(levels=(20, 40, 80)):
+    """A 10 mm ferrite slab, εr 14, f0 2.8 GHz, fm 4.9 GHz, biased along the
+    wave, in a periodic cell between two ports with both linear
+    polarizations; the CPU solver (ferrites step there only)."""
+    f0, fm, d = 2.8e9, 4.9e9, 10.0
+    mu, kappa, r_co, r_x, t_co, t_x = A.ferrite_slab(14, f0, fm, d * 1e-3, 10e9)
+    rows, projects = [], []
+    for bias in ("1", "-1"):
+        p = oz.Project(f"c20 ferrite slab, bias z {bias}", f=(8, 12))
+        p.domain(boundaries={f: "periodic" for f in ("x_min", "x_max", "y_min", "y_max")})
+        fer = p.material("ferrite", epsilon_r=14, ferrite={
+            "bias": {"x": "0", "y": "0", "z": bias}, "larmor_frequency": oz.s(f0 / 1e9), "magnetization_frequency": oz.s(fm / 1e9)})
+        p.box("air", (0, 0, 0), (1, 1, 40), 0)
+        p.box("slab", (0, 0, 15), (1, 1, 15 + d), fer)
+        # TEM modes by their polarization: eigenmodes 1 and 2 of the
+        # degenerate pair fail to track across the band in a ferrite run.
+        modes = [{"type": "tem", "polarization": {"angle": a}} for a in ("0", "90")]
+        for nm, face in (("port 1", "z_min"), ("port 2", "z_max")):
+            p.excitation(nm, {"type": "waveguide_port", "face": face, "modes": modes, "reference_plane": "-15"})
+        s = p.output("S", {"type": "s_parameters"})
+        ns = levels if bias == "1" else levels[-1:]
+        setups = {n: p.setup(f"{n} cells per wavelength", "fdtd_3d",
+                             {"cells_per_wavelength": n, "frequency_points": 401, "level_db": -60}) for n in ns}
+        p.save()
+        projects.append(p.id)
+        for n, st in setups.items():
+            job = oz.run(p, st)
+            f = job.data(s, "frequencies")
+            S = job.data(s, "values")
+            g = lambda i, j: complex(at(f, S[:, i, j], 10e9))
+            # Terminals: port 1 x (0), y (1); port 2 x (2), y (3).
+            row = {"n": n, "bias": bias, "job": job.id, "wall_s": job.wall,
+                   "Tco": abs(g(2, 0)), "Tcross": abs(g(3, 0)), "Rco": abs(g(0, 0)), "Rcross": abs(g(1, 0)),
+                   "S_yx_21": [g(3, 0).real, g(3, 0).imag], "S_xy_12": [g(0, 3).real, g(0, 3).imag]}
+            rows.append(row)
+            print("c20", bias, n, job.id, round(job.wall, 1), {k: v for k, v in row.items() if k[0] in "TRS"})
+    plus = [r for r in rows if r["bias"] == "1"]
+    minus = [r for r in rows if r["bias"] == "-1"][0]
+    h = [1 / r["n"] for r in plus]
+    metrics = {}
+    for key, ref in (("Tco", t_co), ("Tcross", t_x), ("Rco", r_co), ("Rcross", r_x)):
+        metrics[f"|{key}| at 10 GHz"] = conv([r[key] for r in plus], h, abs(ref), 0.02)
+    yx = complex(*plus[-1]["S_yx_21"])
+    xy_back = complex(*plus[-1]["S_xy_12"])
+    flipped = complex(*minus["S_yx_21"])
+    metrics["cross transmission, bias reversed"] = {
+        "value": abs(flipped + yx) / abs(yx), "reference": 0.0, "error": abs(flipped + yx) / abs(yx),
+        "tolerance": 0.02, "criterion": "S(2y, 1x) changes sign with the bias: |S₋ + S₊| / |S₊|"}
+    metrics["cross transmission, return trip"] = {
+        "value": abs(xy_back + yx) / abs(yx), "reference": 0.0, "error": abs(xy_back + yx) / abs(yx),
+        "tolerance": 0.02, "criterion": "S(1x, 2y) = −S(2y, 1x): the rotation keeps its sense on the way back, "
+                                        "so it doubles over the round trip (non-reciprocal)"}
+    return finish("c20", metrics, rows, projects, "analytic: circular eigenwaves μ ± κ (Polder), references/analytic.py",
+                  f"μ = {mu:.6f}, κ = {kappa:.6f}. 1 × 1 mm periodic cell, ports' planes referred to the slab's faces; "
+                  "the reversed bias runs at the finest level only.")
+
+
+CASES["c20"] = c20
+
 def c44(levels=(4, 8, 16)):
     """A MIM capacitor, 20 × 20 µm plates 0.2 µm apart, εr 7, fed by a
     discrete port across the gap at its center: C from the input reactance

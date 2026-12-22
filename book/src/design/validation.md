@@ -124,7 +124,7 @@ the solver's wall-clock seconds over all levels.
 | c17 | 6 mm slab at 10 GHz: normal incidence (1D) and 45°, 63.4° (2D Bloch) | transfer matrix | normal: all rows within 5·10⁻⁵ and 0.01°; oblique: all rows within 0.0016 and 0.06°, worst 63.4° TM \|T\| 1.0016 vs 1. Before the fix: 63.4° TM \|R\| 0.335 vs 0, 45° TE \|T\| 0.725 vs 0.779 | 0.0016 / 0.01 (was 0.335) | 1.9 (normal), 0.8 (oblique) | 34 | PASS |
 | c18 | 6 mm Drude, Debye, Lorentz slabs | analytic | worst Debye 5 GHz \|R\| 0.70709 vs 0.70724 | −1.5·10⁻⁴ / 0.02 | 2.4 | 3 | PASS |
 | c19 | 10 mm uniaxial slab, axis at 45° to E | analytic | co/cross T 0.72447 / 0.56961 vs 0.72451 / 0.56960 | −4·10⁻⁵ / 0.02 | 1.9 | 3 | PASS |
-| c20 | Ferrite slab, bias along the wave | analytic | – | – | – | – | not run |
+| c20 | Ferrite slab 10 mm, εr 14, biased along the wave, in a 1 mm periodic cell; both polarizations, CPU | analytic (Polder, circular eigenwaves) | at 10 GHz, 20, 40, 60 cells per wavelength: \|Tco\| 0.4657 vs 0.4650, \|Tcross\| 0.5404 vs 0.5404, \|Rco\| 0.5283 vs 0.5292, \|Rcross\| 0.4607 vs 0.4602; reversing the bias flips the cross terms' sign exactly, and the return trip's (S_xy,12 = −S_yx,21). Before the eigen fix the 60 and 80 levels did not start | 0.0009 / 0.02 | 2.5 | 1287 | PASS |
 | c21 | Waveguide Y-circulator | published curve needed | – | – | – | – | NO_REFERENCE |
 | c22 | 376.73 Ω sheet λ/4 in front of PEC | analytic | −15.897, −22.054 dB vs −15.90, −22.05; −94.8 dB at 10 GHz | 0.004 dB / 0.5 dB | 2.2 | 3 | PASS |
 | c23 | Luneburg lens R 3λ | Tier 3 | – | – | – | – | not run |
