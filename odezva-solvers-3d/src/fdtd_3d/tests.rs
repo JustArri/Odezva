@@ -2311,6 +2311,66 @@ fn filled_coaxial_line(subpixel: &str, epsilon_r: &str) -> (f64, f64, f64, f64) 
     (reflected, balance, phase, residual)
 }
 
+/// What a copper WR-90's walls absorb of its TE10 at 10 GHz, the guide
+/// cut out of a block and turned `angle` degrees about its axis.
+fn turned_copper_guide(angle: &str) -> f64 {
+    use crate::data::{geometry::Axis, node::NodeInput, transform::Transform};
+
+    let mut project = guide(("28", "28", "50"), ("6", "12.4"));
+    let copper = lossy_metal(&mut project, "5.8e7");
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            copper,
+            cuboid(("0", "0", "0"), ("28", "28", "50")),
+        ))
+        .unwrap();
+    project
+        .create_node(
+            NodeInput::object(
+                "bore",
+                VACUUM,
+                cuboid(("2.57", "8.92", "0"), ("25.43", "19.08", "50")),
+            )
+            .with_transform(Transform {
+                rotate: Some(angle.into()),
+                axis: Some(Axis::Z),
+                origin: Some(point("14", "14", "25")),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    energy_balance(&mut project);
+    let results = port_run_with(&mut project, "30", "4");
+    let balance = balance_of(&results);
+    let frequencies = real(&balance.frequencies.data);
+    let k = (0..frequencies.len())
+        .min_by(|&a, &b| {
+            (frequencies[a] - 10e9)
+                .abs()
+                .total_cmp(&(frequencies[b] - 10e9).abs())
+        })
+        .unwrap();
+    row(&balance.materials, 0)[k] / real(&balance.incident.data)[k]
+}
+
+/// A lossy wall at an angle to the grid takes the loss it takes square to
+/// it. Each H component once counted only the share of the wall its faces
+/// cross, √(1 − n_u²) for the wall's normal n: the guide turned 30° lost
+/// 9 % less.
+#[test]
+fn a_turned_lossy_guide_absorbs_as_the_straight_one() {
+    let straight = turned_copper_guide("0");
+    let turned = turned_copper_guide("30");
+    eprintln!("absorbed {straight:.4e} straight, {turned:.4e} turned 30°");
+    assert!(
+        (turned / straight - 1.0).abs() < 0.02,
+        "{turned} against {straight}"
+    );
+}
+
 /// A port on `face` with eigenmode 1, its line along `direction`.
 fn line_port(project: &mut Project, name: &str, face: Face, direction: Option<[f64; 3]>) {
     use crate::data::excitation::LineDirection;

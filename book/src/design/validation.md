@@ -78,11 +78,11 @@ it was before.
 
 The three most important findings:
 
-1. **Curved copper walls lose about 22 % too little** (c10). A copper
-   coax's loss is 0.265 dB/m at the finest mesh against 0.340 dB/m.
-   Splitting the loss by conductor shows both the inner and the outer
-   conductor about 20 % low. Flat lossy walls are right: c05's cavity Q
-   converges to the analytic value within 0.1 %.
+1. **Lossy walls at an angle to the grid lost too little** (c10, partly
+   fixed). A copper coax's loss was 0.265 dB/m against 0.340 dB/m. Each H
+   component counted only the share of the wall its faces cross, which
+   left a copper WR-90 turned 30° 9 % short of the straight one. Fixed,
+   the coax reads 0.304 dB/m; the remaining 11 % on curved walls is open.
 2. **Overlapping solids silently dropped a lossy wall's loss** (c46,
    fixed). A WR-90 made of air cut out of a copper block lost nothing; the
    same guide made of four copper slabs loses 0.103 dB/m (analytic
@@ -111,7 +111,7 @@ the solver's wall-clock seconds over all levels.
 | c07 | Rod εr 36, tan δ 10⁻⁴, in a PEC cylinder: TM010 and Q | file: 1.900919 GHz, Q 10258 | 1.90244 GHz; Q 10261 | +8.0·10⁻⁴ / 5·10⁻³ | – (errors below the fit's scatter) | 751 | PASS |
 | c08 | Straight WR-90, 50 mm: ports, phase, decay below cutoff | analytic | arg S21 at 10 GHz −453.37° vs −453.32°; S11 < −72 dB; decay at 5 GHz 38.54 dB (extrapolated 38.61) vs 38.61 dB from the fields | 0.12° / 1° | 2.0 | 10 | PASS |
 | c09 | WR-90 with a 6 mm εr 4 plug | analytic (mode match of a full plug) | 12 GHz \|S11\| 0.2137 vs 0.2147 (extrapolated 0.2148); with uniform cells 0.2134. Before the fix: 0.2011 graded | −0.0010 / 0.01 (was −0.0136) | 1.9 (graded), 1.7 (uniform) | 25 | PASS |
-| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss 0.265 vs 0.340 dB/m (0.259, 0.262, 0.265 per level) | −22 % / 5 % (loss) | 2.7 (Z0) | – | FAIL |
+| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss 0.304 vs 0.340 dB/m (0.293, 0.306, 0.304 per level). Before the tilt fix: 0.265 | −11 % / 5 % (loss; was −22 %) | 2.7 (Z0) | – | FAIL |
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
 | c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | exact (stripline); Hammerstad–Jensen | stripline 55.85 vs 57.37 Ω (extrapolated 57.46); microstrip 49.20 vs 50.62 Ω (extrapolated 50.06), εeff 3.284 vs 3.325 | −2.6 % / 1 % | 0.95 | 1790 | FAIL |
@@ -172,15 +172,21 @@ a local change.
    fields are some 10⁻⁶ of their peak.
 2. Fixed: **a surface cut into a conductor** (c46); see
    [Bugs found and fixed](#bugs-found-and-fixed).
-3. **Copper loss on curved walls is about 22 % low** (c10). It hardly
-   changes with the mesh: 0.2595, 0.2623, 0.2648 dB/m at 4, 8 and 16 cells
-   per radius, against 0.3403 dB/m (0.2689, 0.2699, 0.2680 before the c46
-   fix, which changed the caps' wall lengths). A tube and a block with a bore give
-   identical numbers. With the two conductors as separate materials, the
-   inner one absorbs 0.190 dB/m against 0.237 and the outer 0.082 against
-   0.103: both about 20 % low. Flat walls are right (c05 within 0.1 %
-   extrapolated), so suspect how the conformal surface's area or its
-   tangential H enters the surface-impedance loss on a curved wall.
+3. **Copper loss on curved walls is about 11 % low** (c10), after the fix
+   for walls at an angle to the grid (see
+   [Bugs found and fixed](#bugs-found-and-fixed)), which took it from
+   0.2648 to 0.3035 dB/m at 16 cells per radius. It still does not
+   converge: 0.2934, 0.3060, 0.3035 dB/m at 4, 8 and 16 cells per radius
+   against 0.3403. A tube and a block with a bore agree to every digit.
+   Flat walls are right whether square to the grid or turned (a copper
+   WR-90 turned 30° absorbs within 0.5 % of the straight one, and both
+   converge to the analytic loss: 0.947 and 0.972 of it at 30 and 60
+   cells per wavelength). A lossy coax with cubic cells instead moves
+   from 12 % low to 17 % high between 40 and 160 cells per wavelength,
+   and more so at the band's low end; stopping later changes nothing, and
+   so does the walls' strip caps. So something on a curved wall depends
+   on the cells' size or shape: suspect the H sampled at a face's middle,
+   which on a curved wall can lie inside the metal.
 4. Fixed: **oblique plane waves through a dielectric in the 2D Bloch
    cell** (c17); see [Bugs found and fixed](#bugs-found-and-fixed).
 5. Fixed: **a feed on an electric domain wall saw a gap** (c27); see
@@ -227,6 +233,13 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   past its ends, so an electric z_min with no padding lay 0.5 mm below a
   wire standing on it. Found by c27: 13.6 − j500 Ω against 36.2 Ω
   before, 36.27 + j0.12 Ω now.
+- **Lossy walls at an angle to the grid that lost too little**
+  (`odezva-solvers-3d`, `fdtd_3d/walls.rs`). Each H component took the
+  wall's length across its own face, which per unit of wall is
+  √(1 − n_u²) of it, so every component but the one square to the wall
+  lost too little. Found by c10: a copper WR-90 turned 30° lost 0.0930
+  against 0.1026 dB/m straight, 0.1020 now; the coax 0.265 against 0.340
+  dB/m before, 0.304 now (still open: finding 3).
 - **A face on a graded node that took half its dual cell**
   (`odezva-solvers-3d`, `fdtd_3d/space.rs`). A box face on a mesh line
   did not cut the node's dual cell, whose four samples gave each side

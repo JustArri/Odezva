@@ -27,6 +27,10 @@ use std::{
 
 /// Samples along an edge, and per axis over a face, for open shares.
 const SAMPLES: usize = 32;
+/// Samples per axis over the cube a wall's normal is found in.
+const NORMAL_SAMPLES: usize = 6;
+/// The most a lossy wall's length grows by for its tilt to its face.
+const TILT_LIMIT: f64 = 2.0;
 /// How close to the stable limit a cut face's row may come.
 const MARGIN: f64 = 0.95;
 /// The lowest frequency a lossy metal's impedance is fitted from, as a
@@ -454,6 +458,38 @@ impl<'a> Geometry<'a> {
         }
         let most = found.into_iter().max_by_key(|&(_, n)| n).map(|(m, _)| m);
         (open as f64 / (SAMPLES * SAMPLES) as f64, most)
+    }
+
+    /// The share of its wall a face's H stands for, past the wall's length
+    /// across the face: 1/√(1 − n_u²) for the wall's normal n, found from
+    /// where the conductor lies in a cube about the face. Per unit area a
+    /// wall tilted to the face crosses faces of its axis √(1 − n_u²) as
+    /// often as one square to them, and H along u is tangential to it all
+    /// the same, so each component takes the whole of the wall.
+    fn tilt(&self, face: &Face) -> f64 {
+        let (v, w) = (face.v_span, face.w_span);
+        let side = (v.1 - v.0).min(w.1 - w.0);
+        let center = face.point((v.0 + v.1) / 2.0, (w.0 + w.1) / 2.0);
+        let mut moment = [0.0; 3];
+        let n = NORMAL_SAMPLES;
+        for k in 0..n * n * n {
+            let offset: [f64; 3] = std::array::from_fn(|a| {
+                let i = k / n.pow(a as u32) % n;
+                ((i as f64 + 0.5) / n as f64 - 0.5) * side
+            });
+            let point = std::array::from_fn(|a| center[a] + offset[a]);
+            if self.conductor(point).is_some() {
+                for a in 0..3 {
+                    moment[a] += offset[a];
+                }
+            }
+        }
+        let norm = moment.iter().map(|m| m * m).sum::<f64>().sqrt();
+        if norm == 0.0 {
+            return 1.0;
+        }
+        let across = moment[face.u] / norm;
+        (1.0 / (1.0 - across * across).max(0.0).sqrt()).min(TILT_LIMIT)
     }
 
     /// A conductor on the segment from `from` to `to`, if one.
@@ -898,14 +934,22 @@ impl<'a> Geometry<'a> {
             // The wall closes the open part's boundary: its length is what
             // the edges' open lengths, as capped, leave unbalanced.
             let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
-            let length = ((shares[1] - shares[0]) * hw).hypot((shares[3] - shares[2]) * hv);
+            let mut length = ((shares[1] - shares[0]) * hw).hypot((shares[3] - shares[2]) * hv);
+            let surface = self.surface(conductor, 0.0, 0.0).map(|surface| {
+                length *= self.tilt(&face);
+                Surface {
+                    weight: length / (open * hv * hw),
+                    length,
+                    ..surface
+                }
+            });
             walls.push(Wall {
                 component,
                 index,
                 terms,
                 b: 0.0,
                 open,
-                surface: self.surface(conductor, length / (open * hv * hw), length),
+                surface,
             });
         }
         (walls, taken)

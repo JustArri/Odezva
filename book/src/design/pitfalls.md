@@ -1222,3 +1222,23 @@ cells it crosses as a face between lines does, so its node takes the
 exact share; the staircase (subpixel 1) still gives the node its own
 material. Guarded by
 `a_slab_where_the_cells_grade_reflects_as_the_analytic_slab`.
+
+## A lossy wall at an angle that lost too little
+
+**Symptom.** In the validation's copper coax (`c10`) the walls absorbed
+0.265 dB/m against 0.340, about the same at every mesh. A copper WR-90
+turned 30° about its axis lost 9.4 % less than the same guide straight,
+just what its broad walls' transverse H carries times 0.225.
+
+**Cause.** A lossy wall's surface impedance enters each cut H face with
+the wall's length across that face. Faces with normal u meet a wall of
+normal n √(1 − n_u²) as often per unit of wall as faces square to it,
+while H along u is tangential to the wall all the same, so each H
+component took only that share of the wall's loss: 0.775 on the turned
+guide's broad walls, 8/(3π) = 0.849 around a cylinder.
+
+**Fix.** Each lossy wall's length grows by 1/√(1 − n_u²), n from the
+conductor's first moment in a cube about the face, at most twice. Walls
+square to the grid keep theirs exactly. Guarded by
+`a_turned_lossy_guide_absorbs_as_the_straight_one`. Curved walls are
+still about 11 % low in c10, for another cause (open).
