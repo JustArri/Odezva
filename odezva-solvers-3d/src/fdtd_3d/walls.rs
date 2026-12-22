@@ -19,7 +19,7 @@ use super::{
     space::{Component, Entry, Lattice, Space, key, position, span},
 };
 use crate::data::material::lossy_metal;
-use odezva_fdtd::grid::End;
+use odezva_fdtd::grid::{End, Line};
 use std::{
     collections::{HashMap, HashSet},
     sync::Mutex,
@@ -148,15 +148,53 @@ impl Walls {
             .enumerate()
             .map(|(k, wall)| (wall.component.index() * size + wall.index, k))
             .collect();
-        for &(component, q, axis, factor) in &wires.faces {
-            let along = |c: Component| c.electric() && c.axis() == axis;
-            let place = component.index() * size + space.layout.at(q);
+        // A thin wire's first ring of cells takes the wire's capacitance
+        // and inductance (Railton, Paul, Craddock and Hilton, 2005): ε w
+        // on the E edges at its nodes, μ/w on every face those edges
+        // bound, each face with the least w of its edges. Only materials
+        // change, so the update keeps its energy and its charge at any
+        // bend and on any grid, and no face is stiffer than free space
+        // where w ≤ 1 (past 1 the time step shrinks: `wire_stiffness`).
+        let held: HashSet<usize> = wires.edges.iter().copied().collect();
+        let mut edges: HashMap<usize, (Component, [usize; 3], f64)> = HashMap::new();
+        for &(component, p, weight) in &wires.across {
+            let index = space.layout.at(p);
+            let place = component.index() * size + index;
+            if held.contains(&place) || space.entry(component, index).b == 0.0 {
+                continue;
+            }
+            let found = edges.entry(place).or_insert((component, p, weight));
+            found.2 = found.2.min(weight);
+        }
+        let mut faces: HashMap<usize, (Component, [usize; 3], f64)> = HashMap::new();
+        for &(component, p, weight) in edges.values() {
+            let e = component.axis();
+            for u in (0..3).filter(|&u| u != e) {
+                let v = 3 - e - u;
+                for qv in [p[v] - 1, p[v]] {
+                    if qv < 1 || qv >= space.lines[v].len() {
+                        continue;
+                    }
+                    let mut q = p;
+                    q[v] = qv;
+                    let h = Component::along(false, u);
+                    let found = faces
+                        .entry(h.index() * size + space.layout.at(q))
+                        .or_insert((h, q, weight));
+                    found.2 = found.2.min(weight);
+                }
+            }
+        }
+        for &(component, p, weight) in edges.values() {
+            let index = space.layout.at(p);
+            let entry = *space.entry(component, index);
+            space.set_entry(component, index, entry.value * weight, entry.sigma * weight);
+        }
+        for (place, (component, q, weight)) in faces {
             match walls_at.get(&place) {
                 Some(&k) => {
                     for term in &mut list[k].terms {
-                        if along(term.0) {
-                            term.2 *= factor;
-                        }
+                        term.2 *= weight;
                     }
                 }
                 None => {
@@ -169,14 +207,7 @@ impl Walls {
                         index: space.layout.at(q),
                         terms: edges
                             .iter()
-                            .map(|edge| {
-                                let weight = if along(edge.component) {
-                                    edge.weight * factor
-                                } else {
-                                    edge.weight
-                                };
-                                (edge.component, edge.index, weight)
-                            })
+                            .map(|edge| (edge.component, edge.index, edge.weight * weight))
                             .collect(),
                         b: 0.0,
                         open: 1.0,
@@ -386,9 +417,9 @@ impl Walls {
 struct WireGrid {
     /// The places of the E edges along them, held at 0.
     edges: Vec<usize>,
-    /// The H faces beside their edges: component, p, the wire's axis and
-    /// the weight of the face's edges along it.
-    faces: Vec<(Component, [usize; 3], usize, f64)>,
+    /// The E edges at their nodes off the wire, across it and past its
+    /// free ends: component, p and the weight w = 2/ln(Δ/r).
+    across: Vec<(Component, [usize; 3], f64)>,
     /// Each free end of a wire's path: the place of the E edge past it
     /// along the wire, and the E edges across the wire at the end's node.
     ends: Vec<(usize, Vec<(Component, usize)>)>,
@@ -541,20 +572,19 @@ impl<'a> Geometry<'a> {
     }
 
     /// The thin wires on the grid: the E edges along them, by their places,
-    /// and the H faces beside those edges. A face takes the wire's in-cell
-    /// inductance: with H and the radial E falling as 1/r from the wire's
-    /// surface, Faraday's law over the face weighs its two edges along the
-    /// wire by 2/ln(Δ/r), Δ the face's width across the wire, and its
-    /// radial edges as before (Umashankar, Taflove and Beker's thin wire).
-    /// The wire's own edges are held; an element's device on one keeps
-    /// its E, and the weight.
+    /// and the other E edges at their nodes, each with its weight
+    /// 2/ln(Δ/r). With E and H falling as 1/r from the wire's surface, the
+    /// first ring of cells holds 2/ln(Δ/r) times the capacitance and
+    /// inductance the grid gives a bare line of edges, whose radius is
+    /// e⁻²Δ ≈ 0.135 Δ; a free end's edge past it takes the end's least
+    /// weight. The wire's own edges are held; an element's device on one
+    /// keeps its E.
     ///
     /// A wire's end is free unless a device ends at it (`joints`) or
     /// another wire's run passes through it.
     fn wires(&self, space: &Space, joints: &[[f64; 3]]) -> Result<WireGrid, String> {
         let size = space.layout.size();
         let mut grid = WireGrid::default();
-        let mut seen = HashSet::new();
         for super::medium::Wire {
             name, radius, runs, ..
         } in &self.materials.wires
@@ -616,6 +646,7 @@ impl<'a> Geometry<'a> {
                 }
                 let place = Component::along(true, a).index() * size + space.layout.at(beyond);
                 let mut across = Vec::new();
+                let mut weight = f64::INFINITY;
                 for b in [(a + 1) % 3, (a + 2) % 3] {
                     for qb in [p[b] - 1, p[b]] {
                         if qb < 1 || qb >= space.lines[b].len() {
@@ -624,7 +655,15 @@ impl<'a> Geometry<'a> {
                         let mut q = p;
                         q[b] = qb;
                         across.push((Component::along(true, b), space.layout.at(q)));
+                        if let Some(w) = wire_weight(space.lines[b].h[qb - 1], *radius) {
+                            weight = weight.min(w);
+                        }
                     }
+                }
+                // The edge past the end holds the end's own charge.
+                if weight.is_finite() {
+                    grid.across
+                        .push((Component::along(true, a), beyond, weight));
                 }
                 grid.ends.push((place, across));
             }
@@ -634,32 +673,27 @@ impl<'a> Geometry<'a> {
                     p[axis] = node(axis, from[axis])? + 1;
                 }
                 let (k0, k1) = (node(a, from[a])?, node(a, to[a])?);
-                for k in k0.min(k1)..k0.max(k1) {
+                for k in k0.min(k1)..=k0.max(k1) {
                     p[a] = k + 1;
-                    let index = space.layout.at(p);
-                    grid.edges
-                        .push(Component::along(true, a).index() * size + index);
+                    if k < k0.max(k1) {
+                        grid.edges
+                            .push(Component::along(true, a).index() * size + space.layout.at(p));
+                    }
                     for b in [(a + 1) % 3, (a + 2) % 3] {
-                        let c = 3 - a - b;
-                        for qc in [p[c], p[c] - 1] {
-                            if qc < 1 || qc >= space.lines[c].len() {
+                        for qb in [p[b] - 1, p[b]] {
+                            if qb < 1 || qb >= space.lines[b].len() {
                                 continue;
                             }
-                            let mut q = p;
-                            q[c] = qc;
-                            let h = Component::along(false, b);
-                            if !seen.insert(h.index() * size + space.layout.at(q)) {
-                                continue;
-                            }
-                            let width = space.lines[c].h[qc - 1];
-                            let ratio = (width / radius).ln();
-                            if ratio < 1.0 {
-                                return Err(format!(
+                            let length = space.lines[b].h[qb - 1];
+                            let weight = wire_weight(length, *radius).ok_or_else(|| {
+                                format!(
                                     "wire '{name}' of radius {radius} m is as thick as its cells \
-                                     ({width} m): refine the mesh, or make it a cylinder"
-                                ));
-                            }
-                            grid.faces.push((h, q, a, 2.0 / ratio));
+                                     ({length} m): refine the mesh, or make it a cylinder"
+                                )
+                            })?;
+                            let mut q = p;
+                            q[b] = qb;
+                            grid.across.push((Component::along(true, b), q, weight));
                         }
                     }
                 }
@@ -1081,4 +1115,44 @@ struct Edge {
     to: [f64; 3],
     /// The curl's weight on it for an uncut face, 1/m.
     weight: f64,
+}
+
+/// A thin wire's weight on an E edge at its node of `length` (m):
+/// 2/ln(Δ/r), none where the wire is as thick as its cells.
+fn wire_weight(length: f64, radius: f64) -> Option<f64> {
+    let ratio = (length / radius).ln();
+    (ratio >= 1.0).then_some(2.0 / ratio)
+}
+
+/// The largest weight thin wires put on an E edge across them, and at
+/// least one. A weight past one leaves a face's μ/w against its outer
+/// edges' full ε, so the time step shrinks by its square root.
+pub(super) fn wire_stiffness(materials: &Materials, lines: &[Line; 3]) -> f64 {
+    let nearest = |line: &Line, value: f64| {
+        (line.first..=line.last).min_by(|&a, &b| {
+            (line.nodes[a] - value)
+                .abs()
+                .total_cmp(&(line.nodes[b] - value).abs())
+        })
+    };
+    let mut most = 1.0f64;
+    for wire in &materials.wires {
+        for &(a, from, _) in &wire.runs {
+            for b in (0..3).filter(|&b| b != a) {
+                let Some(k) = nearest(&lines[b], from[b]) else {
+                    continue;
+                };
+                for length in [k.checked_sub(1), Some(k)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|cell| lines[b].h.get(cell))
+                {
+                    if let Some(weight) = wire_weight(*length, wire.radius) {
+                        most = most.max(weight);
+                    }
+                }
+            }
+        }
+    }
+    most
 }

@@ -535,9 +535,12 @@ by ln(Δ/r)/ln(Δ/r₀) (Holland). Both hold the wire's own edges at 0. The
 second, tried first here, put a 150 mm dipole of 0.1 mm radius at 0.82,
 0.89 and 0.92 of c/2L at 20, 40 and 60 cells per wavelength; the first
 puts it at about 0.90, 0.92 and 0.93, and keeps a fixed cell's resonance
-rising as the wire thins, as the theory has it. The solver uses the
-faces. Short cells at the wire's ends, tried to keep its length, moved
-nothing worth their cost and were dropped.
+rising as the wire thins, as the theory has it. The solver used the
+faces until they grew on staircased wires; it now scales the materials,
+with the free ends' edges too (see [A staircased thin wire that grew and
+lost its helix](#a-staircased-thin-wire-that-grew-and-lost-its-helix)).
+Short cells at the wire's ends, tried to keep its length, moved nothing
+worth their cost and were dropped.
 
 ## A KiCad board that lost a parenthesis
 
@@ -1332,4 +1335,47 @@ handles a validation error as fatal and aborts.
 **Fix.** Every binding is checked against the limit before the bind
 groups are made, and the run fails with the binding's name and size.
 Guarded by `a_binding_larger_than_the_gpu_takes_fails_the_run_with_its_name`.
+
+## A staircased thin wire that grew and lost its helix
+
+**Symptom.** The validation's axial helix (`c30`), a thin wire on 12
+runs a turn, each staircased along the axes, radiated nearly linear
+polarization (axial ratio 10–42 dB) with its largest lobe down or
+sideways, at every frequency from 6.5 to 11 GHz, and |S11| read about
++130 dB: the fields grew. Run on, the helix diverged at about 155 ns, and
+a zigzag wire of radius 0.01 mm through uneven cells at 50 ns, while
+straight wires and zigzags on even cells did not.
+
+**Cause.** Two. The H face inside each bend lies beside both runs, but
+took the weight of whichever run came first, so the other's edge along
+it kept the bare grid's: the early growth, and the helix's shape. Fixed
+alone, the update still grew, 10× every 10 ns: Umashankar's thin wire
+weighs only a face's edge along the wire in Faraday's law and leaves
+Ampère's alone, so the update is not symmetric, and where the faces
+around a node or a bend take different weights (uneven cells, bends) it
+has growing modes. One weight per wire slowed it, no more. Splitting the
+weight as √w on both laws made it symmetric but broke the charge's
+conservation: every wire, straight ones too, rang on at a few percent of
+its peak.
+
+**Fix.** The wire's first ring of cells takes its capacitance and
+inductance as materials (Railton, Paul, Craddock and Hilton, 2005): ε w
+on the E edges at the wire's nodes, μ/w on every face those edges bound,
+w = 2/ln(Δ/r). A free end's edge past it takes the end's weight too:
+without it a dipole resonated lower the thinner it was (0.9066 of c/2L
+at r = 0.1 µm against 0.9361 at 0.5 mm), the reverse of the moment
+method, as the bare grid's end held too much charge; with it the dipole
+reads as Umashankar's did, within 0.1 %. Only materials change, so the
+update keeps its energy and its charge at any bend; each face takes the
+least w of its edges, so none is stiffer than free space for w ≤ 1, and
+past 1 (r > 0.135 Δ) the time step shrinks by √w. The helix is stable
+over 200 ns and radiates as an axial helix, 11–13 dBi on its axis.
+Guarded by `a_staircased_wire_in_a_closed_box_keeps_its_energy` (10⁷
+over 60 ns before), and the dipole and monopole tests, which still hold.
+
+An earlier try at material scaling, before the free-end fixes, drifted
+with the cell (see [A thin wire that drifted with the
+cell](#a-thin-wire-that-drifted-with-the-cell)); with them, a 0.1 mm
+dipole reads 0.952, 0.949, 0.951 and 0.952 of c/2L at 20, 40, 60 and 80
+cells per wavelength.
 

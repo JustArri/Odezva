@@ -61,7 +61,9 @@ reference. Each one failed:
 Of the 52 cases, 37 were run: **33 PASS** and **4 FAIL**. Three fail by
 their reference: c34 by one stricter than its size allows, c28 and c50 by
 design formulas that leave out the substrate's thickness and the lines'
-junctions. One fails by the solver: c30's helix (open issue 12). Ten are
+junctions. One fails by its model: c30's helix, whose thin wire runs along the axes
+from point to point, a staircase 4/π as long around, is an axial helix a
+fifth lower in frequency than the round one it stands for. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and four
 were **not run** (below). No case was UNSUPPORTED as a whole. One part
@@ -134,11 +136,11 @@ the solver's wall-clock seconds over all levels.
 | c23 | Luneburg lens R 3λ | Tier 3 | – | – | – | – | not run |
 | c24 | Short current element I·l 1 mA·m along x, y, z and a diagonal | analytic | z: 4.38951 vs 4.38953 mW, 1.7610 vs 1.7609 dBi; worst: near vs far power 0.10 % (y) | 0.1 % / 1 % | – (all levels within 0.1 %) | 1100 | PASS |
 | c25 | c24 at ¼ and ⅛ λ from the PML | c24 centered | power change +0.011 % (¼ λ), −0.002 % (⅛ λ); directivity +0.14 %, +0.11 % | 0.14 % / 2 % | – | 749 | PASS |
-| c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges; moment method 0.9964 GHz | 0.9905 GHz (1.0108, 0.9907, 0.9905), R 72.6 Ω, 2.139 dBi; converged, 0.6 % below the moment method. Before the wire-end fix: 0.941, 0.959, 0.976 GHz, not converging | in range | – | 240 | PASS |
-| c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.33 + j0.15 Ω vs 36.28 Ω (half c26's R, 80 cells per wavelength); resonances 1.0076, 0.9904, 0.9901 GHz, as c26's; +3.010 dB over c26 (3.010). Before the wall fix: 13.6 − j500 Ω, no resonance; before the wire-end fix it resonated at 0.941, 0.959, 0.976 GHz | 0.0042 / 0.02 (was −14) | – | 1220 | PASS |
+| c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges; moment method 0.9964 GHz | 0.9905 GHz (1.0103, 0.9908, 0.9905), R 72.6 Ω, 2.139 dBi; converged, 0.6 % below the moment method. Before the wire-end fix: 0.941, 0.959, 0.976 GHz, not converging; the thin-wire fix of open issue 12 moved it by 0.05 % | in range | – | 240 | PASS |
+| c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.34 + j0.15 Ω vs 36.28 Ω (half c26's R, 80 cells per wavelength); resonances 1.0076, 0.9904, 0.9901 GHz, as c26's; +3.010 dB over c26 (3.010). Before the wall fix: 13.6 − j500 Ω, no resonance; before the wire-end fix it resonated at 0.941, 0.959, 0.976 GHz | 0.0042 / 0.02 (was −14) | – | 1220 | PASS |
 | c28 | Probe-fed patch L 9.06 × W 11.86 mm, h 1.588 mm, εr 2.2 (tan δ 9·10⁻⁴), 40 mm ground, 50 Ω probe | design formulas: 10 GHz ± 4 %; the run's two efficiencies | resonance (peak of Re Z) 9.215, 9.315, 9.38 GHz with the patch's cells 0.4, 0.2, 0.1 mm, toward 9.50 (order 0.6), 6.2 % below the transmission-line design; efficiency from the far field 0.9877 against 1 − loss 0.9916 at 9.4 GHz. The design's fringing formulas are for thin substrates: this one is 0.078 λ in the dielectric | −6.2 % / 4 % (resonance) | 0.62 | 602 | FAIL |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
-| c30 | Axial helix: C = λ at 10 GHz, pitch 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio 4.02, 4.11, 6.96 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror; but 1.96 dBi on axis against 6.75 dBi at most, and no axial mode anywhere from 6.5 to 11 GHz: open issue 12. Stopped at 12 ns, as the wire grows later | 7.0 / 1.5 dB | – | 85 | FAIL |
+| c30 | Axial helix: C = λ at 10 GHz, pitch 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | an axial helix: its largest lobe on the axis, 11.2, 11.2, 12.6 dBi at 15, 20, 30 cells per wavelength, and the sense follows the winding and flips for the mirror. Axial ratio at 10 GHz 3.92, 3.91, 2.85 dB: the wire runs along x, then y, from point to point, so a turn is a staircase of perimeter 8r, 1.27 λ at 10 GHz; at 7.85 GHz, where 8r = λ, 0.64, 0.66, 0.95 dB. Before the thin-wire fix (open issue 12): 4.0–7.0 dB, 2 dBi on axis, the fields growing | 2.9 / 1.5 dB | – | 30 | FAIL |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
 | c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. Before, stopping at −40 dB: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 524 | PASS |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
@@ -226,16 +228,8 @@ a local change.
     every TEM mode's mean transverse E is 0, so 0° and 90° picked the same
     one. Eigenmodes 1 and 2 of the pair are a mix of even and odd. c14
     uses the pair only for how little one mode turns into the other.
-12. **A staircased oblique thin wire** (3D, c30). The helix, a thin
-    wire on 12 straight runs per turn, each staircased along the axes,
-    radiates nearly linear polarization (axial ratio 10–42 dB) with its
-    largest lobe down or sideways, from 6.5 to 11 GHz, where an axial
-    helix gives some 15 dBi on its axis. A staircase is 4/π as long as
-    the arc on average, which alone would move the axial mode, not remove
-    it. The same model also grows late: at 15 cells per wavelength it
-    diverges at 154.8 ns in a unit test, with or without the free end's fix, while
-    straight wires up to a weight of 1.9 stay stable for 300 ns. c30
-    stops at 12 ns. Not traced.
+12. Fixed: **a staircased thin wire grew and lost its helix** (c30); see
+    [Bugs found and fixed](#bugs-found-and-fixed).
 
 ## Bugs found and fixed
 
@@ -288,6 +282,17 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   charge as though it went on, so each free end added half a cell. Found
   by c26: 0.941, 0.959, 0.976 GHz at 20, 40, 80 cells per wavelength
   before (moment method 0.9964), 1.0108, 0.9907, 0.9905 now.
+- **A staircased thin wire that grew and lost its helix**
+  (`odezva-solvers-3d`, `fdtd_3d/walls.rs`). The H face inside a bend
+  took the weight of one run only, and Umashankar's thin wire, which
+  weighs a face's edge along the wire in Faraday's law alone, is not
+  symmetric: through uneven cells and around bends it grew. Found by
+  c30: an axial ratio of 10–42 dB from 6.5 to 11 GHz, the largest lobe
+  down or sideways, |S11| near +130 dB; a closed box with a staircased
+  wire grew 10⁷ times over 60 ns. The wire's first ring now takes its
+  capacitance and inductance as materials (Railton et al.), with a free
+  end's edge past it: stable on any grid, the helix axial at 11–13 dBi,
+  the dipoles within 0.1 % of before.
 - **A port mode solve whose last retry lost the modes it had found**
   (`odezva-solvers-3d`, `fdtd_3d/eigen.rs`). When a Krylov attempt did not
   converge, the next, in a space twice as large, replaced its result even

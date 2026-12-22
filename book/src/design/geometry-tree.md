@@ -202,9 +202,11 @@ GPU too, but not of lossy metal, which it does not support.
 - A solver lists `wires` in its capabilities.
 
 *Built* (phase 5, 2026-12-19), in the 3D FDTD, CPU and GPU: its E edges
-are held, and each H face beside one weighs the face's two edges along
-the wire by 2/ln(Δ/r), Δ the face's width across it (Umashankar, Taflove
-and Beker). A 150 mm dipole resonates at 0.91–0.92 c/2L for radii of
+are held, and its first ring of cells takes its capacitance and
+inductance as materials, ε w on the E edges at its nodes (and past a
+free end) and μ/w on the faces they bound, w = 2/ln(Δ/r) (Railton, Paul,
+Craddock and Hilton; until 2026-12-23 Umashankar's weighted faces, which
+grew on staircased wires). A 150 mm dipole resonates at 0.91–0.92 c/2L for radii of
 0.1–1.5 mm, higher the thinner, and within 1 % from 40 to 60 cells per
 wavelength. Δ/r below e is refused: a cylinder is right there. The anchors
 are `start`, `end`, `middle` (half its length) and `points[k]`, so a

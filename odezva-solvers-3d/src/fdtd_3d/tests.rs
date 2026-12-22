@@ -3441,6 +3441,86 @@ fn a_wire_that_starts_at_its_feed_resonates_as_one_through_it() {
     );
 }
 
+/// A thin wire of radius 0.01 mm staircased through uneven cells in a
+/// closed PEC box, rung by a current pulse at its foot, to `max_time` ns:
+/// the largest E at a probe over the run's last quarter, over that over
+/// its second.
+fn closed_staircase(max_time: &str) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("16", "16", "16"),
+        Boundary::Electric,
+        Boundary::Electric,
+        ("4", "12"),
+    );
+    // Uneven steps put mesh lines at uneven spacings around the wire.
+    let at = |base: f64, value: f64| format!("{:.3}", base + value);
+    let path = (0..=8)
+        .map(|k| {
+            let k = k as f64;
+            point(
+                &at(8.0, 0.7 * k + 0.25 * (1.7 * k).sin()),
+                &at(8.0, 0.5 * k + 0.2 * (2.3 * k).cos() - 0.2),
+                &at(3.0, 0.6 * k + 0.13 * k.sin()),
+            )
+        })
+        .collect();
+    project
+        .create_node(NodeInput::new(
+            "wire",
+            NodeKind::Wire {
+                material: PEC,
+                path,
+                radius: "0.01".into(),
+            },
+        ))
+        .unwrap();
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "drive".into(),
+            signal: None,
+            kind: ExcitationKind::CurrentSource {
+                position: point("8", "8", "2"),
+                end: Some(point("8", "8", "3")),
+                polarization: Polarization { angle: "0".into() },
+                pitch: "1".into(),
+                current: "0.01".into(),
+            },
+        })
+        .unwrap();
+    probe(&mut project, Component::Z, ("11", "6", "9"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "20")
+            .with("frequency_points", "11")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-300")
+            .with_choice("time_limit", "set")
+            .with("max_time", max_time),
+    )
+    .unwrap();
+    let (_, _, values) = signal(&results, 0);
+    let n = values.len();
+    let peak = |range: std::ops::Range<usize>| {
+        values[range].iter().fold(0.0_f64, |m, v| m.max(v.abs()))
+    };
+    peak(3 * n / 4..n) / peak(n / 4..n / 2)
+}
+
+#[test]
+fn a_staircased_wire_in_a_closed_box_keeps_its_energy() {
+    // Umashankar's thin wire weighed a face's edge along the wire alone,
+    // which left the update lopsided: through uneven cells and around
+    // bends, where the faces' weights differ, it grew, here 10⁷ times
+    // over 60 ns. Scaling ε and μ around the wire keeps the update
+    // symmetric, and the box, lossless, rings on as it was.
+    let growth = closed_staircase("60");
+    eprintln!("growth over 60 ns: {growth:.4}");
+    assert!((growth - 1.0).abs() < 0.1, "grew {growth} times");
+}
+
 #[test]
 fn two_dipoles_couple_reciprocally_and_keep_the_balance() {
     let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
