@@ -837,9 +837,9 @@
 
     // A 2D snapshot's map: a component or the magnitude, and its part.
     let mapComponent = $state<MapComponent | null>(null);
-    // `phase` is the field at the instant the player shows, Re{c·e^{jφ}}: Re and Im are its
-    // instants φ = 0° and −90°; the other parts hold over the whole period.
-    let mapPart = $state<MapPart | 'phase'>('phase');
+    // What of the period a phasor's map shows: the field at the instant the player stands at,
+    // Re{c·e^{jφ}}, or its peak or RMS over the whole period, which have no player.
+    let fieldTime = $state<'instant' | 'peak' | 'rms'>('instant');
     /** Whether the player over a map plays, so it hides unless pointed at. */
     let playerPlaying = $state(false);
     /** Whether the result shows as a map, whose side column then holds the downloads. */
@@ -867,11 +867,13 @@
     );
     // The vector shows only at an instant; a component's peak is its |·|.
     const mapPartShown = $derived<MapPart | 'phase'>(
-        mapPart === 're' || mapPart === 'im' || mapShown === 'vector'
+        fieldTime === 'instant' || mapShown === 'vector'
             ? 'phase'
-            : mapShown !== 'magnitude' && mapPart === 'peak'
-              ? 'abs'
-              : mapPart
+            : fieldTime === 'rms'
+              ? 'rms'
+              : mapShown === 'magnitude'
+                ? 'peak'
+                : 'abs'
     );
     /** Whether a map shows the whole vector, colored by its components. */
     const vectorShown = $derived(
@@ -888,14 +890,12 @@
         rms: 'RMS',
         phase: 'Phase'
     } as const;
-    const partTitles: Partial<Record<MapPart | 'phase', string>> = {
-        re: 'The real part: the field at φ = 0°, where the player stands',
-        im: 'The imaginary part: the field at φ = −90° (270°), where the player stands',
-        abs: 'The modulus, which holds over the whole period',
-        peak: 'The largest the magnitude gets over one period',
-        rms: 'The root-mean-square value over one period',
-        phase: 'Play the field through one period, Re{c·e^{jφ}}'
-    };
+    const timeTitles = {
+        instant:
+            'The field at one instant of the period, Re{c·e^{jφ}}: the player moves through it; φ = 0° is the real part, −90° the imaginary part',
+        peak: 'The largest the value gets over one period',
+        rms: 'The root-mean-square value over one period'
+    } as const;
     /** The top of maps' color range the user fixed, in the values' unit;
      * null for the values' own. Stronger values saturate. */
     let clampTop = $state<number | null>(null);
@@ -1590,7 +1590,7 @@
                     title,
                     heading,
                     (cut) => mapValues(cut, mapShown, mapPartShown),
-                    player
+                    null
                 )}
             {/if}
             <!-- One player for every part: moving it shows the field at that instant. -->
@@ -1601,10 +1601,7 @@
                     unit="°"
                     axis="φ"
                     bind:index={phaseFrame}
-                    bind:playing={playerPlaying}
-                    onmove={() => {
-                        if (mapPartShown !== 'phase') mapPart = 'phase';
-                    }}>
+                    bind:playing={playerPlaying}>
                     {@render phaseFrameControls(1 / data.frequency, phase, true)}
                 </Playback>
             {/snippet}
@@ -1791,10 +1788,7 @@
                     unit="°"
                     axis="φ"
                     bind:index={phaseFrame}
-                    bind:playing={playerPlaying}
-                    onmove={() => {
-                        if (mapPartShown !== 'phase') mapPart = 'phase';
-                    }}>
+                    bind:playing={playerPlaying}>
                     {@render phaseFrameControls(1 / data.frequency, phase, true)}
                 </Playback>
             {/snippet}
@@ -2793,15 +2787,10 @@ the domain out along marked, what that means in their tooltip. -->
         </dd>
     {/if}
     {#if parts}
-        <dt class="text-muted">Part</dt>
-        <dd class="-ml-2 flex flex-wrap gap-1" role="group" aria-label="Part of the complex value">
-            {#each ['re', 'im', 'abs', 'peak', 'rms'] as const as p (p)}
-                {@const on =
-                    p === 're' || p === 'im'
-                        ? mapPartShown === 'phase' &&
-                          !playerPlaying &&
-                          shownPhase === (p === 're' ? 0 : 270)
-                        : mapPartShown === p}
+        <dt class="text-muted">Time</dt>
+        <dd class="-ml-2 flex flex-wrap gap-1" role="group" aria-label="What of the period shows">
+            {#each ['instant', 'peak', 'rms'] as const as t (t)}
+                {@const on = t === 'instant' ? mapPartShown === 'phase' : fieldTime === t}
                 <button
                     type="button"
                     class={[
@@ -2809,21 +2798,12 @@ the domain out along marked, what that means in their tooltip. -->
                         on ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
                     ]}
                     aria-pressed={on}
-                    disabled={mapShown === 'vector'
-                        ? p === 'abs' || p === 'peak' || p === 'rms'
-                        : mapShown !== 'magnitude' && p === 'peak'}
-                    title={mapShown === 'vector' && (p === 'abs' || p === 'peak' || p === 'rms')
-                        ? 'The vector shows at an instant: Re, Im or where the player stands'
-                        : mapShown !== 'magnitude' && p === 'peak'
-                          ? "A component's peak is its |·|"
-                          : partTitles[p]}
-                    onclick={() => {
-                        if (p === 're' || p === 'im') {
-                            mapPart = 'phase';
-                            phaseFrame = phaseFrameAt(p === 're' ? 0 : 270);
-                        } else mapPart = p;
-                    }}>
-                    {partNames[p]}
+                    disabled={mapShown === 'vector' && t !== 'instant'}
+                    title={mapShown === 'vector' && t !== 'instant'
+                        ? 'The vector shows at an instant'
+                        : timeTitles[t]}
+                    onclick={() => (fieldTime = t)}>
+                    {t === 'instant' ? 'Instant' : t === 'peak' ? 'Peak' : 'RMS'}
                 </button>
             {/each}
         </dd>
@@ -2860,20 +2840,27 @@ the domain out along marked, what that means in their tooltip. -->
     {/snippet}
     <!-- The view takes the whole area, with its controls over it. -->
     {#snippet panel()}
-        <SideCard name="result" {title} closed>
-            <!-- What the result is, then what of it shows, as aligned rows. -->
-            <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
-                {#if downloadsAside}
+        {#if downloadsAside && parameters.length}
+            <!-- What the result is, folded at first. -->
+            <SideCard name="result" {title} closed>
+                <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
                     {#each parameters as parameter (parameter.label)}
                         <dt class={['text-muted', parameter.rows?.length && 'self-start']}>
                             {parameter.label}
                         </dt>
                         <dd class="min-w-0">{@render parameterValue(parameter)}</dd>
                     {/each}
-                {/if}
-                {@render heading?.()}
-            </dl>
-        </SideCard>
+                </dl>
+            </SideCard>
+        {/if}
+        {#if heading}
+            <!-- What of it shows, as aligned rows. -->
+            <SideCard name="shows" title={downloadsAside && parameters.length ? 'Quantity' : title}>
+                <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
+                    {@render heading()}
+                </dl>
+            </SideCard>
+        {/if}
         {#if normals.length}
             <SideCard name="view" title="View">
                 {@render cuttingPlane()}
@@ -3445,6 +3432,29 @@ the domain out along marked, what that means in their tooltip. -->
                 <option value={count}>{count} frames</option>
             {/each}
         </select>
+        {#if compact}
+            <div class="flex gap-0.5" role="group" aria-label="Instants">
+                {#each [['Re', 0], ['Im', 270]] as const as [label, degrees] (label)}
+                    {@const on = !playerPlaying && phase === degrees}
+                    <button
+                        type="button"
+                        class={[
+                            'rounded px-1.5 py-0.5',
+                            on ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
+                        ]}
+                        aria-pressed={on}
+                        title={label === 'Re'
+                            ? 'The real part: the field at φ = 0°'
+                            : 'The imaginary part: the field at φ = −90° (270°)'}
+                        onclick={() => {
+                            playerPlaying = false;
+                            phaseFrame = phaseFrameAt(degrees);
+                        }}>
+                        {label}
+                    </button>
+                {/each}
+            </div>
+        {/if}
         <span class="tabular-nums" title="The instant within one period">
             t = {formatValue(((phase / 360) * period) / units.time.scale)}
             {#if compact}
