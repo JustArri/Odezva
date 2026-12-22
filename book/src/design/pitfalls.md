@@ -1153,3 +1153,29 @@ staircase a point on a conductor's face counts as in the conductor, so
 the face's E is held and its edges into the metal join it; the lossy
 wall finder looks a hair beside the edge too. Guarded by
 `a_lossy_metal_face_another_object_cuts_keeps_its_loss`.
+
+## A Bloch cell's PML that sent steep waves back
+
+**Symptom.** In the validation's εr 4 slab in the 2D Bloch-periodic cell
+(`c17`), oblique incidence missed: at 45° TE |T| was 0.725 against
+0.779, at 63.4° TM (Brewster's angle) |R| was 0.335 against 0, and the
+errors grew as the mesh was refined. Normal incidence and an empty cell
+were exact. Moving the slab 17 mm further from the open faces moved |T|²
+from 0.540 to 0.692 (0.607 expected): what the slab scattered came back
+off the PML.
+
+**Cause.** A Bloch run's PML takes a matched loss, the same rate for E and
+H, so that fields evanescent along its normal, as guided modes below
+their cutoff are, cannot slowly grow in it. Such a loss is matched at
+normal incidence only. It was 2 % of the PML's σ, which grows as 1/h:
+at 160 cells per wavelength its rate reached 1.6 ω at the PML's back,
+over only 12 cells, and steep waves reflected strongly. An empty cell
+never showed it, as nothing scattered reaches the PML there.
+
+**Fix.** The loss rises to 4 % of ω_max per wavelength of the PML's
+thickness, so it rises as steeply on any mesh and reflects alike: the
+slab at 45° and 63.4° is within 2·10⁻³ of the transfer matrix at 40–160
+cells per wavelength, its errors shrinking as the cells do. It still
+keeps the guided modes below cutoff and a grating's evanescent orders in
+hand. Guarded by
+`an_oblique_slab_in_a_bloch_cell_stays_right_at_steep_angles_and_fine_cells`.

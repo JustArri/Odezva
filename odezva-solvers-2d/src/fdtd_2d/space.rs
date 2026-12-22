@@ -230,9 +230,10 @@ pub(super) struct SpaceSettings {
     /// The frequency below which the PML's shift lets waves through
     /// less absorbed, Hz.
     pub pml_shift_frequency: f64,
-    /// A matched loss inside the PML, as a share of its σ: E and H decay
-    /// at the same rate, so it reflects nothing at normal incidence and
-    /// damps what the PML's stretching alone would only just not grow.
+    /// A matched loss inside the PML, as a share of the highest angular
+    /// frequency: E and H decay at the same rate, so it reflects nothing at
+    /// normal incidence and damps what the PML's stretching alone would
+    /// only just not grow.
     pub pml_loss: f64,
     /// The highest frequency of the run, Hz: lossy metals' impedances are
     /// fitted up to it.
@@ -330,7 +331,7 @@ impl Space {
         stretch(&mut space.izn, &space.pml_z.node_kappa);
         stretch(&mut space.izc, &space.pml_z.cell_kappa);
         if settings.pml_loss > 0.0 {
-            space.pml_loss(settings.pml_loss);
+            space.pml_loss(settings.pml_loss, settings.max_frequency);
         }
         Ok(space)
     }
@@ -400,19 +401,27 @@ impl Space {
         Ok(())
     }
 
-    /// Adds a loss of `share` of the PML's σ, as a rate σ/ε₀ shared by E
-    /// and H, to every point inside the PML.
-    fn pml_loss(&mut self, share: f64) {
-        let eta_0 = (super::medium::MU_0 / EPS_0).sqrt();
+    /// Adds a loss to every point inside the PML, a rate shared by E and
+    /// H that grows as the PML's σ to `share` of the angular frequency of
+    /// `max_frequency` per wavelength of the PML's thickness, at its back.
+    /// A loss matched so reflects nothing at normal incidence only, and the
+    /// more the steeper it rises: tied to the cells as σ is, it grew past ω
+    /// on fine meshes and sent back much of what crossed the PML steeply.
+    /// Rising as much per wavelength on any mesh, it reflects alike.
+    fn pml_loss(&mut self, share: f64, max_frequency: f64) {
+        let omega = 2.0 * std::f64::consts::PI * max_frequency;
+        let wavelength = super::medium::C_0 / max_frequency;
         let rate = |line: &Line, position: f64| {
             let depth = line.pml_depth(position);
-            let n = line.len();
-            let h = if position < line.nodes[line.first] {
-                line.h[0]
+            if depth <= 0.0 {
+                return 0.0;
+            }
+            let thickness = if position < line.nodes[line.first] {
+                line.nodes[line.first] - line.nodes[0]
             } else {
-                line.h[n - 2]
+                line.nodes[line.len() - 1] - line.nodes[line.last]
             };
-            share * 0.8 * (PML_ORDER + 1.0) / (eta_0 * h) * depth.powf(PML_ORDER) / EPS_0
+            share * omega * thickness / wavelength * depth.powf(PML_ORDER)
         };
         let (nx, nz) = (self.x.len(), self.z.len());
         for component in Component::ALL {

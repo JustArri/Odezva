@@ -2624,6 +2624,65 @@ fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_a
 }
 
 #[test]
+fn an_oblique_slab_in_a_bloch_cell_stays_right_at_steep_angles_and_fine_cells() {
+    // At 45° and 63.4°, the validation's c17: what the slab scatters
+    // reaches the PML at those angles, which must take it whatever the
+    // cells.
+    for (angle, psi, cells) in [
+        ("45", "90", "40"),
+        ("45", "90", "160"),
+        ("45", "0", "160"),
+        ("63.435", "90", "40"),
+        ("63.435", "90", "160"),
+        ("63.435", "0", "160"),
+    ] {
+        let mut project = project_in("1", "46", Boundary::Periodic, Boundary::Open, ("9", "11"));
+        let slab = material(&mut project, "4", "0");
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                slab,
+                Shape::rectangle(("0", "20"), ("1", "26")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, angle, psi);
+        energy_balance(&mut project);
+        let results = run(&mut project, cells);
+        let balance = balance_of(&results);
+        let frequencies = real(&balance.frequencies.data);
+        let incident = real(&balance.incident.data);
+        let faces = &balance.face_names;
+        let face = |name: Face| {
+            row(
+                &balance.faces,
+                faces.iter().position(|f| *f == name).unwrap(),
+            )
+        };
+        let (reflected, transmitted) = (face(Face::ZMin), face(Face::ZMax));
+        let sine0: f64 = angle.parse::<f64>().unwrap().to_radians().sin();
+        let mut worst: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            // Near grazing the PML takes waves less well: the check stays
+            // within 5° of the angle at the center.
+            let sine = sine0 * 10e9 / frequency;
+            if !(9.2e9..=10.8e9).contains(&frequency)
+                || (sine.asin() - sine0.asin()).abs() > 5f64.to_radians()
+            {
+                continue;
+            }
+            let (r2, t2) = oblique_slab(frequency, 4.0, 6e-3, sine, psi == "90");
+            let (r, t) = (reflected[k] / incident[k], transmitted[k] / incident[k]);
+            worst = worst.max((r - r2).abs()).max((t - t2).abs());
+        }
+        eprintln!("{angle}° ψ {psi}, {cells} cells per wavelength: off by {worst:.2e}");
+        assert!(
+            worst < 0.01,
+            "{angle}° ψ {psi}, {cells} cells: off by {worst}"
+        );
+    }
+}
+
+#[test]
 fn a_bloch_cell_with_guided_modes_below_its_cutoff_stays_stable() {
     // At 30° the slab guides modes below the 3.25 GHz cutoff, evanescent
     // in the PML, where they grew until the PML took a little matched

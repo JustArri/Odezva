@@ -630,8 +630,9 @@ fn fourier_every(settings: &Settings, dt: f64, top: f64, highest: f64) -> Result
     }
 }
 
-/// The matched loss in a Bloch-periodic run's PML, as a share of its σ.
-const PML_LOSS: f64 = 0.02;
+/// The matched loss at the back of a Bloch-periodic run's PML, as a share
+/// of the highest angular frequency per wavelength of the PML's thickness.
+const PML_LOSS: f64 = 0.04;
 
 /// Whether a plane wave of the model crosses periodic faces at an angle.
 fn crosses_periodic_faces(model: &Model, ends: [[Boundary; 2]; 2]) -> bool {

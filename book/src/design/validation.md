@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **20 PASS** and **9 FAIL**. Ten are
+Of the 52 cases, 29 were run: **21 PASS** and **8 FAIL**. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -88,10 +88,11 @@ The three most important findings:
    same guide made of four copper slabs loses 0.103 dB/m (analytic
    0.108 dB/m). With `subpixel` 1 the cut-out guide's walls also moved a
    cell outward. Both constructions now agree to every digit.
-3. **Oblique incidence on a dielectric in the 2D Bloch cell is wrong**
-   (c17). Normal incidence matches to 2·10⁻⁴, but at 45° and 63.4° |R|
-   and |T| miss by up to 0.1. The error grows as the mesh is refined, and
-   for TM, |R|² + |T|² exceeds 1 for a lossless slab.
+3. **Oblique incidence on a dielectric in the 2D Bloch cell was wrong**
+   (c17, fixed). Normal incidence matched to 2·10⁻⁴, but at 45° and
+   63.4° |R| and |T| missed by up to 0.33, more as the mesh was refined:
+   the Bloch PML's matched loss sent steep waves back. Every row is now
+   within 0.0016.
 
 ## Results
 
@@ -117,7 +118,7 @@ the solver's wall-clock seconds over all levels.
 | c14 | c13's stripline with a second strip | even 66.168, odd 45.665 Ω | – | – | – | – | not run |
 | c15 | WR-90 magic tee | symmetry, unitarity | – | – | – | – | not run |
 | c16 | 3-pole iris filter | c12's mode matching | – | – | – | – | NO_REFERENCE |
-| c17 | 6 mm slab at 10 GHz: normal incidence (1D) and 45°, 63.4° (2D Bloch) | transfer matrix | normal: all rows within 5·10⁻⁵ and 0.01°; oblique: 63.4° TM \|R\| 0.335 vs 0, 45° TE \|T\| 0.725 vs 0.779 | 0.335 / 0.01 | 1.9 (normal), none (oblique) | 34 | FAIL |
+| c17 | 6 mm slab at 10 GHz: normal incidence (1D) and 45°, 63.4° (2D Bloch) | transfer matrix | normal: all rows within 5·10⁻⁵ and 0.01°; oblique: all rows within 0.0016 and 0.06°, worst 63.4° TM \|T\| 1.0016 vs 1. Before the fix: 63.4° TM \|R\| 0.335 vs 0, 45° TE \|T\| 0.725 vs 0.779 | 0.0016 / 0.01 (was 0.335) | 1.9 (normal), 0.8 (oblique) | 34 | PASS |
 | c18 | 6 mm Drude, Debye, Lorentz slabs | analytic | worst Debye 5 GHz \|R\| 0.70709 vs 0.70724 | −1.5·10⁻⁴ / 0.02 | 2.4 | 3 | PASS |
 | c19 | 10 mm uniaxial slab, axis at 45° to E | analytic | co/cross T 0.72447 / 0.56961 vs 0.72451 / 0.56960 | −4·10⁻⁵ / 0.02 | 1.9 | 3 | PASS |
 | c20 | Ferrite slab, bias along the wave | analytic | – | – | – | – | not run |
@@ -180,16 +181,8 @@ a local change.
    0.103: both about 20 % low. Flat walls are right (c05 within 0.1 %
    extrapolated), so suspect how the conformal surface's area or its
    tangential H enters the surface-impedance loss on a curved wall.
-4. **Oblique plane waves through a dielectric in the 2D Bloch cell** (c17,
-   `fdtd_2d`). Normal incidence and an empty cell are exact (|E| within
-   5·10⁻⁵ of the incident wave at 45°). With the εr 4 slab at 45° TE,
-   |T|² from the energy balance is 0.577 at 40 cells per wavelength and
-   0.540 at 160, against 0.607; at 45° TM |T| exceeds 1. The error does
-   not depend on the period (0.25–4 mm) or the cells along it, only on
-   the refinement across the slab. At 20° the solver's own test passes
-   (it checks power within 0.008), but the same drift shows (|T|² 0.804,
-   then 0.797, against 0.801). Suspect the Bloch coupling where the cells
-   along the normal are graded into the dielectric.
+4. Fixed: **oblique plane waves through a dielectric in the 2D Bloch
+   cell** (c17); see [Bugs found and fixed](#bugs-found-and-fixed).
 5. **A port or feed on an electric domain wall sees a gap** (c27). A
    monopole on an infinite PEC face has the right pattern (+3.016 dB over
    the dipole, image theory +3.010). But its input reactance at the
@@ -231,6 +224,11 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   owned, the conformal wall took no surface impedance, and the staircase
   put the wall a node into the metal. Found by c46: loss 0 against
   0.1027 dB/m before, equal now.
+- **A Bloch cell's PML that sent steep waves back** (`odezva-solvers-2d`,
+  `fdtd_2d/space.rs`). The matched loss that keeps evanescent fields in a
+  Bloch run's PML from growing rose with 1/h and reflected waves that
+  crossed it steeply. Found by c17: 63.4° TM |R| 0.335 against 0 before,
+  0.0015 now.
 
 ## Setup corrections
 
@@ -293,12 +291,12 @@ with PEC cavities (staircased, conformal and turned), flat lossy-metal
 walls, a loss-tangent dielectric, waveguide ports (rectangular, coaxial,
 filled), the port mode solver, current sources, far fields and the energy
 balance's face fluxes, plane waves on PEC sheets, discrete ports on thin
-wires, and long-run stability.
+wires, overlapping solids (c46), the 2D Bloch cell at oblique incidence
+(c17), and long-run stability.
 
 Exercised only by failing cases: curved lossy walls (c10), strip-line
-line impedances (c13), the 2D Bloch cell at oblique incidence (c17),
-feeds on an electric domain wall (c27), plane waves on dielectric
-spheres (c32, c52), overlapping solids (c46).
+line impedances (c13), feeds on an electric domain wall (c27), plane waves on dielectric
+spheres (c32, c52).
 
 Not exercised by any case: the 3D CPU solver on its own (all 3D runs used
 `fdtd_3d_gpu`), ferrites, nonlinear and
