@@ -56,10 +56,23 @@ use std::{
 pub struct Range {
     pub min: f64,
     pub max: f64,
+    /// The 99th percentile of |value| (a complex one's modulus), to about
+    /// 1 %, or the largest |value| where that is 0: a color scale's top that
+    /// a few extreme points, such as those at a conductor's edge, do not set.
+    pub p99: f64,
 }
 
 impl Range {
-    fn include(&mut self, value: Complex, dtype: Dtype) {
+    fn empty() -> Self {
+        Range {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            p99: 0.0,
+        }
+    }
+
+    /// Includes `value`, its magnitude counted in `histogram`.
+    fn include(&mut self, value: Complex, dtype: Dtype, histogram: &mut Histogram) {
         let value = match dtype {
             Dtype::Real => value.re,
             Dtype::Complex => value.re.hypot(value.im),
@@ -69,15 +82,71 @@ impl Range {
         if dtype == Dtype::Complex {
             self.min = self.min.min(0.0);
         }
+        histogram.include(value);
     }
 
     /// An empty array's range is 0 to 0.
-    fn finish(self) -> Self {
+    fn finish(self, histogram: &Histogram) -> Self {
         if self.min > self.max {
-            Range { min: 0.0, max: 0.0 }
-        } else {
-            self
+            return Range {
+                min: 0.0,
+                max: 0.0,
+                p99: 0.0,
+            };
         }
+        let largest = self.min.abs().max(self.max.abs());
+        Range {
+            p99: histogram.p99(largest),
+            ..self
+        }
+    }
+}
+
+/// How many magnitudes fall in each bin of their binary exponent and the
+/// leading six bits of their mantissa: 64 bins an octave, about 1 % wide,
+/// so a percentile needs one pass and no sort.
+pub(crate) struct Histogram {
+    bins: Vec<u64>,
+    count: u64,
+}
+
+impl Histogram {
+    /// The bits of an f64 under the bins' precision.
+    const SHIFT: u32 = 52 - 6;
+
+    pub(crate) fn new() -> Self {
+        Histogram {
+            bins: vec![0; 1 << (63 - Self::SHIFT)],
+            count: 0,
+        }
+    }
+
+    pub(crate) fn include(&mut self, value: f64) {
+        if value.is_finite() {
+            self.bins[(value.abs().to_bits() >> Self::SHIFT) as usize] += 1;
+            self.count += 1;
+        }
+    }
+
+    /// The 99th percentile, as the top of its bin and no more than
+    /// `largest`; `largest` when that is 0, as in a mostly empty array.
+    pub(crate) fn p99(&self, largest: f64) -> f64 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        // The value at rank ⌈0.99 (n − 1)⌉ of the sorted magnitudes has
+        // this many above it.
+        let rank = (0.99 * (self.count - 1) as f64).ceil() as u64;
+        let above = self.count - 1 - rank;
+        let mut seen = 0;
+        for (bin, &n) in self.bins.iter().enumerate().rev() {
+            seen += n;
+            if seen > above {
+                let top = f64::from_bits((bin as u64 + 1) << Self::SHIFT).min(largest);
+                return if top > 0.0 { top } else { largest };
+            }
+        }
+        largest
     }
 }
 
@@ -89,6 +158,16 @@ pub struct Extent {
     /// The largest √(Σ |vᵢ|²) over the points; absent when the arrays'
     /// shapes differ.
     pub magnitude: Option<f64>,
+    /// The 99th percentile of the magnitude, as each range's `p99`.
+    pub magnitude_p99: Option<f64>,
+}
+
+fn finished(ranges: Vec<Range>, histograms: &[Histogram]) -> Vec<Range> {
+    ranges
+        .into_iter()
+        .zip(histograms)
+        .map(|(range, histogram)| range.finish(histogram))
+        .collect()
 }
 
 /// Reads the next `count` values of `dtype` from `file` into `bytes`,
@@ -1463,13 +1542,9 @@ impl JobStore {
         for array in &arrays {
             files.push(Source::open(&self.local(id, owner, array)?, array)?);
         }
-        let mut ranges = vec![
-            Range {
-                min: f64::INFINITY,
-                max: f64::NEG_INFINITY,
-            };
-            arrays.len()
-        ];
+        let mut ranges = vec![Range::empty(); arrays.len()];
+        let mut histograms: Vec<Histogram> = arrays.iter().map(|_| Histogram::new()).collect();
+        let mut magnitudes = Histogram::new();
         let mut magnitude: f64 = 0.0;
         let mut bytes = vec![0u8; CHUNK * 16];
         let mut squares = vec![0.0; CHUNK];
@@ -1478,34 +1553,52 @@ impl JobStore {
             .map_or(0, |array| array.shape.iter().product());
         if !shared {
             // Each array on its own, with no magnitude.
-            for ((array, file), range) in arrays.iter().zip(&mut files).zip(&mut ranges) {
+            for (((array, file), range), histogram) in arrays
+                .iter()
+                .zip(&mut files)
+                .zip(&mut ranges)
+                .zip(&mut histograms)
+            {
                 let mut left: usize = array.shape.iter().product();
                 while left > 0 {
                     let n = left.min(CHUNK);
-                    file.read(n, &mut bytes, |_, value| range.include(value, array.dtype))?;
+                    file.read(n, &mut bytes, |_, value| {
+                        range.include(value, array.dtype, histogram)
+                    })?;
                     left -= n;
                 }
             }
             return Ok(Extent {
-                datasets: ranges.into_iter().map(Range::finish).collect(),
+                datasets: finished(ranges, &histograms),
                 magnitude: None,
+                magnitude_p99: None,
             });
         }
         while remaining > 0 {
             let n = remaining.min(CHUNK);
             squares[..n].fill(0.0);
-            for ((array, file), range) in arrays.iter().zip(&mut files).zip(&mut ranges) {
+            for (((array, file), range), histogram) in arrays
+                .iter()
+                .zip(&mut files)
+                .zip(&mut ranges)
+                .zip(&mut histograms)
+            {
                 file.read(n, &mut bytes, |i, value| {
-                    range.include(value, array.dtype);
+                    range.include(value, array.dtype, histogram);
                     squares[i] += value.re * value.re + value.im * value.im;
                 })?;
             }
-            magnitude = squares[..n].iter().fold(magnitude, |peak, &s| peak.max(s));
+            for &square in &squares[..n] {
+                magnitude = magnitude.max(square);
+                magnitudes.include(square.sqrt());
+            }
             remaining -= n;
         }
+        let magnitude = magnitude.sqrt();
         Ok(Extent {
-            datasets: ranges.into_iter().map(Range::finish).collect(),
-            magnitude: Some(magnitude.sqrt()),
+            datasets: finished(ranges, &histograms),
+            magnitude: Some(magnitude),
+            magnitude_p99: Some(magnitudes.p99(magnitude)),
         })
     }
 

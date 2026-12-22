@@ -1250,15 +1250,18 @@
         return null;
     });
 
-    // A 2D series' colors span all its frames, so they hold still as it plays.
+    // A 2D series' colors span all its frames, so they hold still as it plays. Their top is
+    // the 99th percentile over the frames, as a snapshot's is over its values: the largest
+    // would be a few points at a conductor's edge, and the rest would show as nothing.
     const seriesRange = $derived.by<[number, number] | null>(() => {
         const type = result.data.type;
         if (!extent || !seriesRefs || !seriesMap2d) return null;
-        if (type === 'field_series' && !signedMap) return [0, extent.magnitude || 1];
+        if (type === 'field_series' && !signedMap)
+            return [0, extent.magnitude_p99 || extent.magnitude || 1];
         const name = type === 'scalar_series' ? 'values' : mapShown;
         const range = extent.datasets[Object.keys(seriesRefs).indexOf(name)];
         if (!range) return null;
-        const top = Math.max(Math.abs(range.min), Math.abs(range.max)) || 1;
+        const top = range.p99 || Math.max(Math.abs(range.min), Math.abs(range.max)) || 1;
         return range.min < 0 ? [-top, top] : [0, top];
     });
 

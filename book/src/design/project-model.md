@@ -778,7 +778,7 @@ On the runtime:
 | `/jobs/{job_id}/rerun` | POST: a new job from the same spec |
 | `/jobs/{job_id}/results` | GET: the results index with dataset URLs |
 | `/jobs/{job_id}/results/{output_id}/{dataset}` | GET: JSON by default, `.npy` with `Accept: application/x-npy`; `start` and `count` for some frames along the first axis |
-| `/jobs/{job_id}/results/{output_id}/extent` | GET: the ranges of the `datasets` named, and their largest magnitude as a vector |
+| `/jobs/{job_id}/results/{output_id}/extent` | GET: the ranges of the `datasets` named, with their 99th percentiles, and their largest magnitude as a vector, with its 99th percentile |
 
 Runtime events: `Job` with the full job whenever its state changes, and
 `JobProgress { job_id, progress }` at most every 250 ms per job (phase
