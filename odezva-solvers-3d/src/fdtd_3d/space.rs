@@ -1406,8 +1406,8 @@ fn entry_of(
             for &(material, weight) in shares {
                 let (value, conductivity) = values(material)?;
                 let complex = Complex::new(value, -conductivity / omega);
-                mean = mean + complex * weight;
-                mean_inverse = mean_inverse + one / complex * weight;
+                mean += complex * weight;
+                mean_inverse += one / complex * weight;
             }
             let effective = one / (mean_inverse * *across + one / mean * (1.0 - *across));
             (effective.re, -omega * effective.im)
