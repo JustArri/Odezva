@@ -122,4 +122,5 @@
 - [Nonlinear materials](design/nonlinear-materials.md)
 - [Magnetized ferrites](design/ferrites.md)
 - [Quirks and pitfalls](design/pitfalls.md)
+- [Validation against reference solutions](design/validation.md)
 - [Roadmap](design/roadmap.md)

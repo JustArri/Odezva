@@ -879,8 +879,10 @@ impl PortPlane {
                         let entry = space.entry(component, index(pn));
                         let (x, y) = (entry.value, at.value);
                         let free = !held(index(pn), entry.b);
+                        // A held E's coefficients are never used, so only a free
+                        // one's must match.
                         if free == held(index(reference), at.b)
-                            || (x - y).abs() > 1e-6 * x.abs().max(y.abs())
+                            || (free && (x - y).abs() > 1e-6 * x.abs().max(y.abs()))
                             || (free && inside(pn) && (cut(index(pn)) - reference_cut).abs() > 1e-6)
                         {
                             return Err(format!(

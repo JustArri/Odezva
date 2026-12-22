@@ -1,0 +1,83 @@
+"""c46: the same structure built two ways must give the same result, or a
+clear error. Here: a 50 mm copper WR-90 (σ = 5.8·10⁷ S/m), its walls as
+four copper slabs around the air (clean) and as air cut out of a copper
+block (overlapping solids, the later one winning). Compared: the TE10
+loss at 10 GHz from the energy balance, and the cutoff from where |S21|
+rises, at the default subpixel 4 and at subpixel 1 (staircase)."""
+
+import json
+from common import *
+
+A_, B_, L = 22.86, 10.16, 50.0
+
+
+def build(name, cut):
+    p = oz.Project(f"c46 WR-90 copper, {name}", f=(6, 12.4))
+    p.domain(boundaries={"x_min": "electric", "x_max": "electric", "y_min": "electric", "y_max": "electric"})
+    cu = p.material("copper", type="lossy_metal", sigma=5.8e7, mu_r=1)
+    if cut:
+        p.box("metal", (-1, -1, 0), (A_ + 1, B_ + 1, L), cu)
+        p.box("guide", (0, 0, 0), (A_, B_, L), 0)
+    else:
+        p.box("left", (-1, -1, 0), (0, B_ + 1, L), cu)
+        p.box("right", (A_, -1, 0), (A_ + 1, B_ + 1, L), cu)
+        p.box("bottom", (0, -1, 0), (A_, 0, L), cu)
+        p.box("top", (0, B_, 0), (A_, B_ + 1, L), cu)
+    region = {"min": {"x": "0", "y": "0"}, "max": {"x": oz.s(A_), "y": oz.s(B_)}}
+    for nm, face in (("port 1", "z_min"), ("port 2", "z_max")):
+        p.excitation(nm, {"type": "waveguide_port", "face": face, "region": region,
+                          "modes": [{"type": "eigenmode", "number": 1}]})
+    s = p.output("S", {"type": "s_parameters"})
+    bal = p.output("balance", {"type": "energy_balance"})
+    sts = {sp: p.setup(f"30 cells per wavelength, subpixel {sp}", "fdtd_3d_gpu",
+                       {"cells_per_wavelength": 30, "frequency_points": 641, "balance_points": 641, "subpixel": sp,
+                        "stop": ("choice", "duration"), "duration": 15}) for sp in (4, 1)}
+    p.save()
+    return p, s, bal, sts
+
+
+def measure(job, s, bal):
+    f = job.data(bal, "e0m0.frequencies")
+    inc = job.data(bal, "e0m0.incident")
+    mats = job.data(bal, "e0m0.materials")
+    i = int(np.argmin(abs(f - 10e9)))
+    loss = float(-10 * np.log10(1 - mats[:, i].sum() / inc[i]) / (L * 1e-3))
+    fs = job.data(s, "frequencies")
+    s21 = abs(job.data(s, "values")[:, 1, 0])
+    k = int(np.argmax(s21 > 0.5))
+    cutoff = float(fs[k - 1] + (0.5 - s21[k - 1]) / (s21[k] - s21[k - 1]) * (fs[k] - fs[k - 1]))
+    return loss, cutoff
+
+
+def main():
+    rows, wall = [], 0.0
+    for name, cut in (("four slabs", False), ("cut out of a block", True)):
+        p, s, bal, sts = build(name, cut)
+        for sp, st in sts.items():
+            job = oz.run(p, st)
+            wall += job.wall
+            loss, cutoff = measure(job, s, bal)
+            rows.append({"construction": name, "subpixel": sp, "job": job.id, "project": p.id, "wall_s": job.wall,
+                         "loss_dB_per_m": loss, "s21_half_GHz": cutoff / 1e9})
+            print(name, sp, job.id, round(job.wall, 1), loss, cutoff / 1e9)
+    by = {(r["construction"], r["subpixel"]): r for r in rows}
+    metrics = {}
+    for sp in (4, 1):
+        a, b = by[("four slabs", sp)], by[("cut out of a block", sp)]
+        metrics[f"subpixel {sp}: loss, cut vs slabs"] = {
+            "value": b["loss_dB_per_m"], "reference": a["loss_dB_per_m"],
+            "error": b["loss_dB_per_m"] / a["loss_dB_per_m"] - 1, "tolerance": 0.005}
+        metrics[f"subpixel {sp}: |S21| = ½ frequency, cut vs slabs"] = {
+            "value": b["s21_half_GHz"], "reference": a["s21_half_GHz"],
+            "error": b["s21_half_GHz"] / a["s21_half_GHz"] - 1, "tolerance": 0.005}
+    ok = all(abs(m["error"]) <= m["tolerance"] for m in metrics.values())
+    res = {"status": "PASS" if ok else "FAIL", "metrics": metrics, "levels": rows, "jobs": [r["job"] for r in rows],
+           "project": sorted({r["project"] for r in rows}), "mesh_levels": [30], "runtime_s": wall,
+           "reference_source": "the clean construction (four slabs); analytic loss 0.1084 dB/m, cutoff 6.557 GHz",
+           "notes": "One mesh level: this case compares constructions, not convergence."}
+    oz.save_result("c46", res)
+    print("c46", res["status"], json.dumps(metrics, default=float))
+
+
+if __name__ == "__main__":
+    main()

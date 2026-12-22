@@ -1096,3 +1096,34 @@ and the magnitude's, counted in one pass in a histogram of 64 bins an
 octave (by the exponent and six mantissa bits of each value), so no frame
 is sorted or held. A series' color scale tops out there, as a snapshot's
 does.
+
+## Lossless modes the resonance fit left out
+
+**Symptom.** In the validation's empty PEC box (`c01`), the resonances
+of a probe that rang with three modes, at 8.375, 9.754 and 10.595 GHz,
+came back as the first alone, with a residual of 0.48.
+
+**Cause.** The fit keeps the roots of its prediction polynomial inside
+the unit circle as modes. A lossless mode's root lies on the circle, and
+rounding put two of the three outside it, by 9·10⁻¹² and 4·10⁻¹¹.
+
+**Fix.** A root up to 10⁻⁸ outside the circle is a mode too; its decay
+rate is then of either sign and too small to tell from 0, so its Q is
+very large. The extraneous roots lie further out. Guarded by
+`lossless_modes_are_all_found`.
+
+## A filled line its own ports refused
+
+**Symptom.** In the validation's coaxial line (`c10`) filled with ε_r 2.1
+up to both faces, the 3D FDTD refused its waveguide ports: "the structure
+changes between the z_min face and the port's measuring plane". The same
+line in vacuum ran, as did the filled one with `subpixel` 1.
+
+**Cause.** The check compared every E point's medium on each plane from
+the face to the measuring plane, those held at 0 inside the conductors
+too. With the materials averaged, a held point on the face took the
+vacuum's ε and the same point inside the line the filling's, though a
+held point's coefficients are never used.
+
+**Fix.** Only the free points' media must match. Guarded by
+`a_filled_coaxial_line_crosses_its_ports`.

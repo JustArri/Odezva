@@ -2083,7 +2083,17 @@ fn a_filled_stretch_of_guide_reflects_as_the_matched_lines_say() {
 /// an inner conductor of 3 mm and an outer of 10 mm radius, 30 mm long,
 /// 2–6 GHz, where only the TEM mode propagates.
 fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
+    filled_coaxial_line(subpixel, "1")
+}
+
+/// [`coaxial_line`] filled with a dielectric of `epsilon_r` up to its ports.
+fn filled_coaxial_line(subpixel: &str, epsilon_r: &str) -> (f64, f64, f64, f64) {
     let mut project = guide(("24", "24", "30"), ("2", "6"));
+    let filling = if epsilon_r == "1" {
+        VACUUM
+    } else {
+        material(&mut project, epsilon_r, "0")
+    };
     project
         .create_object(ObjectInput::new(
             "outer",
@@ -2098,7 +2108,7 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
         inner_radius: None,
     };
     project
-        .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
+        .create_object(ObjectInput::new("dielectric", filling, cylinder("10")))
         .unwrap();
     project
         .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
@@ -2132,7 +2142,8 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
         reflected = reflected.max(r);
         balance = balance.max((r * r + t * t - 1.0).abs());
         let omega = 2.0 / dt * (PI * f * dt).sin();
-        let beta = 2.0 / dz * (omega * dz / (2.0 * C_0)).asin();
+        let speed = C_0 / epsilon_r.parse::<f64>().unwrap().sqrt();
+        let beta = 2.0 / dz * (omega * dz / (2.0 * speed)).asin();
         phase = phase.max((at(1, 0) * Complex::cis(beta * 30e-3)).arg().abs());
     }
     eprintln!(
@@ -2420,6 +2431,18 @@ fn a_coaxial_line_carries_its_tem_mode_past_conformal_walls() {
     // keep their areas, so the conformal line's TEM mode is as exact as the
     // staircase's, and the walls keep the energy.
     let (reflected, balance, phase, residual) = coaxial_line("4");
+    assert!(reflected < 1e-4, "|S11| up to {reflected}");
+    assert!(balance < 1e-4, "|S11|² + |S21|² off by up to {balance}");
+    assert!(phase < 1e-4, "S21's phase off by up to {phase}");
+    assert!(residual < 1e-4, "the energy off by up to {residual}");
+}
+
+#[test]
+fn a_filled_coaxial_line_crosses_its_ports() {
+    // A dielectric up to the faces left the held edges inside the conductors
+    // with another medium on the face than inside, which the ports' check
+    // took for a changing structure.
+    let (reflected, balance, phase, residual) = filled_coaxial_line("4", "2.1");
     assert!(reflected < 1e-4, "|S11| up to {reflected}");
     assert!(balance < 1e-4, "|S11|² + |S21|² off by up to {balance}");
     assert!(phase < 1e-4, "S21's phase off by up to {phase}");

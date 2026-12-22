@@ -52,7 +52,8 @@ pub struct Resonances {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub residual: Option<f64>,
 
-    /// Decaying modes within the band, by frequency.
+    /// Decaying modes within the band, by frequency; a lossless one with a
+    /// decay rate of either sign too small for the fit to tell from 0.
     pub resonances: Vec<Resonance>,
 }
 
@@ -68,6 +69,12 @@ pub const MAX_SAMPLES: usize = 2000;
 
 /// The linear prediction's highest order.
 pub const MAX_ORDER: usize = 60;
+
+/// How far outside the unit circle a root may lie and still be a mode: a
+/// lossless mode's root lies on the circle, and rounding puts it either
+/// side (by some 10⁻¹¹ in a PEC cavity); the extraneous roots outside lie
+/// further out.
+const ON_CIRCLE: f64 = 1e-8;
 
 /// Decaying exponentials fitted to a real signal:
 /// x(t) ≈ 2 Re Σₖ Aₖ e^(σₖ (t − t₀)), each σₖ = −αₖ + j2πfₖ.
@@ -299,8 +306,8 @@ pub fn fit_modes(
     }
 
     // Kumaresan–Tufts: backward linear prediction, solved by truncated SVD.
-    // The modes' roots of 1 − Σ bₖ zᵏ lie inside the unit circle, the
-    // extraneous ones outside.
+    // The modes' roots of 1 − Σ bₖ zᵏ lie inside the unit circle (on it for
+    // a lossless mode), the extraneous ones outside.
     let order = (count / 3).min(MAX_ORDER);
     let rows = count - order;
     let mut matrix = vec![Complex::default(); rows * order];
@@ -314,7 +321,7 @@ pub fn fit_modes(
     polynomial.extend(prediction.iter().map(|&b| b * -1.0));
     let poles: Vec<Complex> = roots(&polynomial)
         .into_iter()
-        .filter(|z| z.abs() < 1.0 && z.abs() > 1e-12)
+        .filter(|z| z.abs() < 1.0 + ON_CIRCLE && z.abs() > 1e-12)
         .collect();
     if poles.is_empty() {
         fit.residual = 1.0;
@@ -637,6 +644,22 @@ mod tests {
             let off = (found.phase.unwrap().rem_euclid(2.0 * PI) - phase).abs();
             assert!(off.min(2.0 * PI - off) < 1e-6, "{found:?} not {phase}");
         }
+    }
+
+    #[test]
+    fn lossless_modes_are_all_found() {
+        // A PEC cavity's probe: undamped modes, whose roots rounding puts
+        // either side of the unit circle.
+        let modes = [(6.24e9, 0.0, 1.0, 0.2), (8.37e9, 0.0, 0.6, 1.0), (9.75e9, 0.0, 0.4, -0.7)];
+        let step = 1.83e-12;
+        let fit = fit_time_signal(&ringing(&modes, step, 16000), 0.0, step, band(5.5e9, 11e9), 0.0).unwrap();
+        assert_eq!(fit.resonances.len(), 3, "{fit:?}");
+        for (found, &(f, _, a, _)) in fit.resonances.iter().zip(&modes) {
+            assert!((found.frequency / f - 1.0).abs() < 1e-9, "{found:?}");
+            assert!(found.decay_rate.abs() < 1e2, "{found:?}");
+            assert!((found.amplitude.unwrap() / a - 1.0).abs() < 1e-6, "{found:?}");
+        }
+        assert!(fit.residual.unwrap() < 1e-6, "{fit:?}");
     }
 
     #[test]
