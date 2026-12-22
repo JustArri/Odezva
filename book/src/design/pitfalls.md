@@ -1021,6 +1021,14 @@ Even so, field lines took 0.3–0.5 s a phase: they are made in a worker,
 the last staying on the view until the next is made, and isosurfaces
 share their corners along grid edges instead of merging vertices.
 
+Isosurfaces still lagged the player by seconds at first: each phase's
+values were worked out on the page's thread and copied over, a map keyed
+by node pairs found shared corners, and only the phase shown was made.
+The worker now holds the field and works out the values, shared corners
+sit in arrays per grid layer and edge direction, two layers kept, and
+the period's other phases are made ahead: about 40 ms a phase instead of
+300–400 ms.
+
 ## A ferrite that lost its edges in a periodic cell
 
 **Symptom.** A ferrite slab filling a periodic unit cell, biased along

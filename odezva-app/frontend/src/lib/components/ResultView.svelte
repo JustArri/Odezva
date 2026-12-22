@@ -68,6 +68,7 @@
     import FieldMap from './FieldMap.svelte';
     import FieldView3D, { type ArrowOptions, type FieldPlane } from './FieldView3D.svelte';
     import ViewPlaceholder from './ViewPlaceholder.svelte';
+    import type { FieldValue } from '$lib/fieldGeometry';
     import { domainRanges } from '$lib/points';
     import {
         fieldSymbol,
@@ -531,15 +532,45 @@
 
     /** The isosurfaces' values over the whole volume, as `values` gives them for a cut, or
      * none while they are off. */
-    function isoValues(values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null): {
+    function isoValues(
+        values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null,
+        reference?: number
+    ): {
         level: number;
         values: () => ArrayLike<number>;
         skip?: (node: number) => boolean;
         key?: string;
+        field?: {
+            fields: ({ data: ArrayLike<number>; complex: boolean } | null)[];
+            value: FieldValue;
+            phases?: ArrayLike<number>;
+            key: string;
+        };
     } | null {
         const source = seriesRefs ? rawFrames : loadedArrays;
         if (!ui.fieldIso.show || planes3dShown.length !== 3 || !source) return null;
+        // A snapshot's field goes to the worker once, which works out each phase's values.
+        const snapshot = result.data.type === 'field_snapshot' && !seriesRefs;
+        const fields = AXES3.map((c) => source[c] ?? null);
+        const field =
+            snapshot && fields.some(Boolean)
+                ? {
+                      fields,
+                      value: {
+                          component: mapShown === 'vector' ? ('magnitude' as const) : mapShown,
+                          part: mapPartShown,
+                          phase: shownPhase,
+                          db:
+                              reference !== undefined
+                                  ? { reference, floor: ui.fieldDbFloor }
+                                  : undefined
+                      },
+                      phases: phaseFrames,
+                      key: `${job.id}:${result.output}:${mapShown}:${mapPartShown}:${reference}:${ui.fieldDbFloor}`
+                  }
+                : undefined;
         return {
+            field,
             level: ui.fieldIso.level,
             // Read only when no surface of this phase is kept.
             values: () => values(source) ?? new Float64Array(),
@@ -2953,7 +2984,7 @@ the domain out along marked, what that means in their tooltip. -->
             valueName={name}
             valueUnit={shown.unit}
             overlay={player ? overlay : undefined}
-            iso={isoValues(shown.planeValues ?? planeValues)}
+            iso={isoValues(shown.planeValues ?? planeValues, shown.reference)}
             fog={fogValues(shown.planeValues ?? planeValues)}
             isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
             streams={streamOptions}
