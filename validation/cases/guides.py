@@ -142,8 +142,8 @@ def c09(uniform=False):
 CASES = {"c08": lambda: (c08(), c08_decay()), "c08_decay": c08_decay, "c09": c09, "c09_uniform": lambda: c09(True)}
 
 
-def coax(name, eps=1.0, sigma=None, f=(2, 12), tube=False):
-    a, b, L = 1.52, 3.5, 30.0
+def coax(name, eps=1.0, sigma=None, f=(2, 12), tube=False, L=30.0):
+    a, b = 1.52, 3.5
     p = oz.Project(name, f=f)
     p.domain(boundaries={"x_min": "electric", "x_max": "electric", "y_min": "electric", "y_max": "electric"})
     wall = p.material("copper", type="lossy_metal", sigma=sigma, mu_r=1) if sigma else 1
@@ -200,35 +200,42 @@ def c10():
         metrics[f"max S11 {label} dB"] = m
         extra[label] = p.id
     # Copper loss from the energy balance: what the walls absorb of what
-    # comes in, with the outer conductor a tube, and cut into a block.
+    # comes in, with the outer conductor a tube, and cut into a block. The
+    # driven mode enters two cells inside its port's face, so the line
+    # before that plane loses nothing of it: the loss per meter is the
+    # difference of a 60 mm and a 30 mm line's, whose ends are alike.
     for label, tube in (("tube", True), ("block with a bore", False)):
-        p, s_out, bal, outs = coax(f"c10 coax copper loss, outer {label}", sigma=5.8e7, f=(8, 12), tube=tube)
-        setups = {n: p.setup(f"{n} cells per radius", "fdtd_3d_gpu",
-                             {"cells_per_radius": n, "cells_per_wavelength": 20, "frequency_points": 201,
-                              "balance_points": 201, "stop": ("choice", "duration"), "duration": 10})
-                  for n in levels_r}
-        p.save()
-        loss = []
-        for n, st in setups.items():
-            job = oz.run(p, st)
-            jobs.append(job.id)
-            f = job.data(bal, "e0m0.frequencies")
-            inc = job.data(bal, "e0m0.incident")
-            mats = job.data(bal, "e0m0.materials")
-            i = int(np.argmin(abs(f - 10e9)))
-            frac = float(mats[:, i].sum() / inc[i])
-            loss.append(-10 * np.log10(1 - frac) / 0.030)
-            print("loss", label, n, job.id, loss[-1])
+        totals = {}
+        for length in (30.0, 60.0):
+            p, s_out, bal, outs = coax(f"c10 coax copper loss, outer {label}, {length:g} mm", sigma=5.8e7,
+                                       f=(8, 12), tube=tube, L=length)
+            setups = {n: p.setup(f"{n} cells per radius", "fdtd_3d_gpu",
+                                 {"cells_per_radius": n, "cells_per_wavelength": 20, "frequency_points": 201,
+                                  "balance_points": 201, "stop": ("choice", "duration"), "duration": 10})
+                      for n in levels_r}
+            p.save()
+            extra[f"loss {label}, {length:g} mm"] = p.id
+            for n, st in setups.items():
+                job = oz.run(p, st)
+                jobs.append(job.id)
+                f = job.data(bal, "e0m0.frequencies")
+                inc = job.data(bal, "e0m0.incident")
+                mats = job.data(bal, "e0m0.materials")
+                i = int(np.argmin(abs(f - 10e9)))
+                frac = float(mats[:, i].sum() / inc[i])
+                totals[length, n] = -10 * np.log10(1 - frac)
+                print("loss", label, length, n, job.id, totals[length, n] / (length * 1e-3))
+        loss = [(totals[60.0, n] - totals[30.0, n]) / 0.030 for n in levels_r]
         ref = A.coax_loss_db_per_m(1.52e-3, 3.5e-3, 5.8e7, 10e9)
         h = [1 / n for n in levels_r]
         m = metric(loss[-1], ref, 0.05 * ref, per_level=loss, h=h)
         m["extrapolated"], m["observed_order"] = oz.richardson(h, loss)
+        m["over 30 mm alone"] = [totals[30.0, n] / 0.030 for n in levels_r]
         metrics[f"copper loss at 10 GHz dB/m, outer {label}"] = m
-        extra[f"loss {label}"] = p.id
     lv = [{"n": n, "job": j, "wall_s": 0, "cells": 0} for n, j in zip(levels_r * 3, jobs)]
     return summarize("c10", metrics, lv[:3], p, "analytic: Z0 = η/(2π) ln(b/a); α = Rs (1/a + 1/b)/(4π Z0)",
                      notes="Z0 from the port's line impedance (voltage path and current loop, V/I) at 10 GHz; "
-                     "loss from the energy balance's wall absorption over 30 mm; runs stop at 10 ns (fields ~10⁻⁶ of "
+                     "loss per meter from the energy balance's wall absorption, a 60 mm line's less a 30 mm line's; runs stop at 10 ns (fields ~10⁻⁶ of "
                      "their peak) because conformal walls through the open faces' PML grow later (see the report); jobs: " + ", ".join(jobs),
                      extra={"projects": extra})
 

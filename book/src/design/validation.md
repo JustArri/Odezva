@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **25 PASS** and **4 FAIL**, one of them (c34) by a reference stricter than its size allows. Ten are
+Of the 52 cases, 29 were run: **26 PASS** and **3 FAIL**, one of them (c34) by a reference stricter than its size allows. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -78,11 +78,14 @@ it was before.
 
 The three most important findings:
 
-1. **Lossy walls at an angle to the grid lost too little** (c10, partly
+1. **Lossy walls at an angle to the grid lost too little** (c10,
    fixed). A copper coax's loss was 0.265 dB/m against 0.340 dB/m. Each H
    component counted only the share of the wall its faces cross, which
    left a copper WR-90 turned 30° 9 % short of the straight one. Fixed,
-   the coax reads 0.304 dB/m; the remaining 11 % on curved walls is open.
+   the coax reads 0.304 dB/m over 30 mm. Most of the remaining 11 % was
+   the case's: the driven wave starts two cells inside each port, so a
+   30 mm line loses over less than 30 mm. Per meter, from a 60 mm and a
+   30 mm line, it reads 0.3295 dB/m (−3.2 %).
 2. **Overlapping solids silently dropped a lossy wall's loss** (c46,
    fixed). A WR-90 made of air cut out of a copper block lost nothing; the
    same guide made of four copper slabs loses 0.103 dB/m (analytic
@@ -111,7 +114,7 @@ the solver's wall-clock seconds over all levels.
 | c07 | Rod εr 36, tan δ 10⁻⁴, in a PEC cylinder: TM010 and Q | file: 1.900919 GHz, Q 10258 | 1.90244 GHz; Q 10261 | +8.0·10⁻⁴ / 5·10⁻³ | – (errors below the fit's scatter) | 751 | PASS |
 | c08 | Straight WR-90, 50 mm: ports, phase, decay below cutoff | analytic | arg S21 at 10 GHz −453.37° vs −453.32°; S11 < −72 dB; decay at 5 GHz 38.54 dB (extrapolated 38.61) vs 38.61 dB from the fields | 0.12° / 1° | 2.0 | 10 | PASS |
 | c09 | WR-90 with a 6 mm εr 4 plug | analytic (mode match of a full plug) | 12 GHz \|S11\| 0.2137 vs 0.2147 (extrapolated 0.2148); with uniform cells 0.2134. Before the fix: 0.2011 graded | −0.0010 / 0.01 (was −0.0136) | 1.9 (graded), 1.7 (uniform) | 25 | PASS |
-| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss 0.304 vs 0.340 dB/m (0.293, 0.306, 0.304 per level). Before the tilt fix: 0.265 | −11 % / 5 % (loss; was −22 %) | 2.7 (Z0) | – | FAIL |
+| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss per meter, a 60 mm line's less a 30 mm line's, 0.3295 vs 0.3403 dB/m (0.3172, 0.3319, 0.3295 per level). Before: 0.265 over 30 mm alone, then 0.304 after the tilt fix | −3.2 % / 5 % (loss; was −22 %) | 2.7 (Z0) | – | PASS |
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
 | c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | the lines in their boxes, quasi-static (see [Setup corrections](#setup-corrections)) | Richardson limits: stripline 57.456 vs 57.378 Ω; microstrip 50.046 vs 49.770 Ω, εeff 3.2726 vs 3.2543 (finest: 55.85, 49.27 Ω, 3.275). Before: finest against the open microstrip's 50.62 Ω, −2.6 % | +0.56 % / 2 % | 0.95 | 1790 | PASS |
@@ -172,21 +175,21 @@ a local change.
    fields are some 10⁻⁶ of their peak.
 2. Fixed: **a surface cut into a conductor** (c46); see
    [Bugs found and fixed](#bugs-found-and-fixed).
-3. **Copper loss on curved walls is about 11 % low** (c10), after the fix
-   for walls at an angle to the grid (see
-   [Bugs found and fixed](#bugs-found-and-fixed)), which took it from
-   0.2648 to 0.3035 dB/m at 16 cells per radius. It still does not
-   converge: 0.2934, 0.3060, 0.3035 dB/m at 4, 8 and 16 cells per radius
-   against 0.3403. A tube and a block with a bore agree to every digit.
-   Flat walls are right whether square to the grid or turned (a copper
-   WR-90 turned 30° absorbs within 0.5 % of the straight one, and both
-   converge to the analytic loss: 0.947 and 0.972 of it at 30 and 60
-   cells per wavelength). A lossy coax with cubic cells instead moves
-   from 12 % low to 17 % high between 40 and 160 cells per wavelength,
-   and more so at the band's low end; stopping later changes nothing, and
-   so does the walls' strip caps. So something on a curved wall depends
-   on the cells' size or shape: suspect the H sampled at a face's middle,
-   which on a curved wall can lie inside the metal.
+3. Resolved: **copper loss on curved walls about 11 % low** (c10). After
+   the fix for walls at an angle to the grid (see
+   [Bugs found and fixed](#bugs-found-and-fixed)) the coax lost 0.2934,
+   0.3060, 0.3035 dB/m over 30 mm at 4, 8 and 16 cells per radius,
+   against 0.3403. The driven mode enters through a plane two cells
+   inside its port's face, so the line before that plane loses nothing of
+   it: a 60 mm line's loss less a 30 mm line's leaves 0.0774 dB (2.4 mm)
+   missing at both lengths, two cells of 1.25 mm, and 1.0 mm at cells half
+   as long. Per meter from the two lengths the coax loses 0.3172, 0.3319,
+   0.3295 dB/m (−3.2 %); the copper WR-90 the same way 0.1055 against
+   0.1084 dB/m (−2.7 %) at 30 cells per wavelength. The case now measures
+   so (see [Setup corrections](#setup-corrections)). A lossy coax with
+   cubic cells, from earlier, moved from 12 % low to 17 % high between 40
+   and 160 cells per wavelength; that run measured over its full length
+   too, and its spread is not explained.
 4. Fixed: **oblique plane waves through a dielectric in the 2D Bloch
    cell** (c17); see [Bugs found and fixed](#bugs-found-and-fixed).
 5. Fixed: **a feed on an electric domain wall saw a gap** (c27); see
@@ -296,6 +299,11 @@ Where a first setup was wrong, here are its value and the corrected one:
   so the case judges the Richardson limit: stripline 57.456 Ω (+0.14 %),
   microstrip 50.046 Ω (+0.55 %), εeff 3.2726 (+0.56 %). A thin-strip edge
   correction would give second order; none is in the solver.
+- c10: the copper loss per meter is a 60 mm line's less a 30 mm line's
+  (it was one 30 mm line's over 30 mm). The driven mode enters two cells
+  inside each port's face, so the line before that plane loses nothing
+  of it, and the energy balance's loss covers 30 mm less those cells:
+  0.304 dB/m before, 0.3295 now, against 0.3403.
 - c34: fails by the reference, not the solver. 4πa⁴/(3λ²) is the
   trihedral's high-frequency limit; at a finite edge its plates' and
   edges' terms, of order λ/a, beat with it. The solver's value at 5λ is
