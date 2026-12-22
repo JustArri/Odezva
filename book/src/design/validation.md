@@ -148,7 +148,7 @@ the solver's wall-clock seconds over all levels.
 | c41 | Plate capacitor and wire loop, 1 kHz–1 GHz | 17.71 pF, 38.64 nH | – | – | – | – | BUDGET |
 | c42 | Lumped R, C, L, series and parallel RLC on a 376.73 Ω line | circuit Γ | max \|ΔΓ\| 8.9·10⁻⁴ to 3 GHz; short 7.8·10⁻⁴ nH, open 4.4·10⁻⁴ pF (the stub beyond the sheet) | 8.9·10⁻⁴ / 0.03 | – (one level) | 3 | PASS |
 | c43 | Square spiral on silicon | Tier 3 | – | – | – | – | not run |
-| c44 | MIM capacitor 20 × 20 µm, 0.2 µm | 124.0 fF | – | – | – | – | not run |
+| c44 | MIM capacitor 20 × 20 µm, 0.2 µm, εr 7, fed by a discrete port | ε0 εr A / d = 124.0 fF, plus fringing | C from the port's reactance at 100 GHz 128.33 fF (135.25, 130.85, 128.33 at 4, 8, 16 cells across the gap); flat within 1.2 % over 60–140 GHz | +3.5 % / 5 % | 0.80 | 775 | PASS |
 | c45 | c01 lossless for 10⁶ steps | no drift | mean-square drift −4·10⁻⁶ (Ex), 4.3·10⁻⁴ (Ey), 2·10⁻⁶ (Ez) | 4.3·10⁻⁴ / 10⁻³ | – | 230 | PASS |
 | c46 | Overlapping solids: WR-90 cut out of copper vs four copper slabs | the clean construction | loss 0.10266 vs 0.10266 dB/m, \|S21\| = ½ at 6.55509 vs 6.55509 GHz, at subpixel 4 and 1. Before the fix: loss 0 (subpixel 4), 0.0909 and 6.2851 GHz (subpixel 1) | 0 / 0.5 % (was −100 %) | – (one level) | 197 | PASS |
 | c47 | Air coax 50–25–50 Ω, 30 mm middle | TEM sections from the radii | \|S11\| 0.6000, 0.5963 vs 0.6003 at 2.50, 7.49 GHz; passive, reciprocal | −0.004 / 0.02 | 2.7 | 1100 | PASS |
