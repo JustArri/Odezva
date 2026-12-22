@@ -1058,14 +1058,17 @@
             (result.data.type === 'field_snapshot' || result.data.type === 'field_series')
     );
 
-    /** The phase arrows show a snapshot at, degrees. */
-    const arrowPhase = $derived(
-        mapPartShown === 'phase'
-            ? (phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)] ?? 0)
-            : mapPartShown === 'im'
-              ? -90
-              : 0
+    /** Whether the view offers arrows or field lines, which draw the whole vector. */
+    const vectorsOffered = $derived(
+        (result.data.type === 'field_snapshot' || result.data.type === 'field_series') &&
+            (shows3d || !!surfaceGrid)
     );
+    /** Whether arrows or field lines show, which keep the player while Peak or RMS shows. */
+    const vectorsActive = $derived(
+        vectorsOffered && (arrowsShown || (ui.fieldStreams.show && shows3d))
+    );
+    /** The phase arrows and field lines show a snapshot at, degrees: the player's. */
+    const arrowPhase = $derived(phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)] ?? 0);
 
     /** The real field's components on a cut, at the instant arrows show. */
     function arrowVectors(cut: Record<string, NpyArray>): Partial<Record<Axis3, Float64Array>> {
@@ -1123,7 +1126,7 @@
         return {
             fields,
             phase: snapshot ? arrowPhase : 0,
-            phases: snapshot && mapPartShown === 'phase' ? phaseFrames : undefined,
+            phases: snapshot ? phaseFrames : undefined,
             skip: inConductor,
             count: ui.fieldStreams.count,
             key: snapshot ? `${job.id}:${result.output}` : undefined
@@ -1590,7 +1593,7 @@
                     title,
                     heading,
                     (cut) => mapValues(cut, mapShown, mapPartShown),
-                    null
+                    vectorsActive ? player : null
                 )}
             {/if}
             <!-- One player for every part: moving it shows the field at that instant. -->
@@ -1779,7 +1782,7 @@
                 `At ${formatNumber(data.frequency / units.frequency.scale)} ${units.frequency.name}`,
                 heading,
                 null,
-                player
+                part === 'phase' ? player : null
             )}
             {#snippet player()}
                 <Playback
@@ -2853,23 +2856,23 @@ the domain out along marked, what that means in their tooltip. -->
                 </dl>
             </SideCard>
         {/if}
-        {#if heading}
-            <!-- What of it shows, as aligned rows. -->
-            <SideCard name="shows" title={downloadsAside && parameters.length ? 'Quantity' : title}>
-                <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
-                    {@render heading()}
-                </dl>
+        {#if heading || normals.length}
+            <!-- What value shows, and everything that draws it: planes, isosurfaces, fog. -->
+            <SideCard name="value" title={downloadsAside && parameters.length ? 'Value' : title}>
+                {#if heading}
+                    <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
+                        {@render heading()}
+                    </dl>
+                {/if}
+                {#if normals.length}
+                    {@render cuttingPlane()}
+                {/if}
             </SideCard>
         {/if}
-        {#if normals.length}
-            <SideCard name="view" title="View">
-                {@render cuttingPlane()}
-            </SideCard>
-        {:else if surfaceGrid && (result.data.type === 'field_snapshot' || result.data.type === 'field_series')}
-            <SideCard name="view" title="View">
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                    {@render arrowControls()}
-                </div>
+        {#if vectorsOffered}
+            <!-- What draws the whole vector, which Shows and Time leave alone. -->
+            <SideCard name="vectors" title="Vectors">
+                {@render vectorDisplays()}
             </SideCard>
         {/if}
         <SideCard name="display" title="Display">
@@ -2985,6 +2988,57 @@ the domain out along marked, what that means in their tooltip. -->
                     : null} />
         </div>
     {/if}
+{/snippet}
+
+{#snippet vectorDisplays()}
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <p class="text-faint w-full">
+            {result.data.type === 'field_series'
+                ? 'The whole field at the frame shown, whatever Shows picks.'
+                : "The whole field at the player's instant, whatever Shows and Time pick."}
+        </p>
+        {@render arrowControls()}
+        {#if shows3d}
+            <!-- Lines along the field, at the instant shown, through the volume. -->
+            {#if planes3dShown.length === 3}
+                {@const streams = ui.fieldStreams}
+                <div
+                    class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
+                    role="group"
+                    aria-label="Field lines">
+                    <label
+                        class="flex items-center gap-1.5"
+                        title="Lines along the field at the instant shown, from where it is strongest, colored by strength">
+                        <input
+                            type="checkbox"
+                            class="accent-(--c-accent)"
+                            checked={streams.show}
+                            onchange={(event) =>
+                                (ui.fieldStreams = {
+                                    ...streams,
+                                    show: event.currentTarget.checked
+                                })} />
+                        Field lines
+                    </label>
+                    <select
+                        class="control h-7 w-auto py-0 text-xs"
+                        aria-label="How many field lines"
+                        title="How many lines at most"
+                        disabled={!streams.show}
+                        value={streams.count}
+                        onchange={(event) =>
+                            (ui.fieldStreams = {
+                                ...streams,
+                                count: Number(event.currentTarget.value)
+                            })}>
+                        {#each [10, 20, 40, 80, 160] as n (n)}
+                            <option value={n}>{n} lines</option>
+                        {/each}
+                    </select>
+                </div>
+            {/if}
+        {/if}
+    </div>
 {/snippet}
 
 {#snippet arrowControls()}
@@ -3137,7 +3191,6 @@ the domain out along marked, what that means in their tooltip. -->
                 {/each}
             </div>
             {#if result.data.type === 'field_snapshot' || result.data.type === 'field_series'}
-                {@render arrowControls()}
                 <!-- Where the shown value reaches a level, through the whole volume. -->
                 {#if planes3dShown.length === 3}
                     {@const iso = ui.fieldIso}
@@ -3209,44 +3262,6 @@ the domain out along marked, what that means in their tooltip. -->
                             value={fog.density}
                             disabled={!fog.show}
                             onchange={(density) => (ui.fieldFog = { ...fog, density })} />
-                    </div>
-                {/if}
-                <!-- Lines along the field, at the instant shown, through the volume. -->
-                {#if planes3dShown.length === 3}
-                    {@const streams = ui.fieldStreams}
-                    <div
-                        class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
-                        role="group"
-                        aria-label="Field lines">
-                        <label
-                            class="flex items-center gap-1.5"
-                            title="Lines along the field at the instant shown, from where it is strongest, colored by strength">
-                            <input
-                                type="checkbox"
-                                class="accent-(--c-accent)"
-                                checked={streams.show}
-                                onchange={(event) =>
-                                    (ui.fieldStreams = {
-                                        ...streams,
-                                        show: event.currentTarget.checked
-                                    })} />
-                            Field lines
-                        </label>
-                        <select
-                            class="control h-7 w-auto py-0 text-xs"
-                            aria-label="How many field lines"
-                            title="How many lines at most"
-                            disabled={!streams.show}
-                            value={streams.count}
-                            onchange={(event) =>
-                                (ui.fieldStreams = {
-                                    ...streams,
-                                    count: Number(event.currentTarget.value)
-                                })}>
-                            {#each [10, 20, 40, 80, 160] as n (n)}
-                                <option value={n}>{n} lines</option>
-                            {/each}
-                        </select>
                     </div>
                 {/if}
             {/if}

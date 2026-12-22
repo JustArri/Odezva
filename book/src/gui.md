@@ -361,7 +361,8 @@ with a color bar and the value under the mouse below it:
   Signed values take a blue–red scale about zero, the others a blue one
   from zero.
 - **Peak** and **RMS** show the largest value and the root-mean-square
-  over one period, without picking a phase, and have no player. For the
+  over one period, without picking a phase, and have no player unless
+  arrows or field lines show. For the
   magnitude, with
   E⃗ = a⃗ + jb⃗, |E⃗(t)|² swings about (a⃗·a⃗ + b⃗·b⃗)/2 by
   √(((a⃗·a⃗ − b⃗·b⃗)/2)² + (a⃗·b⃗)²). |Ê⃗| itself is √2 times the RMS. A
@@ -419,8 +420,10 @@ with a color bar and the value under the mouse below it:
   (conductors) let the pointer through to the plane behind. While the
   field plays, the readout follows it.
 - **Arrows** (3D view, field monitors) show the field's direction at the
-  instant shown: the player's, which stays where it was left while
-  **Peak** or **RMS** shows, or the series' frame.
+  instant shown: the player's, or the series' frame. They and field
+  lines always draw the whole vector, whatever **Shows** and **Time**
+  pick, so they have a card of their own, **Vectors**, and keep the
+  player while **Peak** or **RMS** colors the planes.
   - **In the volume** (the default, as in CST) stands them on a lattice
     through the whole volume, colored by strength. With no plane shown,
     the color scale is theirs, |E⃗| at that phase.
@@ -557,9 +560,11 @@ together when taller than the view, with a thin bar that shows only
 while the pointer is over them, as in
 Blender's side panels: the first, titled with what the result is (such
 as **Field at 5 GHz**), lists its quantity, frequency and region;
-**Quantity** what shows of it (**Shows**) and when (**Time**), in
-aligned rows; then **View**, **Display** and **Data and downloads**. The
-first and the last are closed at first; each
+**Value** picks what value shows (**Shows**) and when (**Time**), and
+holds everything that draws it: **Cut** or **3D** with the planes, the
+isosurface and fog; **Vectors** holds arrows and field lines, which draw
+the whole vector instead; then **Display** and **Data and downloads**.
+The first and the last are closed at first; each
 card stays open or folded as last left. The player lies over the view's
 bottom edge, as on a video: the slider across, the buttons and the
 instant below it, hidden while playing unless the pointer is over the
