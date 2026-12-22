@@ -285,6 +285,13 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   The solver now keeps the attempt with the largest Ritz values, then the
   smallest residual; the empty cell passes both polarizations within
   6·10⁻⁴.
+- **A GPU binding past the device's limit aborted the solver**
+  (`odezva-solvers-3d`, `fdtd_3d/gpu.rs`). The size check covered the
+  fields, the PML and the gathered reads, not the other bindings; a
+  substrate with a loss tangent at fine cells put 569 MB of general
+  points in one binding against the RTX 3090's 512 MiB, and wgpu took
+  the validation error as fatal. Found by c28. Every binding is now
+  checked first, and the run fails naming the one too large.
 
 ## Setup corrections
 

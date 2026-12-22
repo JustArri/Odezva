@@ -6472,3 +6472,21 @@ fn a_periodic_cell_finds_its_tem_pair_at_any_mesh() {
     eprintln!("the patch's power off by up to {lost:.2e}");
     assert!(lost < 0.01, "the patch's power off by up to {lost}");
 }
+
+#[test]
+fn a_binding_larger_than_the_gpu_takes_fails_the_run_with_its_name() {
+    // A lossy substrate's general points once took 569 MB in one binding
+    // against the GPU's 512 MiB, and wgpu aborted the solver process.
+    let most = 512 << 20;
+    assert!(super::gpu::bindings_fit(&[("table", 1 << 20), ("walls", most)], most, "GPU").is_ok());
+    let error = super::gpu::bindings_fit(
+        &[("table", 1 << 20), ("general points", 569_109_888)],
+        most,
+        "RTX",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("general points") && error.contains("542 MB") && error.contains("512 MB"),
+        "{error}"
+    );
+}

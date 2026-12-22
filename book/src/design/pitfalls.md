@@ -1315,3 +1315,21 @@ largest Ritz values of (A − σ)⁻¹ (which never exceed the values they tend
 to, so the largest are the nearest the shift), then the smallest residual.
 Guarded by `a_periodic_cell_finds_its_tem_pair_at_any_mesh`.
 
+## A GPU binding past the device's limit that aborted the solver
+
+**Symptom.** A probe-fed patch on a substrate with a loss tangent, at
+0.1 mm cells on the patch, ended "the solver process ended without a
+result: exit status: 134"; the runtime's log held a wgpu validation
+error, "Buffer binding 16 range 569109888 exceeds
+`max_*_buffer_binding_size` limit 536870912".
+
+**Cause.** The GPU solver checked the fields, the PML and the gathered
+reads against the device's binding limit, but not its other bindings.
+Every point of a dispersive material is a general point of 12 words, so a
+lossy substrate's general points can be the largest binding of all; wgpu
+handles a validation error as fatal and aborts.
+
+**Fix.** Every binding is checked against the limit before the bind
+groups are made, and the run fails with the binding's name and size.
+Guarded by `a_binding_larger_than_the_gpu_takes_fails_the_run_with_its_name`.
+
