@@ -98,6 +98,42 @@ def c34():
            f"{th:.2f}°, φ = 45°).", LEVELS)
 
 
+def c34_sweep(sizes=(3, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6, 7, 8, 9, 10, 12, 15), cells=10):
+    """c34's trihedral at edges of 3λ to 15λ, at 10 cells per wavelength
+    (5λ moves by 0.02 dB from 10 to 40): how far the backscatter ripples
+    about the high-frequency limit, which its edges' terms, of order λ/a,
+    make it do."""
+    lam = A.C0 / 10e9 * 1e3
+    th = float(np.degrees(np.arccos(1 / np.sqrt(3))))
+    rows = []
+    for size in sizes:
+        a = size * lam
+        p = oz.Project(f"c34 trihedral {size:g}λ, size sweep", f=(9, 11))
+        p.box("air", (-10, -10, -10), (a + 10, a + 10, a + 10), 0)
+        for axis, axes in (("x", "yz"), ("y", "xz"), ("z", "xy")):
+            pts = [oz.pt(0, 0, axes=axes), oz.pt(a, 0, axes=axes), oz.pt(0, a, axes=axes)]
+            p.node({"name": f"face across {axis}", "kind": "sheet", "axis": axis, "at": "0", "material": 1,
+                    "profile": {"type": "polygon", "points": pts}})
+        p.excitation("plane wave", {"type": "plane_wave", "direction": {"theta": oz.s(180 - th), "phi": "225"},
+                                    "polarization": {"angle": "0"}, "amplitude": "1"})
+        ff = p.output("far field", {"type": "far_field", "frequency": "10"})
+        st = p.setup(f"{cells:g} cells per wavelength", "fdtd_3d_gpu", {"cells_per_wavelength": cells})
+        p.save()
+        job = oz.run(p, st)
+        d = next(i for i in job.results()["outputs"] if i["output"] == ff)["data"]
+        t, ph = job.data(ff, d["theta"]["dataset"]), job.data(ff, d["phi"]["dataset"])
+        et, ep = job.data(ff, d["e_theta"]["dataset"]), job.data(ff, d["e_phi"]["dataset"])
+        sig = 4 * np.pi * (abs(et) ** 2 + abs(ep) ** 2) / (lam * 1e-3) ** 2
+        i, j = int(np.argmin(abs(np.degrees(t) - th))), int(np.argmin(abs(np.degrees(ph) - 45)))
+        go = A.trihedral_rcs_db(a * 1e-3, 10e9)
+        rcs = float(10 * np.log10(sig[i, j]))
+        rows.append({"edge_wavelengths": size, "job": job.id, "project": p.id, "wall_s": job.wall,
+                     "rcs_dB": rcs, "go_dB": go, "over_go_dB": rcs - go})
+        print("c34 sweep", size, job.id, round(rcs - go, 3))
+    oz.save_result("c34_sweep", {"status": "INFO", "levels": rows, "runtime_s": sum(r["wall_s"] for r in rows),
+                                 "notes": "backscatter on the axis over the high-frequency limit, per edge"})
+
+
 def c45():
     """The c01 box with one source, run for 10⁶ steps: the field's mean
     square over the first and last tenth after the pulse must agree."""
@@ -220,4 +256,4 @@ def c52():
 
 if __name__ == "__main__":
     for c in sys.argv[1:]:
-        {"c33": c33, "c34": c34, "c45": c45, "c47": c47, "c52": c52}[c]()
+        {"c33": c33, "c34": c34, "c34_sweep": c34_sweep, "c45": c45, "c47": c47, "c52": c52}[c]()

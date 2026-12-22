@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **25 PASS** and **4 FAIL**. Ten are
+Of the 52 cases, 29 were run: **25 PASS** and **4 FAIL**, one of them (c34) by a reference stricter than its size allows. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -135,7 +135,7 @@ the solver's wall-clock seconds over all levels.
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
 | c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.3 dB (worst PEC ka 3 −0.27 dB); Qsca at ka 1 1.998 vs 2.036 (PEC), 0.799 vs 0.797; errors not shrinking from 30 to 60 cells per wavelength at several ka | −0.27 / 0.3 dB | none | 1650 | FAIL |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
-| c34 | Trihedral, edge 5λ | high-frequency limit | 35.72 vs 34.18 dB re λ² (35.73, 35.74, 35.72 per level) | +1.54 / 1.5 dB | – (flat) | 971 | FAIL |
+| c34 | Trihedral, edge 5λ | high-frequency limit | 35.72 vs 34.18 dB re λ² (35.73, 35.74, 35.72 per level); over 3λ–15λ the backscatter ripples ±1.6 dB about the limit, +0.13 dB on average (see [Setup corrections](#setup-corrections)) | +1.54 / 1.5 dB | – (flat) | 971 | FAIL (reference) |
 | c35 | NASA almond, ogive | EMCC data | – | – | – | – | NO_REFERENCE |
 | c36 | Deep open cavity | published or cross-solver | – | – | – | – | NO_REFERENCE |
 | c37 | 8 periods of quarter-wave layers | transfer matrix | −0.802, −2.502, −42.133 vs −0.803, −2.502, −42.144 dB | 0.011 / 0.5 dB | at the 0.01 dB floor | 3 | PASS |
@@ -296,6 +296,18 @@ Where a first setup was wrong, here are its value and the corrected one:
   so the case judges the Richardson limit: stripline 57.456 Ω (+0.14 %),
   microstrip 50.046 Ω (+0.55 %), εeff 3.2726 (+0.56 %). A thin-strip edge
   correction would give second order; none is in the solver.
+- c34: fails by the reference, not the solver. 4πa⁴/(3λ²) is the
+  trihedral's high-frequency limit; at a finite edge its plates' and
+  edges' terms, of order λ/a, beat with it. The solver's value at 5λ is
+  converged (35.73, 35.74, 35.72 dB at 10, 20 and 40 cells per
+  wavelength). Swept over edges of 3λ to 15λ at 10 cells per wavelength
+  (`python3 validation/cases/tier2.py c34_sweep`), the backscatter on
+  the axis ripples about the limit by up to ±1.6 dB at 4λ–6λ (+1.25 at
+  4λ, −1.62 at 4.5λ, +1.55 at 5λ, −0.68 at 5.5λ, +1.36 at 5.75λ), ±1.1 dB
+  at 8λ and within ±0.5 dB at 9λ–15λ, +0.13 dB on average: it converges
+  on the limit as the trihedral grows. 5λ sits near a crest. Judging a
+  single 5λ size against the limit needs a tolerance of some 2 dB, or an
+  exact reference (a method of moments) at 5λ.
 
 ## Not run, and why
 
