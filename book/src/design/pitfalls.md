@@ -1179,3 +1179,23 @@ cells per wavelength, its errors shrinking as the cells do. It still
 keeps the guided modes below cutoff and a grating's evanescent orders in
 hand. Guarded by
 `an_oblique_slab_in_a_bloch_cell_stays_right_at_steep_angles_and_fine_cells`.
+
+## A wire's foot the domain left a gap under
+
+**Symptom.** In the validation's monopole (`c27`), a thin wire standing on
+an electric z_min with no padding, fed across its lowest 1 mm, had the
+right pattern (3.016 dB over the dipole, 3.010 by its image) but no
+resonance: at the dipole's resonance it read −50, −174 and −500 Ω of
+reactance at 20, 40 and 80 cells per wavelength, against 0. The same
+wire on a PEC block resonated as the dipole.
+
+**Cause.** The domain's box took each wire's points widened by its
+radius on every side, its ends too, so the domain, and the electric wall
+with it, began 0.5 mm below the wire's foot. The feed met the wall
+across that gap: a series capacitance whose reactance grew as the cells
+shrank.
+
+**Fix.** A thin wire is its path, with no caps: each run widens the box
+by the radius across it only, so a wire on a domain face keeps its foot
+on the face. Guarded by
+`a_wire_monopole_on_an_electric_face_resonates_as_its_dipole`.

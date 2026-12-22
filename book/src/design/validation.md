@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **21 PASS** and **8 FAIL**. Ten are
+Of the 52 cases, 29 were run: **22 PASS** and **7 FAIL**. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -128,7 +128,7 @@ the solver's wall-clock seconds over all levels.
 | c24 | Short current element I·l 1 mA·m along x, y, z and a diagonal | analytic | z: 4.38951 vs 4.38953 mW, 1.7610 vs 1.7609 dBi; worst: near vs far power 0.10 % (y) | 0.1 % / 1 % | – (all levels within 0.1 %) | 1100 | PASS |
 | c25 | c24 at ¼ and ⅛ λ from the PML | c24 centered | power change +0.011 % (¼ λ), −0.002 % (⅛ λ); directivity +0.14 %, +0.11 % | 0.14 % / 2 % | – | 749 | PASS |
 | c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges | 0.976 GHz, R 72.5 Ω, 2.138 dBi, realized gain within 0.023 dB of D × efficiency × mismatch; resonance not converged (0.941, 0.959, 0.976 GHz) | in range; not converging | – | 782 | FAIL |
-| c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | +3.016 dB over c26 (3.010); impedance at c26's resonance 13.6 − j500 Ω vs 36.2 Ω, reactance growing with refinement | −14 / 0.02 (X over ½R) | – | 801 | FAIL |
+| c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.27 + j0.12 Ω vs 36.25 Ω (half c26's R, 80 cells per wavelength); resonances 0.941, 0.959, 0.976 GHz as c26's; +3.009 dB over c26 (3.010). Before the fix: 13.6 − j500 Ω, no resonance | 0.0034 / 0.02 (was −14) | – | 7 | PASS |
 | c28 | Probe-fed patch | design formulas | – | – | – | – | not run |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
 | c30 | Axial helix | axial ratio, handedness | – | – | – | – | not run |
@@ -183,13 +183,8 @@ a local change.
    tangential H enters the surface-impedance loss on a curved wall.
 4. Fixed: **oblique plane waves through a dielectric in the 2D Bloch
    cell** (c17); see [Bugs found and fixed](#bugs-found-and-fixed).
-5. **A port or feed on an electric domain wall sees a gap** (c27). A
-   monopole on an infinite PEC face has the right pattern (+3.016 dB over
-   the dipole, image theory +3.010). But its input reactance at the
-   dipole's resonance is −50, −174 and −500 Ω at 20, 40 and 80 cells per
-   wavelength, against 0. A reactance that grows as the cells shrink acts
-   like a series gap about one cell wide between the wall and the wire's
-   end or the port's first edge.
+5. Fixed: **a feed on an electric domain wall saw a gap** (c27); see
+   [Bugs found and fixed](#bugs-found-and-fixed).
 6. **Graded cells across a dielectric make convergence first order**
    (c09). The default mesh grades from the plug's fine cells to the air's,
    and the plug converges at order 1.2, missing 12 GHz \|S11\| by 0.014.
@@ -229,6 +224,11 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   Bloch run's PML from growing rose with 1/h and reflected waves that
   crossed it steeply. Found by c17: 63.4° TM |R| 0.335 against 0 before,
   0.0015 now.
+- **A wire's foot the domain left a gap under** (`odezva-core`,
+  `data/model.rs`). The domain's box widened a thin wire by its radius
+  past its ends, so an electric z_min with no padding lay 0.5 mm below a
+  wire standing on it. Found by c27: 13.6 − j500 Ω against 36.2 Ω
+  before, 36.27 + j0.12 Ω now.
 
 ## Setup corrections
 
@@ -291,12 +291,11 @@ with PEC cavities (staircased, conformal and turned), flat lossy-metal
 walls, a loss-tangent dielectric, waveguide ports (rectangular, coaxial,
 filled), the port mode solver, current sources, far fields and the energy
 balance's face fluxes, plane waves on PEC sheets, discrete ports on thin
-wires, overlapping solids (c46), the 2D Bloch cell at oblique incidence
-(c17), and long-run stability.
+wires and on an electric domain wall (c27), overlapping solids (c46),
+the 2D Bloch cell at oblique incidence (c17), and long-run stability.
 
 Exercised only by failing cases: curved lossy walls (c10), strip-line
-line impedances (c13), feeds on an electric domain wall (c27), plane waves on dielectric
-spheres (c32, c52).
+line impedances (c13), plane waves on dielectric spheres (c32, c52).
 
 Not exercised by any case: the 3D CPU solver on its own (all 3D runs used
 `fdtd_3d_gpu`), ferrites, nonlinear and
