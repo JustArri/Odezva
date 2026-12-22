@@ -583,7 +583,10 @@
 
     /** The value as fog through the whole volume, as `values` gives it for a cut, or none
      * while it is off. */
-    function fogValues(values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null): {
+    function fogValues(
+        values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null,
+        db: boolean
+    ): {
         density: number;
         from: number;
         values: () => ArrayLike<number>;
@@ -594,7 +597,7 @@
         if (!ui.fieldFog.show || planes3dShown.length !== 3 || !source) return null;
         return {
             density: ui.fieldFog.density,
-            from: ui.fieldFog.from,
+            from: db ? ui.fieldFog.fromDb : ui.fieldFog.from,
             values: () => values(source) ?? new Float64Array(),
             skip: inConductor,
             key: snapshotKey(
@@ -2898,7 +2901,7 @@ the domain out along marked, what that means in their tooltip. -->
                     </dl>
                 {/if}
                 {#if normals.length}
-                    {@render cuttingPlane()}
+                    {@render cuttingPlane(shown.reference !== undefined)}
                 {/if}
             </SideCard>
         {/if}
@@ -2987,7 +2990,7 @@ the domain out along marked, what that means in their tooltip. -->
             valueUnit={shown.unit}
             overlay={player ? overlay : undefined}
             iso={isoValues(shown.planeValues ?? planeValues, shown.reference)}
-            fog={fogValues(shown.planeValues ?? planeValues)}
+            fog={fogValues(shown.planeValues ?? planeValues, shown.reference !== undefined)}
             isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
             streams={streamOptions}
             {panel}
@@ -3161,7 +3164,7 @@ the domain out along marked, what that means in their tooltip. -->
     </div>
 {/snippet}
 
-{#snippet cuttingPlane()}
+{#snippet cuttingPlane(db = false)}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-label="Cutting plane">
         {#if shows3d}
             <!-- One row per plane, aligned: its switch, its position along its normal, and where it is. -->
@@ -3299,14 +3302,17 @@ the domain out along marked, what that means in their tooltip. -->
                             onchange={(density) => (ui.fieldFog = { ...fog, density })} />
                         <DragNumber
                             label="Where the fog starts"
-                            title="Where the fog starts, as a share of the color range: weaker values stay clear. Drag, click to type, or scroll"
+                            title={`Where the fog starts, as a share of the color range: weaker values stay clear. ${db ? 'This start is for dB scales, where weak fields take much of the range; linear scales keep their own' : 'This start is for linear scales; dB scales keep their own'}. Drag, click to type, or scroll`}
                             prefix="from "
-                            suffix=" %"
+                            suffix={db ? ' % (dB)' : ' %'}
                             min={0}
                             max={95}
-                            value={Math.round(fog.from * 100)}
+                            value={Math.round((db ? fog.fromDb : fog.from) * 100)}
                             disabled={!fog.show}
-                            onchange={(from) => (ui.fieldFog = { ...fog, from: from / 100 })} />
+                            onchange={(from) =>
+                                (ui.fieldFog = db
+                                    ? { ...fog, fromDb: from / 100 }
+                                    : { ...fog, from: from / 100 })} />
                     </div>
                 {/if}
             {/if}
