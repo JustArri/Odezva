@@ -1,12 +1,20 @@
 import type {
     Encoding,
     ExcitationInfo,
+    ExpressionValue,
     MonitorField,
     OutputKindExprInfo,
     ProbeField,
     Units
 } from '$lib/generated/runtime/models';
-import { frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
+import { constant } from '$lib/geometry';
+import { formatNumber, frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
+
+/** A field as results show it: its value, as a job's snapshot fixes it, else as written. */
+function shown(field: { expression: string; value?: ExpressionValue }): string {
+    const value = field.value ? constant(field.value) : null;
+    return value === null ? field.expression : formatNumber(value);
+}
 
 export const probeFields: Record<ProbeField, string> = { e: 'E', h: 'H' };
 /** A field monitor's precision. */
@@ -48,20 +56,26 @@ export const fieldSymbols: Partial<Record<MonitorField, string>> = {
 export interface Parameter {
     label: string;
     value: string;
-    /** What the reader should know of it, marked where it shows. */
-    warning?: string;
+    /** A region's ends per axis, as written, shown as a table, with their unit. */
+    rows?: { axis: 'x' | 'y' | 'z'; from: string; to: string }[];
+    unit?: string;
 }
 
-type Coordinates = {
-    x?: { expression: string } | null;
-    y?: { expression: string } | null;
-    z?: { expression: string } | null;
-};
+/** A region's ends per axis it has. */
+function regionRows(min: Coordinates, max: Coordinates): Parameter['rows'] {
+    return (['x', 'y', 'z'] as const).flatMap((axis) => {
+        const [from, to] = [min[axis], max[axis]];
+        return from && to ? [{ axis, from: shown(from), to: shown(to) }] : [];
+    });
+}
 
-/** A point's coordinates as written, along the axes it has: `x = 1, z = 2 mm`. */
+type Field = { expression: string; value?: ExpressionValue };
+type Coordinates = { x?: Field | null; y?: Field | null; z?: Field | null };
+
+/** A point's coordinates along the axes it has: `x = 1, z = 2 mm`. */
 export function pointText(point: Coordinates, unit: string): string {
     const parts = (['x', 'y', 'z'] as const).flatMap((axis) =>
-        point[axis] ? [`${axis} = ${point[axis].expression}`] : []
+        point[axis] ? [`${axis} = ${shown(point[axis])}`] : []
     );
     return `${parts.join(', ')} ${unit}`;
 }
@@ -70,13 +84,17 @@ export function pointText(point: Coordinates, unit: string): string {
 export function regionText(min: Coordinates, max: Coordinates, unit: string): string {
     const parts = (['x', 'y', 'z'] as const).flatMap((axis) =>
         min[axis] && max[axis]
-            ? [`${axis} = ${min[axis].expression} to ${max[axis].expression}`]
+            ? [
+                  shown(min[axis]) === shown(max[axis])
+                      ? `${axis} = ${shown(min[axis])}`
+                      : `${axis} = ${shown(min[axis])} to ${shown(max[axis])}`
+              ]
             : []
     );
     return `${parts.join(', ')} ${unit}`;
 }
 
-/** An output's parameters as written, for showing next to its results. */
+/** An output's parameters, for showing next to its results: values where they are known. */
 export function outputParameters(
     kind: OutputKindExprInfo,
     units: Units,
@@ -96,20 +114,23 @@ export function outputParameters(
             ];
         case 'current':
             return [
-                { label: 'Around', value: regionText(kind.region.min, kind.region.max, length) }
+                {
+                    label: 'Around',
+                    value: regionText(kind.region.min, kind.region.max, length),
+                    rows: regionRows(kind.region.min, kind.region.max),
+                    unit: length
+                }
             ];
         case 'field_monitor': {
             const at = kind.at;
             const sampling =
                 at.type === 'frequency'
-                    ? `at ${at.frequency.expression} ${frequencyUnits[units.frequency]}`
-                    : `${at.start.expression} ${timeUnits[units.time]} to ` +
+                    ? `at ${shown(at.frequency)} ${frequencyUnits[units.frequency]}`
+                    : `${shown(at.start)} ${timeUnits[units.time]} to ` +
                       (at.end
-                          ? `${at.end.expression} ${timeUnits[units.time]}`
+                          ? `${shown(at.end)} ${timeUnits[units.time]}`
                           : 'the end of the run') +
-                      (at.every
-                          ? `, every ${at.every.expression} time steps`
-                          : ', automatic spacing');
+                      (at.every ? `, every ${shown(at.every)} time steps` : ', automatic spacing');
             const surface = surfaceFields.has(kind.field);
             const region = kind.region
                 ? (surface ? 'conductors in ' : '') +
@@ -120,7 +141,14 @@ export function outputParameters(
             return [
                 { label: 'Quantity', value: monitorFields[kind.field] },
                 { label: at.type === 'frequency' ? 'Frequency' : 'Times', value: sampling },
-                { label: 'Region', value: region }
+                kind.region
+                    ? {
+                          label: surface ? 'Conductors in' : 'Region',
+                          value: region,
+                          rows: regionRows(kind.region.min, kind.region.max),
+                          unit: length
+                      }
+                    : { label: 'Region', value: region }
             ];
         }
         case 's_parameters': {
@@ -139,7 +167,7 @@ export function outputParameters(
             if (kind.band) {
                 rows.push({
                     label: 'Band',
-                    value: `${kind.band.start.expression} to ${kind.band.end.expression} ${frequencyUnits[units.frequency]}`
+                    value: `${shown(kind.band.start)} to ${shown(kind.band.end)} ${frequencyUnits[units.frequency]}`
                 });
             }
             return rows;
@@ -148,7 +176,7 @@ export function outputParameters(
             return [
                 {
                     label: 'Frequency',
-                    value: `${kind.frequency.expression} ${frequencyUnits[units.frequency]}`
+                    value: `${shown(kind.frequency)} ${frequencyUnits[units.frequency]}`
                 },
                 {
                     label: 'Surface',
@@ -156,7 +184,7 @@ export function outputParameters(
                         ? regionText(kind.region.min, kind.region.max, length)
                         : 'automatic, just inside the open faces'
                 },
-                { label: 'Step', value: `${kind.step?.expression ?? '5'}°` }
+                { label: 'Step', value: `${kind.step ? shown(kind.step) : '5'}°` }
             ];
     }
 }

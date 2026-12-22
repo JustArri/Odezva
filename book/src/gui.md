@@ -171,9 +171,10 @@ discrete ports, sources, field sources and current densities. A new probe,
 element, port or source starts at the middle of the objects' bounding box;
 a monitor region starts as that box, and a current density 1 mm around its
 middle along each axis. A region is a table, an axis to a row, its ends in **From** and
-**To**. A field monitor's rows where the region is less than the whole
-domain (the objects' box and the padding) are marked in amber, with a
-note, as its results will leave the rest of the domain out there. List summaries give points as `z = 3` in 1D and
+**To**. In a field monitor's, an axis whose ends are equal reads "point"
+under its letter: one plane of nodes there. An axis where the region is
+less than the whole domain (the objects' box and the padding) gives the
+domain's span in its tooltip. List summaries give points as `z = 3` in 1D and
 `(x, z)` or `(x, y, z)` otherwise.
 
 ## The 2D workspace
@@ -535,9 +536,10 @@ position field, under a **Planes** switch for all of them (a dash
 when only some are on). They start off, so the view opens on the
 objects, a monitor one node thick too: it has only its own plane, shown
 alone when switched on, named "the monitor's plane", with its position
-fixed. A monitor that records less than the whole domain along an axis
-says so in amber under **Region**, as the rest of the domain is not in its
-results. A
+fixed. A monitor's **Region** shows as the same table of its ends, an
+axis it records a single node along marked "point". A result's
+parameters show the values its job's snapshot fixed, as numbers, not the
+expressions they were written as. A
 map's view runs to the pane's edges, and everything stands over it, as
 in Blender's viewport: the value under the pointer at the top left, the
 color bar with its unit at the left edge, the lettered axes at the
@@ -554,7 +556,8 @@ while the pointer is over them, as in
 Blender's side panels: the first, titled with what the result is (such
 as **Field at 5 GHz**), lists its quantity, frequency and region, then
 what shows of it and which part, in aligned rows; then **View**,
-**Display** and **Data and downloads**, the last closed at first; each
+**Display** and **Data and downloads**. The first and the last are
+closed at first; each
 card stays open or folded as last left. The player lies over the view's
 bottom edge, as on a video: the slider across, the buttons and the
 instant below it, hidden while playing unless the pointer is over the

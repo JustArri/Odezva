@@ -287,11 +287,13 @@
 domain along are marked, as what the monitor records leaves part of the domain out there. -->
 {#snippet regionTable(target: OutputInfo, region: RegionExprInfo, partial = false)}
     {@const domain = partial ? domainRanges(details) : null}
+    {@const ends = (axis: (typeof axes)[number]) => {
+        const [from, to] = [region.min[axis], region.max[axis]];
+        return [from ? constant(from.value) : null, to ? constant(to.value) : null];
+    }}
     {@const limited = axes.filter((axis) => {
         const span = domain?.[axis];
-        const [from, to] = [region.min[axis], region.max[axis]];
-        const low = from ? constant(from.value) : null;
-        const high = to ? constant(to.value) : null;
+        const [low, high] = ends(axis);
         if (!span || low === null || high === null) return false;
         const slack = 1e-6 * Math.max(span[1] - span[0], 1e-30);
         return Math.min(low, high) > span[0] + slack || Math.max(low, high) < span[1] - slack;
@@ -307,17 +309,26 @@ domain along are marked, as what the monitor records leaves part of the domain o
         <tbody>
             {#each axes as axis (axis)}
                 {@const short = limited.includes(axis)}
+                {@const [low, high] = ends(axis)}
+                {@const point =
+                    (low !== null && low === high) ||
+                    (!!region.min[axis] &&
+                        region.min[axis]?.expression.trim() ===
+                            region.max[axis]?.expression.trim())}
                 <tr
-                    class={['border-line border-t', short && 'bg-warn/10']}
+                    class="border-line border-t"
                     title={short && domain?.[axis]
                         ? `Less than the domain along ${axis}, which runs from ${formatNumber(domain[axis][0])} to ${formatNumber(domain[axis][1])} ${units.length}`
                         : undefined}>
-                    <td
-                        class={[
-                            'py-1 pl-1 font-medium',
-                            short ? 'text-warn border-warn border-l-2' : ''
-                        ]}>
+                    <td class={'py-1 pl-1 font-medium'}>
                         {axis}
+                        {#if point}
+                            <span
+                                class="text-faint block text-[10px] font-normal"
+                                title="Equal ends: one plane of nodes along {axis}">
+                                point
+                            </span>
+                        {/if}
                     </td>
                     {#each ['min', 'max'] as const as side (side)}
                         <td class={['py-1', side === 'min' && 'pr-2']}>
@@ -333,12 +344,6 @@ domain along are marked, as what the monitor records leaves part of the domain o
             {/each}
         </tbody>
     </table>
-    {#if limited.length}
-        <p class="text-warn text-xs">
-            Less than the whole domain along {limited.join(', ')}: the results leave out the rest of
-            the simulated domain there.
-        </p>
-    {/if}
 {/snippet}
 
 {#snippet bandSection(target: OutputInfo, band: BandExprInfo | null)}
