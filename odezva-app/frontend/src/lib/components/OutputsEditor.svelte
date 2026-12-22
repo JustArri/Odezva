@@ -13,6 +13,7 @@
         Orders,
         OutputInfo,
         OutputKindString,
+        RegionExprInfo,
         SamplingString
     } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -20,7 +21,14 @@
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
     import { constant } from '$lib/geometry';
-    import { axesOf, boxRegion, middlePoint, pointText, regionText } from '$lib/points';
+    import {
+        axesOf,
+        boxRegion,
+        domainRanges,
+        middlePoint,
+        pointText,
+        regionText
+    } from '$lib/points';
     import { formatNumber, frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import AnchorField from './AnchorField.svelte';
@@ -272,6 +280,64 @@
                 </li>
             {/each}
         </ul>
+    {/if}
+{/snippet}
+
+<!-- A region as a table, an axis to a row. With `partial`, the axes it does not span the whole
+domain along are marked, as what the monitor records leaves part of the domain out there. -->
+{#snippet regionTable(target: OutputInfo, region: RegionExprInfo, partial = false)}
+    {@const domain = partial ? domainRanges(details) : null}
+    {@const limited = axes.filter((axis) => {
+        const span = domain?.[axis];
+        const [from, to] = [region.min[axis], region.max[axis]];
+        const low = from ? constant(from.value) : null;
+        const high = to ? constant(to.value) : null;
+        if (!span || low === null || high === null) return false;
+        const slack = 1e-6 * Math.max(span[1] - span[0], 1e-30);
+        return Math.min(low, high) > span[0] + slack || Math.max(low, high) < span[1] - slack;
+    })}
+    <table class="w-full table-fixed text-xs">
+        <thead>
+            <tr class="text-muted text-left">
+                <th class="w-8 pb-1 font-normal">Axis</th>
+                <th class="pr-2 pb-1 font-normal">From, {units.length}</th>
+                <th class="pb-1 font-normal">To, {units.length}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {#each axes as axis (axis)}
+                {@const short = limited.includes(axis)}
+                <tr
+                    class={['border-line border-t', short && 'bg-warn/10']}
+                    title={short && domain?.[axis]
+                        ? `Less than the domain along ${axis}, which runs from ${formatNumber(domain[axis][0])} to ${formatNumber(domain[axis][1])} ${units.length}`
+                        : undefined}>
+                    <td
+                        class={[
+                            'py-1 pl-1 font-medium',
+                            short ? 'text-warn border-warn border-l-2' : ''
+                        ]}>
+                        {axis}
+                    </td>
+                    {#each ['min', 'max'] as const as side (side)}
+                        <td class={['py-1', side === 'min' && 'pr-2']}>
+                            <ExprInput
+                                name="{side === 'min' ? 'From' : 'To'} {axis}"
+                                unit={units.length}
+                                info={region[side][axis]}
+                                commit={(value) =>
+                                    patchKind(target, ['region', side, axis], value)} />
+                        </td>
+                    {/each}
+                </tr>
+            {/each}
+        </tbody>
+    </table>
+    {#if limited.length}
+        <p class="text-warn text-xs">
+            Less than the whole domain along {limited.join(', ')}: the results leave out the rest of
+            the simulated domain there.
+        </p>
     {/if}
 {/snippet}
 
@@ -553,18 +619,7 @@
                             ? 'along the axis it is flat in, its two ends equal there'
                             : 'along y'}. Its sides lie on the nearest cell centers.
                     </p>
-                    <div class="grid gap-3 {columns}">
-                        {#each ['min', 'max'] as const as side (side)}
-                            {#each axes as axis (axis)}
-                                <ExprInput
-                                    label="{side === 'min' ? 'From' : 'To'} {axis}"
-                                    unit={units.length}
-                                    info={region[side][axis]}
-                                    commit={(value) =>
-                                        patchKind(target, ['region', side, axis], value)} />
-                            {/each}
-                        {/each}
-                    </div>
+                    {@render regionTable(target, region)}
                     {@render bandSection(target, kind.band ?? null)}
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'field_monitor'}
@@ -724,18 +779,7 @@
                     </label>
                     {#if kind.region}
                         {@const region = kind.region}
-                        <div class="grid gap-3 {columns}">
-                            {#each ['min', 'max'] as const as side (side)}
-                                {#each axes as axis (axis)}
-                                    <ExprInput
-                                        label="{side === 'min' ? 'From' : 'To'} {axis}"
-                                        unit={units.length}
-                                        info={region[side][axis]}
-                                        commit={(value) =>
-                                            patchKind(target, ['region', side, axis], value)} />
-                                {/each}
-                            {/each}
-                        </div>
+                        {@render regionTable(target, region, true)}
                         <p class="text-muted text-xs">
                             Along an axis where the region is thinner than a cell, the nearest node
                             is taken: equal ends along every axis record one point.
@@ -806,18 +850,7 @@
                     </label>
                     {#if kind.region}
                         {@const region = kind.region}
-                        <div class="grid gap-3 {columns}">
-                            {#each ['min', 'max'] as const as side (side)}
-                                {#each axes as axis (axis)}
-                                    <ExprInput
-                                        label="{side === 'min' ? 'From' : 'To'} {axis}"
-                                        unit={units.length}
-                                        info={region[side][axis]}
-                                        commit={(value) =>
-                                            patchKind(target, ['region', side, axis], value)} />
-                                {/each}
-                            {/each}
-                        </div>
+                        {@render regionTable(target, region)}
                         <p class="text-muted text-xs">
                             The surface runs on the mesh nodes nearest the region's faces, inside
                             the automatic one. It must enclose every source and scatterer; a face on

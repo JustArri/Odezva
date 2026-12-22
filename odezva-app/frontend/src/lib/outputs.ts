@@ -48,6 +48,8 @@ export const fieldSymbols: Partial<Record<MonitorField, string>> = {
 export interface Parameter {
     label: string;
     value: string;
+    /** What the reader should know of it, marked where it shows. */
+    warning?: string;
 }
 
 type Coordinates = {

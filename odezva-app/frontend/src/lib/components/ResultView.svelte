@@ -67,6 +67,8 @@
     import ComplexChart, { type ComplexCurve, type GoalMark } from './ComplexChart.svelte';
     import FieldMap from './FieldMap.svelte';
     import FieldView3D, { type ArrowOptions, type FieldPlane } from './FieldView3D.svelte';
+    import ViewPlaceholder from './ViewPlaceholder.svelte';
+    import { domainRanges } from '$lib/points';
     import {
         fieldSymbol,
         isMap2d,
@@ -427,7 +429,7 @@
     // inside the volume with the objects.
     const shows3d = $derived(ui.field3d && !!volume && !volumeLine);
     // Each plane's switch, null until switched: planes start off, so the view opens on the
-    // objects, but a monitor one node thick shows its only plane.
+    // objects, a monitor one node thick too.
     let planes3d = $state<Record<Axis3, { on: boolean | null; index: number | null }>>({
         x: { on: null, index: null },
         y: { on: null, index: null },
@@ -438,7 +440,7 @@
     const planes3dShown = $derived(
         volume ? AXES3.filter((axis) => AXES3.every((b, a) => b === axis || volume[a] > 1)) : []
     );
-    const planeOn = (axis: Axis3): boolean => planes3d[axis].on ?? planes3dShown.length === 1;
+    const planeOn = (axis: Axis3): boolean => planes3d[axis].on ?? false;
     const count3d = (axis: Axis3) => (volume ? volume[AXES3.indexOf(axis)] : 1);
     const index3d = (axis: Axis3) =>
         Math.min(
@@ -453,6 +455,35 @@
                   z: scaled(loadedGrid['grid.z'], units.length.scale)
               }
             : null
+    );
+
+    /** The axes along which a volume's nodes leave part of the simulated domain out: a
+     * region less than the domain, or one node thick. */
+    const partialAxes = $derived.by((): Axis3[] => {
+        if (!grid3d) return [];
+        const domain = domainRanges(details);
+        if (!domain) return [];
+        return (['x', 'y', 'z'] as const).filter((axis) => {
+            const span = domain[axis];
+            const nodes = grid3d[axis];
+            const n = nodes.length;
+            if (!span || !n) return false;
+            if (n === 1) return true;
+            // A cell's slack, as the nodes nearest the region's faces are taken.
+            const cell = Math.max(nodes[1] - nodes[0], nodes[n - 1] - nodes[n - 2]);
+            return nodes[0] > span[0] + cell || nodes[n - 1] < span[1] - cell;
+        });
+    });
+    /** The parameters, the region marked when it leaves part of the domain out. */
+    const shownParameters = $derived(
+        parameters.map((parameter) =>
+            parameter.label === 'Region' && partialAxes.length
+                ? {
+                      ...parameter,
+                      warning: `Less than the whole domain along ${partialAxes.join(', ')}: the rest is not recorded`
+                  }
+                : parameter
+        )
     );
 
     /** Values on conductors' surfaces, as triangles; how many. */
@@ -525,7 +556,27 @@
             values: () => values(source) ?? new Float64Array(),
             skip: inConductor,
             key: snapshotKey(
-                `${mapShown}:${mapPartShown}:${ui.fieldDb}:${ui.fieldDbFloor}:${clampTop}`
+                `${mapShown}:${mapPartShown}:${ui.fieldDb}:${ui.fieldDbFloor}:${clampTop}:${clampBottom}`
+            )
+        };
+    }
+
+    /** The value as fog through the whole volume, as `values` gives it for a cut, or none
+     * while it is off. */
+    function fogValues(values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null): {
+        density: number;
+        values: () => ArrayLike<number>;
+        skip?: (node: number) => boolean;
+        key?: string;
+    } | null {
+        const source = seriesRefs ? rawFrames : loadedArrays;
+        if (!ui.fieldFog.show || planes3dShown.length !== 3 || !source) return null;
+        return {
+            density: ui.fieldFog.density,
+            values: () => values(source) ?? new Float64Array(),
+            skip: inConductor,
+            key: snapshotKey(
+                `${mapShown}:${mapPartShown}:${ui.fieldDb}:${ui.fieldDbFloor}:${clampTop}:${clampBottom}`
             )
         };
     }
@@ -803,6 +854,18 @@
     /** Whether the player over a map plays, so it hides unless pointed at. */
     let playerPlaying = $state(false);
     /** Whether the result shows as a map, whose side column then holds the downloads. */
+    /** A map's arrays still loading: an empty view holds its place, laid out as it will be. */
+    const mapPending = $derived(
+        !arrays &&
+            !loadError &&
+            'grid' in result.data &&
+            result.data.grid.type !== 'points' &&
+            (result.data.type === 'field_snapshot' ||
+                result.data.type === 'scalar_snapshot' ||
+                result.data.type === 'field_series' ||
+                result.data.type === 'scalar_series') &&
+            !volumeLine
+    );
     const downloadsAside = $derived(
         !!arrays &&
             (((result.data.type === 'field_snapshot' || result.data.type === 'scalar_snapshot') &&
@@ -847,9 +910,13 @@
     /** The top of maps' color range the user fixed, in the values' unit;
      * null for the values' own. Stronger values saturate. */
     let clampTop = $state<number | null>(null);
+    /** The bottom of a linear magnitude's color range the user fixed; null for zero.
+     * Weaker values take the bottom color. */
+    let clampBottom = $state<number | null>(null);
     $effect(() => {
         void result;
         clampTop = null;
+        clampBottom = null;
     });
 
     type ShownScale = {
@@ -858,7 +925,63 @@
         range: [number, number] | null;
         unit: string;
         diverging: boolean;
+        /** On a dB scale, what 0 dB is, in the values' unit. */
+        reference?: number;
     };
+
+    /** The color bar's handles for a map shown on `scale`; none for whole vectors. */
+    function limitsOf(scale: ShownScale) {
+        if (vectorShown) return null;
+        const db = scale.reference !== undefined;
+        return {
+            fixed: {
+                top: clampTop !== null,
+                bottom: db ? ui.fieldDbFloor !== -40 : clampBottom !== null
+            },
+            bottom: !scale.diverging,
+            onlimit: (edge: 'top' | 'bottom', value: number | null, shown: [number, number]) =>
+                dragLimit(scale, edge, value, shown),
+            onarrows: (edge: 'top' | 'bottom', value: number | null) => {
+                if (edge === 'top') clampTop = value !== null && value > 0 ? value : null;
+                else
+                    ui.fieldDbFloor =
+                        value === null ? -40 : Math.min(-1, Math.max(-200, Math.round(value)));
+            },
+            arrowsFixed: { top: clampTop !== null, bottom: ui.fieldDbFloor !== -40 }
+        };
+    }
+
+    /** Sets an end of the color range dragged on the color bar to `value`, in the scale's
+     * unit (dB on a dB scale), or resets it when null; `shown` is the range shown. */
+    function dragLimit(
+        scale: ShownScale,
+        edge: 'top' | 'bottom',
+        value: number | null,
+        shown: [number, number]
+    ) {
+        if (scale.reference !== undefined) {
+            if (edge === 'top')
+                clampTop =
+                    value === null ? null : scale.reference * 10 ** (Math.min(value, 200) / 20);
+            else
+                ui.fieldDbFloor =
+                    value === null ? -40 : Math.min(-1, Math.max(-200, Math.round(value)));
+        } else if (scale.diverging) {
+            clampTop = value === null || Math.abs(value) === 0 ? null : Math.abs(value);
+        } else if (edge === 'top') {
+            clampTop =
+                value === null
+                    ? null
+                    : Math.max(
+                          value,
+                          (clampBottom ?? 0) + 1e-12 * Math.abs(value) + Number.MIN_VALUE
+                      );
+        } else {
+            clampBottom = value === null || value <= 0 ? null : Math.min(value, shown[1]);
+            // Kept apart from a top that follows the values.
+            if (clampBottom !== null && clampTop === null) clampTop = shown[1];
+        }
+    }
 
     /** A map's values as shown: linear with the range clamped, or for
      * magnitudes in dB under the top of the range, down to the floor. */
@@ -871,8 +994,13 @@
     ): ShownScale {
         const top = clampTop ?? range?.[1] ?? null;
         if (diverging || !ui.fieldDb || vectorShown) {
+            const high = clampTop ?? range?.[1];
             const clamped: [number, number] | null =
-                clampTop === null ? range : diverging ? [-clampTop, clampTop] : [0, clampTop];
+                high === undefined || (clampTop === null && (diverging || clampBottom === null))
+                    ? range
+                    : diverging
+                      ? [-high, high]
+                      : [Math.min(clampBottom ?? 0, high), high];
             return { values, planeValues, range: clamped, unit, diverging };
         }
         // 0 dB is the top of the range: fixed, the series' or period's, or the values' largest.
@@ -907,7 +1035,8 @@
                 }),
             range: [floor, 0],
             unit: `dB re ${formatValue(reference)} ${unit}`,
-            diverging: false
+            diverging: false,
+            reference
         };
     }
 
@@ -1015,6 +1144,8 @@
     const arrowOptions = $derived.by<ArrowOptions | null>(() => {
         if (!arrowsShown || !(shows3d || surfaceGrid)) return null;
         const { density, length, where } = ui.fieldArrows;
+        // Arrows take the color scale's terms: linear or dB down to its floor, and its top.
+        const db = ui.fieldDb && !vectorShown ? ui.fieldDbFloor : null;
         let top: number | null = null;
         if (result.data.type === 'field_series') top = extent?.magnitude ?? null;
         else if (surfaceGrid)
@@ -1038,7 +1169,8 @@
                 ? `${magnitudeName} at φ = ${arrowPhase}°`
                 : magnitudeName;
         const unit = fieldLabel || '1';
-        if (where !== 'volume' || surfaceGrid) return { density, length, top, name, unit };
+        if (clampTop !== null) top = clampTop;
+        if (where !== 'volume' || surfaceGrid) return { density, length, db, top, name, unit };
         if (!source) return null;
         // Read only at the nodes arrows stand on.
         const at = volumeAt;
@@ -1046,6 +1178,7 @@
         return {
             density,
             length,
+            db,
             top,
             name,
             unit,
@@ -1320,12 +1453,12 @@
 </script>
 
 <!-- A map runs to the pane's edges; the rest keeps a margin. -->
-<div class={['grid gap-5', !downloadsAside && 'p-5']}>
+<div class={['grid gap-5', !(downloadsAside || mapPending) && 'p-5']}>
     <!-- A map shows them in its controls, so the view starts at the top. -->
-    {#if parameters.length && !downloadsAside}
+    {#if parameters.length && !(downloadsAside || mapPending)}
         {@render parameterList()}
     {/if}
-    {#if normals.length && !arrays}
+    {#if normals.length && !arrays && !mapPending}
         {@render cuttingPlane()}
     {/if}
     {#if loadError}
@@ -1334,6 +1467,8 @@
         <div class="grid gap-1">
             {@render map2d(grid, null, true, quantity, '', null, mapHeading(), null, null)}
         </div>
+    {:else if mapPending && !(grid && isGrid2d(grid))}
+        <ViewPlaceholder />
     {:else if !arrays || (seriesRefs && !extent)}
         <p class="text-muted">Loading…</p>
     {:else if result.data.type === 'time_signal'}
@@ -2516,17 +2651,19 @@
             frequencyUnit={details.units.frequency} />
     {/if}
 
-    {#if !downloadsAside}
+    {#if !(downloadsAside || mapPending)}
         {@render downloads()}
     {/if}
 </div>
 
 {#snippet parameterList()}
     <dl class="flex flex-wrap gap-x-6 gap-y-1 text-xs" aria-label="Parameters">
-        {#each parameters as { label, value } (label)}
+        {#each shownParameters as { label, value, warning } (label)}
             <div class="flex gap-1.5">
                 <dt class="text-muted">{label}</dt>
-                <dd>{value}</dd>
+                <dd class={warning && 'text-warn'} title={warning}>
+                    {value}{#if warning}&nbsp;⚠{/if}
+                </dd>
             </div>
         {/each}
     </dl>
@@ -2695,9 +2832,14 @@
             <!-- What the result is, then what of it shows, as aligned rows. -->
             <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
                 {#if downloadsAside}
-                    {#each parameters as { label, value } (label)}
+                    {#each shownParameters as { label, value, warning } (label)}
                         <dt class="text-muted">{label}</dt>
-                        <dd>{value}</dd>
+                        <dd class={warning && 'text-warn'}>
+                            {value}
+                            {#if warning}
+                                <span class="block text-[11px]">{warning}</span>
+                            {/if}
+                        </dd>
                     {/each}
                 {/if}
                 {@render heading?.()}
@@ -2766,6 +2908,7 @@
             vectorColors={vectorShown ? ui.fieldVectorColormap : null}
             diverging={shown.diverging}
             range={shown.range}
+            limits={limitsOf(shown)}
             {details}
             lengthUnit={units.length.name}
             valueName={name}
@@ -2783,6 +2926,7 @@
             vectorColors={vectorShown ? ui.fieldVectorColormap : null}
             diverging={shown.diverging}
             range={shown.range}
+            limits={limitsOf(shown)}
             {details}
             blank={conductors}
             lengthUnit={units.length.name}
@@ -2790,6 +2934,7 @@
             valueUnit={shown.unit}
             overlay={player ? overlay : undefined}
             iso={isoValues(shown.planeValues ?? planeValues)}
+            fog={fogValues(shown.planeValues ?? planeValues)}
             isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
             streams={streamOptions}
             {panel} />
@@ -2809,6 +2954,7 @@
                 valueName={name}
                 valueUnit={shown.unit}
                 range={shown.range}
+                limits={limitsOf(shown)}
                 structure={ui.structure.show ? structure : []}
                 structureOpacity={ui.structure.opacity}
                 draft={playerPlaying}
@@ -2875,7 +3021,7 @@
         <select
             class="control h-7 w-auto py-0 text-xs"
             aria-label="Arrow length"
-            title="Whether an arrow's length follows the field's strength: in proportion, or by its level over the 40 dB below the top, so weak fields show beside strong ones"
+            title="Whether an arrow's length follows the field's strength, on the color scale's terms: in proportion on a linear scale, by its level above the floor on a dB scale, so weak fields show beside strong ones"
             disabled={!arrows.show}
             value={arrows.length}
             onchange={(event) =>
@@ -2883,8 +3029,7 @@
                     ...arrows,
                     length: event.currentTarget.value as ArrowLength
                 })}>
-            <option value="value">Length by value</option>
-            <option value="level">Length by level (dB)</option>
+            <option value="value">Length by strength</option>
             <option value="fixed">Fixed length</option>
         </select>
     </div>
@@ -3019,6 +3164,37 @@
                         </span>
                     </div>
                 {/if}
+                <!-- The value as a glowing fog through the volume. -->
+                {#if planes3dShown.length === 3}
+                    {@const fog = ui.fieldFog}
+                    <div
+                        class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
+                        role="group"
+                        aria-label="Fog">
+                        <label
+                            class="flex items-center gap-1.5"
+                            title="The value as a fog through the whole volume, denser where it is stronger, in the colors of the scale; it stops at conductors">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={fog.show}
+                                onchange={(event) =>
+                                    (ui.fieldFog = {
+                                        ...fog,
+                                        show: event.currentTarget.checked
+                                    })} />
+                            Fog
+                        </label>
+                        <DragNumber
+                            label="Fog density"
+                            title="How thick the fog is: drag, click to type, or scroll"
+                            min={1}
+                            max={100}
+                            value={fog.density}
+                            disabled={!fog.show}
+                            onchange={(density) => (ui.fieldFog = { ...fog, density })} />
+                    </div>
+                {/if}
                 <!-- Lines along the field, at the instant shown, through the volume. -->
                 {#if planes3dShown.length === 3}
                     {@const streams = ui.fieldStreams}
@@ -3149,23 +3325,27 @@
 {/snippet}
 
 {#snippet scaleControls(diverging: boolean, unit: string)}
+    <!-- One scale for all that is shown: planes, isosurfaces, fog and arrows. Arrows show a
+    magnitude, so they take dB beside a signed plane, which stays linear. -->
+    {@const free = (!diverging || !!arrowOptions) && !vectorShown}
     <label
         class="flex items-center gap-1.5"
-        title={diverging
-            ? 'Signed values show on a linear scale; dB is for magnitudes'
-            : 'Linear, or dB under the top of the range, which shows weak fields beside strong ones'}>
+        title={free
+            ? 'Linear, or dB under the top of the range, which shows weak fields beside strong ones: for everything shown, arrows, isosurfaces and fog too' +
+              (diverging ? '; signed values on planes stay linear' : '')
+            : 'Signed values show on a linear scale; dB is for magnitudes'}>
         Scale
         <select
             class="control h-7 w-auto py-0 text-xs"
             aria-label="Color scale"
-            disabled={diverging || vectorShown}
-            value={ui.fieldDb && !diverging ? 'db' : 'linear'}
+            disabled={!free}
+            value={ui.fieldDb && free ? 'db' : 'linear'}
             onchange={(event) => (ui.fieldDb = event.currentTarget.value === 'db')}>
             <option value="linear">Linear</option>
             <option value="db">dB</option>
         </select>
     </label>
-    {#if ui.fieldDb && !diverging}
+    {#if ui.fieldDb && free}
         <label class="flex items-center gap-1.5" title="The lowest level told apart">
             Floor
             <input
@@ -3182,6 +3362,26 @@
                     event.currentTarget.value = String(ui.fieldDbFloor);
                 }} />
             dB
+        </label>
+    {/if}
+    {#if !diverging && !ui.fieldDb && !vectorShown}
+        <label
+            class="flex items-center gap-1.5"
+            title="Fix the bottom of the color range; weaker values take the bottom color. Empty: zero">
+            Min
+            <input
+                type="number"
+                class="control h-7 w-20 py-0 text-xs"
+                aria-label="Bottom of the color range"
+                placeholder="0"
+                min="0"
+                value={clampBottom ?? ''}
+                onchange={(event) => {
+                    const bottom = event.currentTarget.valueAsNumber;
+                    clampBottom = Number.isFinite(bottom) && bottom > 0 ? bottom : null;
+                    event.currentTarget.value = clampBottom === null ? '' : String(clampBottom);
+                }} />
+            {unit}
         </label>
     {/if}
     <label

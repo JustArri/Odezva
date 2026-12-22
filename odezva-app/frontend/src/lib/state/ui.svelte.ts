@@ -34,6 +34,7 @@ interface Layout {
     field3d: boolean;
     fieldArrows: ArrowSetting;
     fieldIso: IsoSetting;
+    fieldFog: FogSetting;
     fieldStreams: StreamSetting;
     fieldIsolines: IsolineSetting;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
@@ -57,15 +58,18 @@ export type ArrowSetting = {
     show: boolean;
     where: 'volume' | 'planes';
     density: number;
-    /** By value, by its level in dB over a range below the top (as CST's smart scaling), or all one. */
+    /** By value, on the color scale's terms (in proportion, or by level over the dB range,
+     * as CST's smart scaling), or all one. */
     length: ArrowLength;
 };
 
-export type ArrowLength = 'value' | 'level' | 'fixed';
+export type ArrowLength = 'value' | 'fixed';
 
 /** Isosurfaces through a volume, at `level` of the color range from its bottom, 0–1; a
  * signed field has one at each sign, at `level` of its largest magnitude. */
 export type IsoSetting = { show: boolean; level: number };
+/** The field as fog through the volume, `density` from 1 to 100. */
+export type FogSetting = { show: boolean; density: number };
 
 /** Isolines over field maps and planes, `count` levels inside the color scale. */
 export type IsolineSetting = { show: boolean; count: number };
@@ -126,6 +130,7 @@ const defaults: Layout = {
     field3d: false,
     fieldArrows: { show: false, where: 'volume', density: 20, length: 'value' },
     fieldIso: { show: false, level: 0.5 },
+    fieldFog: { show: false, density: 20 },
     fieldStreams: { show: false, count: 40 },
     fieldIsolines: { show: false, count: 9 },
     fieldColormaps: {},
@@ -350,6 +355,18 @@ export const ui = {
         state.fieldIso = setting;
         remember();
     },
+    get fieldFog(): FogSetting {
+        const setting = state.fieldFog;
+        const density = setting?.density;
+        return {
+            show: setting?.show === true,
+            density: Number.isFinite(density) && density >= 1 && density <= 100 ? density : 20
+        };
+    },
+    set fieldFog(setting: FogSetting) {
+        state.fieldFog = setting;
+        remember();
+    },
     get fieldArrows(): ArrowSetting {
         const setting = state.fieldArrows;
         const density = setting?.density;
@@ -361,11 +378,10 @@ export const ui = {
                     ? density
                     : defaults.fieldArrows.density,
             length:
-                setting?.length === 'level' || setting?.length === 'fixed'
-                    ? setting.length
-                    : (setting as { scaled?: boolean } | undefined)?.scaled === false
-                      ? 'fixed'
-                      : 'value'
+                setting?.length === 'fixed' ||
+                (setting as { scaled?: boolean } | undefined)?.scaled === false
+                    ? 'fixed'
+                    : 'value'
         };
     },
     set fieldArrows(setting: ArrowSetting) {

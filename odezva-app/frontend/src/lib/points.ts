@@ -20,7 +20,7 @@ const axesByDimension: Record<Dimension, Axis[]> = {
 /** The axes a point of a project of `dimension` gives. */
 export const axesOf = (dimension: Dimension): Axis[] => axesByDimension[dimension];
 
-type Ranges = Partial<Record<Axis, [number, number]>>;
+export type Ranges = Partial<Record<Axis, [number, number]>>;
 
 /**
  * The objects' bounding box per axis of the project, in project length
@@ -40,6 +40,29 @@ export function objectRanges(details: ProjectDetails): Ranges | null {
             const extent = extent3d(details);
             if (!extent) return null;
             const { min, max } = extent.box;
+            return { x: [min[0], max[0]], y: [min[1], max[1]], z: [min[2], max[2]] };
+        }
+    }
+}
+
+/**
+ * The simulated domain per axis: the objects' box and the padding, in project length units;
+ * `null` as for `objectRanges`.
+ */
+export function domainRanges(details: ProjectDetails): Ranges | null {
+    switch (details.domain.dimension) {
+        case 'one': {
+            const extent = domainExtent(details);
+            return extent ? { z: [extent.start, extent.end] } : null;
+        }
+        case 'two': {
+            const extent = extent2d(details);
+            return extent ? { x: extent.outer.x, z: extent.outer.z } : null;
+        }
+        case 'three': {
+            const extent = extent3d(details);
+            if (!extent) return null;
+            const { min, max } = extent.outer;
             return { x: [min[0], max[0]], y: [min[1], max[1]], z: [min[2], max[2]] };
         }
     }

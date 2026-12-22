@@ -10,6 +10,7 @@
         info: given,
         unit = '',
         label,
+        name,
         exclude,
         commit
     }: {
@@ -22,6 +23,8 @@
         unit?: string;
         /** Shown above the field; without it the field fits a table cell. */
         label?: string;
+        /** What the field is, for assistive technology, where no label shows. */
+        name?: string;
         /** A parameter name not to offer, such as the one being edited. */
         exclude?: string;
         /** Sends a new expression; throws with the server's message. */
@@ -156,7 +159,7 @@
                 spellcheck="false"
                 autocomplete="off"
                 role="combobox"
-                aria-label={label}
+                aria-label={label ?? name}
                 aria-expanded={!!suggestions}
                 aria-controls={listId}
                 aria-autocomplete="list"

@@ -132,7 +132,8 @@ and blue z, each lettered at its tip.
   click on a face's middle looks at that face (top, bottom, front −y,
   back, left −x, right), on one of its edges along that edge's diagonal,
   and on a corner from that corner, an isometric view: each keeps the
-  distance and the point the view turns about.
+  distance and the point the view turns about. Dragging the cube turns
+  the view, as in Fusion 360.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
 - **Mesh:** the grid-lines button (in the Geometry section only, and off
@@ -169,7 +170,10 @@ Forms give a point or a region in the project's axes: z in 1D, x and z in
 discrete ports, sources, field sources and current densities. A new probe,
 element, port or source starts at the middle of the objects' bounding box;
 a monitor region starts as that box, and a current density 1 mm around its
-middle along each axis. List summaries give points as `z = 3` in 1D and
+middle along each axis. A region is a table, an axis to a row, its ends in **From** and
+**To**. A field monitor's rows where the region is less than the whole
+domain (the objects' box and the padding) are marked in amber, with a
+note, as its results will leave the rest of the domain out there. List summaries give points as `z = 3` in 1D and
 `(x, z)` or `(x, y, z)` otherwise.
 
 ## The 2D workspace
@@ -361,11 +365,20 @@ with a color bar and the value under the mouse below it:
   component's RMS is its modulus over √2, and its peak the modulus.
 - **Scale** shows magnitudes linearly or in **dB** under the top of the
   range, down to a **Floor** (−40 dB by default, remembered), which shows
-  weak fields beside strong ones. **Max** fixes the top of the color
-  range (0 dB on a dB scale) for the result shown; stronger values take
-  the top color, and empty goes back to the values' own range: up to
-  their 99th percentile, so the strongest hundredth, such as the spike
-  at a feed gap, saturates rather than leave the rest in one color.
+  weak fields beside strong ones. It is one setting for all that shows:
+  planes, isosurfaces, fog and arrows. Arrows show a magnitude, so with
+  them on dB can be chosen beside a signed plane, which stays linear.
+  **Max** fixes the top of the color range (0 dB on a dB scale) for the
+  result shown, and **Min** the bottom of a linear magnitude's; stronger
+  values take the top color, weaker the bottom one, and empty goes back
+  to the values' own range: up to their 99th percentile, so the
+  strongest hundredth, such as the spike at a feed gap, saturates rather
+  than leave the rest in one color.
+- The color bar's ends are handles, as in CST: dragging one moves that
+  end of the range, its value shown as it goes (a signed range moves both
+  ends as one; on a dB scale the top is 0 dB's reference and the bottom
+  the floor). A fixed end is filled; a double-click on it, or the × beside
+  it, gives it back to the values. The arrows' own bar has them too.
 - A 3D result's cuts and planes share one scale, its whole volume's
   range (and 0 dB at the volume's 99th percentile), so a cut where the
   field is weak looks weak and cuts compare.
@@ -412,24 +425,35 @@ with a color bar and the value under the mouse below it:
   - About as many as the density says stand along the longer side, each
     at its nearest node. The density is a field to drag sideways, as in
     Blender: a click types it, the wheel and the arrow keys step it.
-    None stand in conductors, nor where the field is under 8 % (3 % on
-    planes) of the top.
+    None stand in conductors. On a linear scale none stand where the field
+    is under 8 % (3 % on planes) of the top; on a dB scale none under the
+    floor, so raising the floor clears the weak field from the volume.
   - The top is the 99th percentile of the field's strength over the
     period or the series, so a spike at a feed gap does not shrink the
     rest; the few arrows above it are drawn full.
-  - **Length by value** makes an arrow as long as its spacing at the
-    top. A short one keeps 40 % of the full width, so it still shows.
-    **Length by level (dB)** scales it by the level below the top over
-    40 dB: full at the top, half at −20 dB, none below −40 dB, so weak
-    and strong fields show at once, as CST's smart scaling does.
-    **Fixed length** draws them all full.
-- **X**, **Y** and **Z** at the 3D view's top right look along an axis,
-  as Fusion 360's view cube does, with the volume fitted: from its +
-  side, again for the − side. The view is then orthographic, so the
-  faces show true to scale, and zooming and panning keep it so; turning
-  the view returns to perspective from where it stood, at the same
-  scale. Looking along z keeps y up on screen. **Fit** returns to the
-  first perspective view.
+  - **Length by strength** follows the scale. On a linear one an arrow is
+    as long as its spacing at the top; on a dB one its length goes by its
+    level over the range above the floor (full at the top, half halfway
+    down), so weak and strong fields show at once, as CST's smart scaling
+    does, and so do the colors, the bar then in dB. A short one keeps 40 %
+    of the full width, so it still shows. **Fixed length** draws them all
+    full.
+- The 3D view's camera is the geometry editor's: a drag turns it, a
+  right-drag pans, and the wheel zooms toward the point under the
+  pointer. The view cube looks along a face, edge or corner, and turns
+  the view when dragged; the box button switches to orthographic
+  projection and back; **Fit** returns to the first view.
+- **Fog** (3D view, volume monitors) draws the value shown as a glowing
+  fog through the whole volume, in the color scale's colors: thin where
+  it is weak and dense where it is strong (about the square of its
+  share of the top; for a signed value, of its distance from zero). Its
+  density is a field to drag. Rays through the volume's box step
+  through a 3D texture of the values, placed on the grid's uneven nodes
+  through a lookup per axis, and end in conductors, so metal hides the
+  fog behind it; the fog in front of metal still shows. It follows the
+  phase played and the series' frames.
+- While a result's arrays load, an empty view holds the place of its
+  map, laid out as it will be.
 - **Field along a line** (the ruler at a flat map's top right, scalar
   maps): with it on, a drag across the map draws a line, from the filled
   end to the open one, and a plot over the map's top shows the values
@@ -509,8 +533,11 @@ player, on one color scale for all the planes shown. The choice is
 remembered. The planes stand in aligned rows, each with its switch and
 position field, under a **Planes** switch for all of them (a dash
 when only some are on). They start off, so the view opens on the
-objects. A monitor one node thick has only its own plane, which starts
-on and shows alone, named "the monitor's plane", with its position fixed. A
+objects, a monitor one node thick too: it has only its own plane, shown
+alone when switched on, named "the monitor's plane", with its position
+fixed. A monitor that records less than the whole domain along an axis
+says so in amber under **Region**, as the rest of the domain is not in its
+results. A
 map's view runs to the pane's edges, and everything stands over it, as
 in Blender's viewport: the value under the pointer at the top left, the
 color bar with its unit at the left edge, the lettered axes at the

@@ -45,6 +45,9 @@
             at: (node: number) => [number, number, number];
             regions: ArrayLike<number> | null;
         } | null;
+        /** On a dB scale, its floor (negative): weaker arrows are left out, and lengths and
+         * colors follow the level over the range above it. Null on a linear scale. */
+        db?: number | null;
     };
 </script>
 
@@ -54,7 +57,11 @@
     import { fitToPane } from '$lib/fitPane';
     import * as THREE from 'three';
     import { labeledAxes } from '$lib/axes3d';
-    import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+    import { ViewCamera } from '$lib/viewCamera';
+    import { VolumeFog } from '$lib/volumeFog';
+    import ViewCube from './ViewCube.svelte';
+    import LimitHandles from './LimitHandles.svelte';
+    import boxIcon from '@iconify-icons/lucide/box';
     import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
     import { FieldGeometry, Lane } from '$lib/fieldGeometry';
     import { isolineLevels, isolines } from '$lib/isolines';
@@ -72,8 +79,6 @@
     import { outline as shapeOutline } from '$lib/shapes';
     import { ui } from '$lib/state/ui.svelte';
 
-    /** The levels arrows by level span, dB below the top: the weakest shown are this far down. */
-    const LEVEL_DB = 40;
     import { formatValue } from '$lib/units';
     import MathName from './MathName.svelte';
     import VectorLegend from './VectorLegend.svelte';
@@ -83,6 +88,7 @@
         overlay,
         panel,
         iso = null,
+        fog = null,
         isolines: isolineCount = null,
         streams = null,
         grid,
@@ -90,6 +96,7 @@
         surface = null,
         diverging,
         range: fixed = null,
+        limits = null,
         details,
         blank = null,
         lengthUnit,
@@ -107,6 +114,21 @@
         diverging: boolean;
         /** The color scale's range; from the planes' values when absent. */
         range?: [number, number] | null;
+        /** Handles on the color bar that move its ends, with which ends are fixed. */
+        limits?: {
+            fixed: { top: boolean; bottom: boolean };
+            bottom: boolean;
+            onlimit: (
+                edge: 'top' | 'bottom',
+                value: number | null,
+                shown: [number, number]
+            ) => void;
+            /** An end of the arrows' scale moved: the top in the field's unit, the bottom
+             * as the dB floor; null resets it. */
+            onarrows?: (edge: 'top' | 'bottom', value: number | null) => void;
+            /** Which ends of the arrows' scale are fixed. */
+            arrowsFixed?: { top: boolean; bottom: boolean };
+        } | null;
         /** The project, whose objects are drawn with the field, in its length unit. */
         details: ProjectDetails;
         /** Materials that hold no field, left clear on the planes. */
@@ -141,6 +163,14 @@
         } | null;
         iso?: {
             level: number;
+            values: () => ArrayLike<number>;
+            skip?: (node: number) => boolean;
+            key?: string;
+        } | null;
+        /** The value as fog through the whole volume, `density` thick; with `key`, what it
+         * shows, so the same values are not sent again. */
+        fog?: {
+            density: number;
             values: () => ArrayLike<number>;
             skip?: (node: number) => boolean;
             key?: string;
@@ -204,9 +234,16 @@
         return mapRange(all, diverging);
     });
 
+    // Arrows by level are colored by it too, in dB under the top.
     const scale = $derived(
         arrowScale && arrows
-            ? { range: [0, arrowTop ?? 1], name: arrows.name, unit: arrows.unit }
+            ? arrows.db != null
+                ? {
+                      range: [arrows.db, 0],
+                      name: arrows.name,
+                      unit: `dB re ${formatValue(arrowTop ?? 1)} ${arrows.unit}`
+                  }
+                : { range: [0, arrowTop ?? 1], name: arrows.name, unit: arrows.unit }
             : { range, name: valueName, unit: valueUnit }
     );
 
@@ -219,8 +256,10 @@
     const boxKey = $derived(JSON.stringify(box));
 
     let renderer: THREE.WebGLRenderer | null = null;
-    let camera: THREE.PerspectiveCamera | null = null;
-    let controls: OrbitControls | null = null;
+    let view: ViewCamera | null = null;
+    let orthographic = $state(false);
+    /** World to view rotation, for the view cube. */
+    let turn = $state<number[]>(new THREE.Matrix4().elements);
     const scene = new THREE.Scene();
     scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.4);
@@ -245,6 +284,35 @@
 
     const streamGroup = new THREE.Group();
     scene.add(streamGroup);
+
+    const volumeFog = new VolumeFog();
+    volumeFog.mesh.visible = false;
+    scene.add(volumeFog.mesh);
+    $effect(() => () => volumeFog.dispose());
+    /** What the fog shows now. */
+    let fogShown = '';
+    function buildFog() {
+        if (!fog) {
+            volumeFog.mesh.visible = false;
+            fogShown = '';
+            return;
+        }
+        const shown = `${fog.key ?? Math.random()}:${range}:${diverging}:${colormap}:${dark}`;
+        if (shown !== fogShown || !volumeFog.mesh.visible) {
+            fogShown = shown;
+            volumeFog.update(
+                grid,
+                fog.values(),
+                range,
+                diverging,
+                fog.skip,
+                colormap,
+                dark,
+                fog.density
+            );
+        }
+        volumeFog.density(fog.density);
+    }
 
     // Field lines and isosurfaces take a few hundred milliseconds each over a large volume:
     // a worker makes them while the field plays, and those of each phase are kept, so a
@@ -382,68 +450,19 @@
     /** Until the camera is turned, panned or zoomed, it follows the view's size. */
     let placed = false;
 
-    // Looking along an axis, as Fusion 360's view cube does, the view is orthographic, so
-    // the faces show true to scale; turning it returns to perspective.
-    let ortho: THREE.OrthographicCamera | null = null;
-    /** The axis looked along, signed, while the view is orthographic. */
-    let face = $state<{ axis: Axis3; sign: 1 | -1 } | null>(null);
-    /** The direction from the target to the camera while looking along an axis. */
-    let faceDirection = new THREE.Vector3();
-    const viewing = () => (face ? ortho : camera);
-
     const render = () => {
-        const shown = viewing();
-        if (renderer && shown) renderer.render(scene, shown);
+        if (!renderer || !view) return;
+        turn = view.turn();
+        renderer.render(scene, view.camera);
     };
 
-    /** Looks along `axis` from its `sign` side, orthographically, the volume fitted. */
-    function lookAlong(axis: Axis3, sign: 1 | -1) {
-        if (!ortho || !controls || !camera) return;
-        const center = new THREE.Vector3(...box.min.map((min, a) => (min + box.max[a]) / 2));
-        const size = box.max.map((max, a) => max - box.min[a]);
-        const a = AXES.indexOf(axis);
-        // The extents across the view: z stays up, except looking along z, where y is.
-        const [across, up] = a === 2 ? [size[0], size[1]] : [size[a === 0 ? 1 : 0], size[2]];
-        const aspect = width / viewHeight || 1;
-        const half = 0.55 * Math.max(up, across / aspect) || 10;
-        Object.assign(ortho, {
-            left: -half * aspect,
-            right: half * aspect,
-            top: half,
-            bottom: -half,
-            zoom: 1
-        });
-        const distance = 4 * Math.hypot(...size) || 100;
-        ortho.near = distance / 1000;
-        ortho.far = distance * 100;
-        ortho.updateProjectionMatrix();
-        faceDirection = new THREE.Vector3().setComponent(a, sign);
-        // Straight down z the up axis would be the view's: a hair's tilt keeps y up on screen.
-        if (a === 2) faceDirection.y = -1e-4 * sign;
-        faceDirection.normalize();
-        ortho.position.copy(center).addScaledVector(faceDirection, distance);
-        face = { axis, sign };
-        controls.object = ortho;
-        controls.target.copy(center);
-        controls.update();
+    function project(ortho: boolean) {
+        if (!view) return;
+        view.project(ortho);
+        orthographic = ortho;
         placed = true;
         render();
         readProbe();
-    }
-
-    /** Back to the perspective camera where the orthographic one stood, at the same scale. */
-    function leaveFace() {
-        if (!face || !ortho || !camera || !controls) return;
-        const direction = ortho.position.clone().sub(controls.target).normalize();
-        const half = ortho.top / ortho.zoom;
-        const distance = half / Math.tan((camera.fov * Math.PI) / 180 / 2);
-        camera.position.copy(controls.target).addScaledVector(direction, distance);
-        camera.near = distance / 1000;
-        camera.far = distance * 100;
-        camera.updateProjectionMatrix();
-        face = null;
-        controls.object = camera;
-        controls.update();
     }
 
     // The field under the pointer, on the first plane it shows through to.
@@ -461,9 +480,9 @@
 
     function readProbe() {
         probe = null;
-        if (!pointer || !camera) return;
+        if (!pointer || !view) return;
         scene.updateMatrixWorld();
-        raycaster.setFromCamera(pointer, viewing()!);
+        raycaster.setFromCamera(pointer, view.camera);
         if (surfaceMesh && surface) {
             const hit = raycaster.intersectObject(surfaceMesh, false)[0];
             if (hit?.faceIndex == null) return;
@@ -1042,9 +1061,11 @@
                   : 0;
         if (!(top > 0)) return;
         if (volume) arrowTop = top;
-        // The weakest would only clutter, more so through a volume.
-        const weakest =
-            (arrows.length === 'level' ? 10 ** (-LEVEL_DB / 20) : volume ? 0.08 : 0.03) * top;
+        // The weakest would only clutter, more so through a volume: on a dB scale those under
+        // its floor.
+        const db = arrows.db ?? null;
+        const span = db !== null ? Math.max(-db, 1) : 1;
+        const weakest = (db !== null ? 10 ** (db / 20) : volume ? 0.08 : 0.03) * top;
         const kept = samples.filter(({ v }) => v.length() > weakest);
         if (!kept.length) return;
         const mesh = new THREE.InstancedMesh(
@@ -1063,17 +1084,15 @@
         kept.forEach(({ at, v, spacing }, i) => {
             const strength = Math.min(v.length() / top, 1);
             const full = 0.9 * spacing;
-            const level = Math.max(0, 1 + (20 * Math.log10(strength)) / LEVEL_DB);
-            const length =
-                full *
-                (arrows.length === 'value' ? strength : arrows.length === 'level' ? level : 1);
+            const level = Math.max(0, 1 + (20 * Math.log10(strength)) / span);
+            const length = full * (arrows.length === 'fixed' ? 1 : db !== null ? level : strength);
             // Short arrows keep some width, so they still show, and their color.
             const width = Math.max(length, 0.4 * full);
             turn.setFromUnitVectors(yAxis, v.clone().normalize());
             matrix.compose(at, turn, new THREE.Vector3(width, length, width));
             mesh.setMatrixAt(i, matrix);
             if (volume) {
-                const [r, g, b] = colormapColor(strength, sequential, dark);
+                const [r, g, b] = colormapColor(db !== null ? level : strength, sequential, dark);
                 mesh.setColorAt(i, color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace));
             }
         });
@@ -1084,39 +1103,16 @@
     }
 
     function fit() {
-        if (!camera || !controls) return;
-        if (face) {
-            face = null;
-            controls.object = camera;
-        }
-        const center = new THREE.Vector3(...box.min.map((min, a) => (min + box.max[a]) / 2));
-        const radius = 0.5 * Math.hypot(...box.max.map((max, a) => max - box.min[a])) || 10;
-        const fov = (camera.fov * Math.PI) / 180;
-        const fitting = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * camera.aspect));
-        const distance = (radius / Math.sin(fitting / 2)) * 1.05;
-        camera.position
-            .copy(center)
-            .addScaledVector(new THREE.Vector3(1, -1.6, 0.9).normalize(), distance);
-        camera.near = distance / 1000;
-        camera.far = distance * 100;
-        camera.updateProjectionMatrix();
-        controls.target.copy(center);
-        controls.update();
+        if (!view) return;
+        view.fit(box);
         placed = false;
         render();
     }
 
     function resize() {
-        if (!renderer || !camera || width <= 0) return;
+        if (!renderer || !view || width <= 0) return;
         renderer.setSize(width, viewHeight);
-        camera.aspect = width / viewHeight;
-        camera.updateProjectionMatrix();
-        if (ortho) {
-            const half = ortho.top;
-            ortho.left = -half * (width / viewHeight);
-            ortho.right = half * (width / viewHeight);
-            ortho.updateProjectionMatrix();
-        }
+        view.resize(width, viewHeight);
         if (placed) render();
         else fit();
     }
@@ -1125,18 +1121,10 @@
         renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setPixelRatio(window.devicePixelRatio);
         host.appendChild(renderer.domElement);
-        camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1e6);
-        camera.up.set(0, 0, 1);
-        controls = new OrbitControls(camera, renderer.domElement);
-        controls.addEventListener('start', () => (placed = true));
-        ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 1e6);
-        ortho.up.set(0, 0, 1);
-        controls.addEventListener('change', () => {
-            // Turned away from the axis: perspective again. Zooming and panning keep it.
-            if (face && ortho) {
-                const direction = ortho.position.clone().sub(controls!.target).normalize();
-                if (direction.dot(faceDirection) < 0.99999) leaveFace();
-            }
+        const camera = new ViewCamera(renderer.domElement);
+        view = camera;
+        camera.controls.addEventListener('start', () => (placed = true));
+        camera.controls.addEventListener('change', () => {
             render();
             readProbe();
         });
@@ -1144,7 +1132,7 @@
         renderer.domElement.addEventListener('pointerleave', leavePointer);
         resize();
         return () => {
-            controls?.dispose();
+            camera.dispose();
             dispose(structure);
             dispose(fields);
             surfaceMesh = null;
@@ -1179,6 +1167,14 @@
         void [streams, dark, grid, ui.fieldColormap('sequential')];
         untrack(() => {
             buildStreams();
+            render();
+        });
+    });
+
+    $effect(() => {
+        void [fog, range, diverging, colormap, dark, grid];
+        untrack(() => {
+            buildFog();
             render();
         });
     });
@@ -1257,6 +1253,29 @@ the top left, the color bar at the left edge, the controls on the right, a playe
                             </span>
                         {/each}
                     {/if}
+                    {#if limits && !arrowScale && range[1] > range[0]}
+                        <LimitHandles
+                            {range}
+                            fixed={limits.fixed}
+                            bottom={limits.bottom}
+                            unit={scale.unit}
+                            onlimit={(edge, value) => limits.onlimit(edge, value, range)} />
+                    {:else if limits?.onarrows && arrowScale && arrows}
+                        {@const db = arrows.db ?? null}
+                        {@const onarrows = limits.onarrows}
+                        <LimitHandles
+                            range={[scale.range[0], scale.range[1]]}
+                            fixed={limits.arrowsFixed ?? { top: false, bottom: false }}
+                            bottom={db !== null}
+                            unit={scale.unit}
+                            onlimit={(edge, value) =>
+                                onarrows(
+                                    edge,
+                                    value === null || edge === 'bottom' || db === null
+                                        ? value
+                                        : (arrowTop ?? 1) * 10 ** (value / 20)
+                                )} />
+                    {/if}
                     {#if probe && !arrowScale && Number.isFinite(probe.value) && scale.range[1] > scale.range[0]}
                         {@const t =
                             (probe.value - scale.range[0]) / (scale.range[1] - scale.range[0])}
@@ -1283,27 +1302,36 @@ the top left, the color bar at the left edge, the controls on the right, a playe
         onclick={fit}>
         <Icon icon={scan} class="size-3.5" />
     </button>
-    <!-- Views along each axis, orthographic, as Fusion 360's view cube; again for the far side. -->
+    <button
+        type="button"
+        class={[
+            'btn btn-ghost btn-sm bg-panel/80 absolute top-1.5 size-7 px-0',
+            panel ? 'right-[4.75rem]' : 'right-10',
+            orthographic && 'text-accent'
+        ]}
+        title="Orthographic projection: {orthographic ? 'on' : 'off, perspective'}"
+        aria-label="Orthographic projection"
+        aria-pressed={orthographic}
+        onclick={() => project(!orthographic)}>
+        <Icon icon={boxIcon} class="size-3.5" />
+    </button>
+    <!-- Above the player, and left of the panel while it is open. -->
     <div
-        class={['absolute top-1.5 flex gap-1', panel ? 'right-[4.75rem]' : 'right-10']}
-        role="group"
-        aria-label="Views along an axis">
-        {#each AXES as axis (axis)}
-            {@const on = face?.axis === axis}
-            <button
-                type="button"
-                class={[
-                    'btn btn-ghost btn-sm bg-panel/80 h-7 min-w-7 px-1 text-xs tabular-nums',
-                    on && 'text-accent'
-                ]}
-                aria-pressed={on}
-                title={on
-                    ? `Looking along ${face?.sign === 1 ? '−' : '+'}${axis}, orthographic; again for the other side, turn the view for perspective`
-                    : `Look along −${axis}, from its + side, orthographic`}
-                onclick={() => lookAlong(axis, on && face?.sign === 1 ? -1 : 1)}>
-                {on && face?.sign === -1 ? '−' : ''}{axis.toUpperCase()}
-            </button>
-        {/each}
+        class={[
+            'pointer-events-none absolute bottom-12 size-[120px]',
+            panel && ui.viewPanel ? 'right-[19rem]' : 'right-1'
+        ]}>
+        <ViewCube
+            {turn}
+            {orthographic}
+            onlook={(direction) => {
+                placed = true;
+                view?.look(new THREE.Vector3(...direction));
+            }}
+            ondrag={(dx, dy) => {
+                placed = true;
+                view?.orbit(dx, dy);
+            }} />
     </div>
     {#if panel}
         <ViewPanel>{@render panel()}</ViewPanel>
