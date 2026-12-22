@@ -163,6 +163,7 @@ fn material(project: &mut Project, epsilon_r: &str, sigma: &str) -> MaterialId {
                 magnetic_dispersion_table: None,
                 anisotropy: None,
                 nonlinear: None,
+                ferrite: None,
             }),
         })
         .unwrap()
@@ -1030,6 +1031,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         magnetic_dispersion_table: None,
         anisotropy: None,
         nonlinear: None,
+        ferrite: None,
     }
 }
 
@@ -5748,4 +5750,228 @@ fn local_steps_speed() {
             note(&local, "local time steps")
         );
     }
+}
+
+/// A ferrite of ε_r `epsilon_r`, biased along `bias`, with f₀ and f_m in
+/// GHz and Gilbert damping `alpha`.
+fn ferrite(
+    epsilon_r: &str,
+    bias: [&str; 3],
+    f0: &str,
+    fm: &str,
+    alpha: &str,
+) -> NormalMaterial<String> {
+    NormalMaterial {
+        ferrite: Some(crate::data::material::Ferrite {
+            bias: crate::data::material::BiasDirection {
+                x: bias[0].into(),
+                y: bias[1].into(),
+                z: bias[2].into(),
+            },
+            larmor_frequency: f0.into(),
+            magnetization_frequency: fm.into(),
+            damping: Some(alpha.into()),
+        }),
+        ..normal(epsilon_r)
+    }
+}
+
+/// The field of [`slab_field`] for a slab of permittivity `eps` and
+/// permeability `mu`.
+fn magnetic_slab_field(
+    frequency: f64,
+    eps: Complex,
+    mu: Complex,
+    z1: f64,
+    z2: f64,
+    z: f64,
+) -> Complex {
+    let sqrt = |z: Complex| Complex::cis(z.arg() / 2.0) * z.abs().sqrt();
+    let one = Complex::new(1.0, 0.0);
+    let k = 2.0 * PI * frequency / C_0;
+    let eta = sqrt(mu / eps);
+    let index = sqrt(eps * mu);
+    let r12 = (eta - one) / (eta + one);
+    let r21 = r12 * -1.0;
+    let (t12, t21) = (eta * 2.0 / (eta + one), one * 2.0 / (eta + one));
+    let phase = (Complex::new(0.0, -1.0) * index * (k * (z2 - z1))).exp();
+    let denominator = one - r21 * r21 * phase * phase;
+    if z < z1 {
+        let rho = r12 + t12 * t21 * r21 * phase * phase / denominator;
+        Complex::cis(-k * z) + rho * Complex::cis(-k * z1) * Complex::cis(-k * (z1 - z))
+    } else {
+        let tau = t12 * t21 * phase / denominator;
+        Complex::cis(-k * z1) * tau * Complex::cis(-k * (z - z2))
+    }
+}
+
+/// The 0.5 mm periodic cell, a few cells across, with a 10 mm slab of
+/// `slab` from 40 to 50 mm, E along x, 8–12 GHz, and monitors along the
+/// middle at 9, 10 and 11 GHz.
+fn ferrite_cell(slab: NormalMaterial<String>) -> Project {
+    let mut project = project_in(
+        ("0.5", "0.5", "100"),
+        Boundary::Periodic,
+        Boundary::Open,
+        ("8", "12"),
+    );
+    let slab = named(&mut project, "ferrite", slab);
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            cuboid(("0", "0", "40"), ("0.5", "0.5", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    for frequency in ["9", "10", "11"] {
+        line_monitor(&mut project, frequency, "0.25", "100");
+    }
+    project
+}
+
+/// The Polder permeabilities of f₀ 2.8 and f_m 4.9 GHz at `frequency`:
+/// the two circular polarizations', e = x ∓ jy about the bias, and μ, κ.
+fn polder(frequency: f64, alpha: f64) -> ([Complex; 2], Complex, Complex) {
+    let w = 2.0 * PI * frequency;
+    let (w0, wm) = (2.0 * PI * 2.8e9, 2.0 * PI * 4.9e9);
+    let omega = Complex::new(w0, w * alpha);
+    let one = Complex::new(1.0, 0.0);
+    let circular =
+        [-w, w].map(|sign| one + Complex::new(wm, 0.0) / (omega + Complex::new(sign, 0.0)));
+    let d = omega * omega - Complex::new(w * w, 0.0);
+    (
+        circular,
+        one + Complex::new(wm, 0.0) * omega / d,
+        Complex::new(w * wm, 0.0) / d,
+    )
+}
+
+#[test]
+fn a_ferrite_slab_biased_along_the_wave_turns_it_as_the_polder_tensor_says() {
+    // Undamped, the ferrite's own precession would ring on and keep the
+    // run from its stop.
+    for (bias, alpha) in [("1", "0.05"), ("-1", "0.05")] {
+        let mut project = ferrite_cell(ferrite("14", ["0", "0", bias], "2.8", "4.9", alpha));
+        let results = run(&mut project, "40");
+        for (index, frequency) in [9e9, 10e9, 11e9].into_iter().enumerate() {
+            let ([mut plus, mut minus], _, _) = polder(frequency, alpha.parse().unwrap());
+            if bias == "-1" {
+                std::mem::swap(&mut plus, &mut minus);
+            }
+            let eps = Complex::new(14.0, 0.0);
+            let field = |mu, z| magnetic_slab_field(frequency, eps, mu, 40e-3, 50e-3, z);
+            // e = x ∓ jy are the two circular polarizations: Ex = (a + b) / 2,
+            // Ey = −j (a − b) / 2.
+            let mut worst: f64 = 0.0;
+            let (ex, ey) = (along_z(&results, index, 0), along_z(&results, index, 1));
+            for ((z, x), (_, y)) in ex.into_iter().zip(ey) {
+                if (40e-3..=50e-3).contains(&z) {
+                    continue;
+                }
+                let (a, b) = (field(plus, z), field(minus, z));
+                worst = worst
+                    .max((x - (a + b) * 0.5).abs())
+                    .max((y - Complex::new(0.0, -0.5) * (a - b)).abs());
+            }
+            eprintln!("bias {bias}, α {alpha}, {frequency} Hz: off by {worst:.4}");
+            // What is left is the mesh's: about 0.02 at 40 cells per
+            // wavelength, which 60 cells nearly halve.
+            assert!(
+                worst < 0.03,
+                "bias {bias}, α {alpha} at {frequency} Hz: off by {worst}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_ferrite_slab_biased_across_the_wave_has_the_extraordinary_permeability() {
+    // The bias along x: E along x has h along y, across it; E along y has
+    // h along x, along it.
+    for (psi, component) in [("0", 0), ("90", 1)] {
+        let mut project = project_in(
+            ("0.5", "0.5", "100"),
+            Boundary::Periodic,
+            Boundary::Open,
+            ("8", "12"),
+        );
+        let slab = named(
+            &mut project,
+            "ferrite",
+            ferrite("14", ["1", "0", "0"], "2.8", "4.9", "0.05"),
+        );
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                slab,
+                cuboid(("0", "0", "40"), ("0.5", "0.5", "50")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", psi);
+        for frequency in ["9", "10", "11"] {
+            line_monitor(&mut project, frequency, "0.25", "100");
+        }
+        let results = run(&mut project, "40");
+        for (index, frequency) in [9e9, 10e9, 11e9].into_iter().enumerate() {
+            let (_, mu, kappa) = polder(frequency, 0.05);
+            // E along x has h along y, across the bias: B_z = 0 leaves
+            // (μ² − κ²) / μ. E along y has h along x, along it: μ_r.
+            let mu = if psi == "0" {
+                (mu * mu - kappa * kappa) / mu
+            } else {
+                Complex::new(1.0, 0.0)
+            };
+            let worst = along_z(&results, index, component)
+                .into_iter()
+                .filter(|(z, _)| !(40e-3..=50e-3).contains(z))
+                .map(|(z, value)| {
+                    let expected = magnetic_slab_field(
+                        frequency,
+                        Complex::new(14.0, 0.0),
+                        mu,
+                        40e-3,
+                        50e-3,
+                        z,
+                    );
+                    (value - expected).abs()
+                })
+                .fold(0.0, f64::max);
+            eprintln!("ψ {psi}, {frequency} Hz: off by {worst:.4}");
+            assert!(worst < 0.03, "ψ {psi} at {frequency} Hz: off by {worst}");
+        }
+    }
+}
+
+#[test]
+fn a_ferrite_biased_off_the_axes_stays_stable() {
+    let mut project = dipole_in(160.0, None);
+    let slab = named(
+        &mut project,
+        "ferrite",
+        ferrite("12", ["1", "2", "3"], "6", "3", "0.02"),
+    );
+    project
+        .create_object(ObjectInput::new(
+            "cube",
+            slab,
+            cuboid(("86", "70", "70"), ("106", "90", "90")),
+        ))
+        .unwrap();
+    let results = dipole_run(&mut project, "0", "shared");
+    eprintln!("warnings: {:?}", results.warnings);
+    assert!(
+        !results
+            .warnings
+            .iter()
+            .any(|w| w.contains("decay") || w.contains("stopped")),
+        "{:?}",
+        results.warnings
+    );
+    let (_, _, s) = s_matrix(&results);
+    let largest = s.iter().map(|s| s.abs()).fold(0.0, f64::max);
+    assert!(
+        largest.is_finite() && largest < 1.0 + 1e-3,
+        "|S11| reaches {largest}"
+    );
 }

@@ -1017,3 +1017,18 @@ arrays and closures for every cell and step.
 **Fix.** Write the loops with typed arrays and plain numbers, and keep
 each phase's finished geometry, so the second time round it is drawn
 from the cache. The 2D cut draws at a coarser raster while it plays.
+
+## A ferrite that lost its edges in a periodic cell
+
+**Symptom.** A ferrite slab filling a periodic unit cell, biased along
+the wave, missed the analytic field by 0.35 in the circular polarization
+whose μ was 0.21, and the error shrank only about as fast as the cells.
+
+**Cause.** A ferrite point takes the other components of m and h from
+its four nearest points of each, found by stepping the array index. At a
+periodic axis' end that step lands on a ghost, which copies the far side
+but is no ferrite point, so the edge columns took half the coupling. Their
+share of the cell shrinks with the cells, hence the slow convergence.
+
+**Fix.** The neighbor across a periodic end is the point its ghost
+copies. The same slab then misses by 0.017.

@@ -10,6 +10,7 @@
 //! box, and overwrites the loop's value with its own.
 
 use super::{
+    ferrite::Ferrite,
     fields::{Fields, Values},
     medium::Materials,
     space::{Component, Space},
@@ -32,6 +33,8 @@ pub(super) struct General {
     /// Per axis, the runtime's positions (x, y, z), m.
     positions: [Vec<[f64; 3]>; 3],
     time_varying: bool,
+    /// The H points in magnetized ferrites, stepped after the others.
+    ferrite: Option<Ferrite>,
     /// Per [`Component::index`], whether its ε_r (μ_r) and its
     /// conductivity can change in time, so are evaluated every step.
     refresh: [(bool, bool); 6],
@@ -139,8 +142,10 @@ impl General {
             runtimes,
             positions,
             time_varying: materials.axes.iter().any(|axis| axis.time_varying()),
+            ferrite: None,
             dt: space.dt,
         };
+        general.ferrite = Ferrite::new(space, materials, &general)?;
         // Constant and space-only values once; time-varying ones every step.
         general.evaluate(&space.pool, materials, 0.0, true, true)?;
         general.evaluate(&space.pool, materials, 0.0, false, true)?;
@@ -249,6 +254,9 @@ impl General {
     /// loop overwrites it, and for nonlinear E the squares of the other two
     /// components, each averaged over its four neighbors.
     pub fn keep(&mut self, space: &Space, fields: &Fields, electric: bool) {
+        if let (Some(ferrite), false) = (&mut self.ferrite, electric) {
+            ferrite.keep(space, fields);
+        }
         let strides = space.layout.strides();
         for component in Component::ALL {
             if component.electric() != electric {
@@ -320,7 +328,15 @@ impl General {
                 fields.set(base + point.index, point.next);
             }
         }
+        if let (Some(ferrite), false) = (&mut self.ferrite, electric) {
+            ferrite.step(space, fields)?;
+        }
         Ok(())
+    }
+
+    /// How many H points lie in magnetized ferrites.
+    pub fn ferrite_points(&self) -> usize {
+        self.ferrite.as_ref().map_or(0, Ferrite::len)
     }
 
     /// The general point of `component` at array index `index`, if any.

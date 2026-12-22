@@ -126,6 +126,7 @@ impl Solver for Fdtd2d {
                 loss_tangent: true,
                 anisotropic_materials: true,
                 lossy_metal: true,
+                ferrites: false,
                 nonlinear_materials: true,
                 dispersion_tables: true,
                 touchstone_blocks: true,

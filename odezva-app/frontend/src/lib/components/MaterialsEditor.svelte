@@ -218,6 +218,20 @@
         });
     }
 
+    /** Turns a ferrite on, biased along z and above its resonance, or off. */
+    function setFerrite(target: MaterialInfo, on: boolean) {
+        return patchKind(target, (source) => {
+            source.ferrite = on
+                ? {
+                      bias: { x: '0', y: '0', z: '1' },
+                      larmor_frequency: '1',
+                      magnetization_frequency: '5',
+                      damping: '0.001'
+                  }
+                : null;
+        });
+    }
+
     const nonlinearTerms = [
         { key: 'chi2', label: 'Second order χ⁽²⁾', unit: 'm/V', initial: '1e-12' },
         { key: 'chi3', label: 'Third order (Kerr) χ⁽³⁾', unit: 'm²/V²', initial: '1e-20' }
@@ -461,6 +475,68 @@
                                                 source.nonlinear![term.key] = expression;
                                             })} />
                                 {/each}
+                            </div>
+                        {/if}
+                    </section>
+                    <section class="grid gap-3">
+                        <label class="flex items-center gap-1.5">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={!!kind.ferrite}
+                                onchange={(event) =>
+                                    setFerrite(target, event.currentTarget.checked)} />
+                            <span class="eyebrow">Ferrite</span>
+                        </label>
+                        {#if kind.ferrite}
+                            {@const ferrite = kind.ferrite}
+                            <p class="text-muted">
+                                Saturated by a static field along the bias: across it, the Polder
+                                tensor; along it, μr. f₀ = γμ₀H₀/2π is about 2.8 MHz per oersted of
+                                the field inside, f_m = γμ₀M_s/2π 2.8 MHz per gauss of 4πM_s, and α
+                                Gilbert's damping. All constants; 3D only, and μr must be constant
+                                with no other magnetic dispersion.
+                            </p>
+                            <div class="grid grid-cols-3 gap-3">
+                                {#each axes as axis (axis)}
+                                    <ExprInput
+                                        label={`Bias ${axis}`}
+                                        unit=""
+                                        info={ferrite.bias[axis]}
+                                        commit={(expression) =>
+                                            patchKind(target, (source) => {
+                                                source.ferrite!.bias[axis] = expression;
+                                            })} />
+                                {/each}
+                            </div>
+                            <div class="grid grid-cols-2 gap-3">
+                                <ExprInput
+                                    label="Larmor frequency f₀"
+                                    unit={frequencyUnits[details.units.frequency]}
+                                    info={ferrite.larmor_frequency}
+                                    commit={(expression) =>
+                                        patchKind(target, (source) => {
+                                            source.ferrite!.larmor_frequency = expression;
+                                        })} />
+                                <ExprInput
+                                    label="Magnetization frequency f_m"
+                                    unit={frequencyUnits[details.units.frequency]}
+                                    info={ferrite.magnetization_frequency}
+                                    commit={(expression) =>
+                                        patchKind(target, (source) => {
+                                            source.ferrite!.magnetization_frequency = expression;
+                                        })} />
+                                <OptionalExpr
+                                    label="Damping α"
+                                    unit=""
+                                    info={ferrite.damping ?? undefined}
+                                    fallback="0"
+                                    initial="0.001"
+                                    clearLabel="Unset"
+                                    commit={(expression) =>
+                                        patchKind(target, (source) => {
+                                            source.ferrite!.damping = expression;
+                                        })} />
                             </div>
                         {/if}
                     </section>
