@@ -939,11 +939,12 @@ struct Regions<'a> {
     filled: Vec<Option<[f64; 6]>>,
     /// Beyond tilted ports' faces.
     shears: Vec<Shear>,
-    /// Per axis, the faces of untransformed boxes that lie off the mesh
-    /// lines, such as a thin layer's, sorted, with the box: a dual cell
-    /// they cross is sampled on each side of them alike, so that a layer
-    /// far thinner than the cell takes its exact share.
-    cuts: [Vec<(f64, [f64; 6])>; 3],
+    /// Per axis, the faces of untransformed boxes, sorted, with the box
+    /// and whether the face lies on a mesh line: a dual cell they cross is
+    /// sampled on each side of them alike, so that a layer far thinner than
+    /// the cell takes its exact share, and so does a face on a node off its
+    /// dual cell's middle, as on a graded axis.
+    cuts: [Vec<(f64, [f64; 6], bool)>; 3],
 }
 
 impl<'a> Regions<'a> {
@@ -993,14 +994,14 @@ impl<'a> Regions<'a> {
                     .filter_map(|k| line.nodes.get(k))
                     .any(|&node| (node - x).abs() <= 1e-6 * smallest)
             };
-            let mut cuts: Vec<(f64, [f64; 6])> = self
+            let mut cuts: Vec<(f64, [f64; 6], bool)> = self
                 .materials
                 .objects
                 .iter()
                 .zip(&self.filled)
                 .filter_map(|((_, b, _), filled)| filled.map(|_| *b))
                 .flat_map(|b| [(b[axis], b), (b[axis + 3], b)])
-                .filter(|&(x, _)| !on_line(x))
+                .map(|(x, b)| (x, b, on_line(x)))
                 .collect();
             cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
             self.cuts[axis] = cuts;
@@ -1008,24 +1009,28 @@ impl<'a> Regions<'a> {
     }
 
     /// The fractions of `span` along `axis` where cuts of boxes reaching
-    /// into the whole span lie strictly inside it.
-    fn cuts_within(&self, axis: usize, span: &[[f64; 2]; 3]) -> Vec<f64> {
+    /// into the whole span lie strictly inside it; faces on mesh lines
+    /// only if `lines`.
+    fn cuts_within(&self, axis: usize, span: &[[f64; 2]; 3], lines: bool) -> Vec<f64> {
         let [low, high] = span[axis];
         if high <= low {
             return Vec::new();
         }
         let cuts = &self.cuts[axis];
-        let from = cuts.partition_point(|&(x, _)| x <= low);
-        cuts[from..]
+        let from = cuts.partition_point(|&(x, _, _)| x <= low);
+        let mut within: Vec<f64> = cuts[from..]
             .iter()
-            .take_while(|&&(x, _)| x < high)
-            .filter(|(_, b)| {
-                (0..3)
-                    .filter(|&a| a != axis)
-                    .all(|a| b[a] <= span[a][1] && b[a + 3] >= span[a][0])
+            .take_while(|&&(x, _, _)| x < high)
+            .filter(|&&(_, b, on_line)| {
+                (lines || !on_line)
+                    && (0..3)
+                        .filter(|&a| a != axis)
+                        .all(|a| b[a] <= span[a][1] && b[a + 3] >= span[a][0])
             })
-            .map(|&(x, _)| (x - low) / (high - low))
-            .collect()
+            .map(|&(x, _, _)| (x - low) / (high - low))
+            .collect();
+        within.dedup();
+        within
     }
 
     /// The material [`Materials::at`] finds at every point whose
@@ -1163,7 +1168,8 @@ fn point_fill(
     let bounds = [
         span[0][0], span[1][0], span[2][0], span[0][1], span[1][1], span[2][1],
     ];
-    let cuts: [Vec<f64>; 3] = std::array::from_fn(|a| regions.cuts_within(a, &span));
+    // The staircase keeps a node's own material where a face lies on it.
+    let cuts: [Vec<f64>; 3] = std::array::from_fn(|a| regions.cuts_within(a, &span, subpixel > 1));
     let mixed = materials.touched(bounds)
         && (cuts.iter().any(|c| !c.is_empty()) || {
             let ranges: [[f64; 2]; 3] = std::array::from_fn(|a| {
@@ -1225,7 +1231,8 @@ fn point_fill(
             }
         }
     }
-    if count <= 0.0 {
+    // A face on the node with the same material either side.
+    if count <= 0.0 || matches!(counts[..], [(material, _)] if material == side) {
         return (alone(own), position, side);
     }
     // In each axis' own units, so cells of any shape weigh alike.

@@ -408,6 +408,68 @@ fn a_slab_across_a_periodic_cell_reflects_and_transmits_as_the_analytic_slab() {
     }
 }
 
+/// A slab whose faces lie on mesh lines where the cells grade: each face's
+/// node takes the slab's share of its dual cell, which there is not half.
+/// Its four samples once rounded that share to half, which left the
+/// reflection off at first order in the cells.
+#[test]
+fn a_slab_where_the_cells_grade_reflects_as_the_analytic_slab() {
+    let eps = Complex::new(4.0, 0.0);
+    let frequencies = [6e9, 8e9, 10e9];
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let slab = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            cuboid(("0", "0", "40"), ("2", "2", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    for frequency in ["6", "8", "10"] {
+        line_monitor(&mut project, frequency, "1", "100");
+    }
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+            .with("max_grading", "1.5")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    for (index, frequency) in frequencies.into_iter().enumerate() {
+        // |R| from the standing wave before the slab, fitted as two waves.
+        let k = 2.0 * PI * frequency / C_0;
+        let samples: Vec<(f64, Complex)> = along_z(&results, index, 0)
+            .into_iter()
+            .filter(|(z, _)| (10e-3..=38e-3).contains(z))
+            .collect();
+        let (mut aa, mut ab, mut bb) = (0.0, Complex::new(0.0, 0.0), 0.0);
+        let (mut ya, mut yb) = (Complex::new(0.0, 0.0), Complex::new(0.0, 0.0));
+        for &(z, value) in &samples {
+            let (a, b) = (Complex::cis(-k * z), Complex::cis(k * z));
+            aa += 1.0;
+            bb += 1.0;
+            ab += a.conj() * b;
+            ya += a.conj() * value;
+            yb += b.conj() * value;
+        }
+        let det = Complex::new(aa * bb, 0.0) - ab * ab.conj();
+        let incident = (ya * bb - ab * yb) / det;
+        let reflected = (yb * aa - ab.conj() * ya) / det;
+        let found = reflected.abs() / incident.abs();
+        let expected =
+            (slab_field(frequency, eps, 40e-3, 50e-3, 0.0) - Complex::new(1.0, 0.0)).abs();
+        eprintln!("{frequency} Hz: |R| {found:.5} against {expected:.5}");
+        assert!(
+            (found - expected).abs() < 0.01,
+            "{frequency} Hz: |R| {found} against {expected}"
+        );
+    }
+}
+
 /// A slab far thinner than the cells gets no lines of its own, yet
 /// reflects as the analytic slab, as closely as when it is meshed: the
 /// cells it crosses take its share.

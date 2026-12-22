@@ -1199,3 +1199,26 @@ shrank.
 by the radius across it only, so a wire on a domain face keeps its foot
 on the face. Guarded by
 `a_wire_monopole_on_an_electric_face_resonates_as_its_dipole`.
+
+## A face on a graded node that took half its dual cell
+
+**Symptom.** In the validation's dielectric plug in WR-90 (`c09`), 12 GHz
+|S11| was 0.1525, 0.1864 and 0.2011 at 15, 30 and 60 cells per
+wavelength against 0.2147: first order. The same plug with uniform
+cells converged at second order. A 1D Yee model on the solver's own z
+lines, with exact dual-cell shares, converged at second order on the
+graded lines too; one that rounded the faces' nodes' shares as four
+samples do matched the solver to four digits.
+
+**Cause.** A box face on a mesh line was no cut: the node's dual cell
+was sampled at its own four points. On uniform cells the face lies in
+the dual cell's middle and four samples split it exactly; where the
+cells grade, the node sits off the middle (0.131 mm of air against
+0.1 mm of plug), and the samples still gave half, so each face of the
+plug was off by a share fixed per cell, which is first order.
+
+**Fix.** With subpixel samples, a box face on a mesh line cuts the dual
+cells it crosses as a face between lines does, so its node takes the
+exact share; the staircase (subpixel 1) still gives the node its own
+material. Guarded by
+`a_slab_where_the_cells_grade_reflects_as_the_analytic_slab`.

@@ -34,9 +34,9 @@ otherwise. The observed order p and the Richardson-extrapolated value come
 from the three finest levels. In the table, "order" is p of the worst
 metric.
 
-**Expected orders** for the Yee scheme: 2 on uniform cells for smooth
-fields; 1 where cells are graded across a material change or a wall is
-staircased or cut (conformal); about 4/3 for an eigenvalue near a
+**Expected orders** for the Yee scheme: 2 for smooth fields, on uniform
+cells and on graded ones whose lines hold the material faces (c09); 1
+where a wall is staircased or cut (conformal); about 4/3 for an eigenvalue near a
 re-entrant 90° corner (c06); 2 for the 1D layered cases.
 
 **Gate 1a.** The references reproduce 141 of the checklist's 142 check
@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **22 PASS** and **7 FAIL**. Ten are
+Of the 52 cases, 29 were run: **23 PASS** and **6 FAIL**. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -110,7 +110,7 @@ the solver's wall-clock seconds over all levels.
 | c06 | L-shaped prism (2D FDTD), E along it | file: 7.40701 GHz | 7.40796 GHz, extrapolated 7.40698 | +1.3·10⁻⁴ / 5·10⁻³ | 1.28 (expected ≈ 4/3) | 23 | PASS |
 | c07 | Rod εr 36, tan δ 10⁻⁴, in a PEC cylinder: TM010 and Q | file: 1.900919 GHz, Q 10258 | 1.90244 GHz; Q 10261 | +8.0·10⁻⁴ / 5·10⁻³ | – (errors below the fit's scatter) | 751 | PASS |
 | c08 | Straight WR-90, 50 mm: ports, phase, decay below cutoff | analytic | arg S21 at 10 GHz −453.37° vs −453.32°; S11 < −72 dB; decay at 5 GHz 38.54 dB (extrapolated 38.61) vs 38.61 dB from the fields | 0.12° / 1° | 2.0 | 10 | PASS |
-| c09 | WR-90 with a 6 mm εr 4 plug | analytic (mode match of a full plug) | 12 GHz \|S11\| 0.2011 vs 0.2147 (extrapolated 0.2123); with uniform cells 0.2130 | −0.0136 / 0.01 | 1.2 (graded), 2.5 (uniform) | 48 | FAIL |
+| c09 | WR-90 with a 6 mm εr 4 plug | analytic (mode match of a full plug) | 12 GHz \|S11\| 0.2137 vs 0.2147 (extrapolated 0.2148); with uniform cells 0.2134. Before the fix: 0.2011 graded | −0.0010 / 0.01 (was −0.0136) | 1.9 (graded), 1.7 (uniform) | 25 | PASS |
 | c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss 0.265 vs 0.340 dB/m (0.259, 0.262, 0.265 per level) | −22 % / 5 % (loss) | 2.7 (Z0) | – | FAIL |
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
@@ -185,12 +185,10 @@ a local change.
    cell** (c17); see [Bugs found and fixed](#bugs-found-and-fixed).
 5. Fixed: **a feed on an electric domain wall saw a gap** (c27); see
    [Bugs found and fixed](#bugs-found-and-fixed).
-6. **Graded cells across a dielectric make convergence first order**
-   (c09). The default mesh grades from the plug's fine cells to the air's,
-   and the plug converges at order 1.2, missing 12 GHz \|S11\| by 0.014.
-   Uniform cells (`max_grading` 1.01) converge at order 2.5 and pass. The
-   strip lines (c13) and the lossy sphere (c52) also converge at first
-   order: they head for their references but are outside tolerance at the
+6. Fixed: **a dielectric face on a graded node took half its dual cell**
+   (c09); see [Bugs found and fixed](#bugs-found-and-fixed). The strip
+   lines (c13) and the lossy sphere (c52) converge at first order too:
+   they head for their references but are outside tolerance at the
    finest affordable mesh.
 7. **Conformal PEC walls converge at first order** (c02, c03's sphere):
    the turned box's error is 29.6 times c01's at the same cells,
@@ -229,6 +227,12 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   past its ends, so an electric z_min with no padding lay 0.5 mm below a
   wire standing on it. Found by c27: 13.6 − j500 Ω against 36.2 Ω
   before, 36.27 + j0.12 Ω now.
+- **A face on a graded node that took half its dual cell**
+  (`odezva-solvers-3d`, `fdtd_3d/space.rs`). A box face on a mesh line
+  did not cut the node's dual cell, whose four samples gave each side
+  half; where cells grade, the node is off the middle. Found by c09: 12
+  GHz |S11| 0.2011 against 0.2147 at first order before, 0.2137 at
+  second order now.
 
 ## Setup corrections
 
@@ -238,11 +242,10 @@ Where a first setup was wrong, here are its value and the corrected one:
   decay was 37.48 dB, polluted by cavity modes just above cutoff. With
   open ends it was 39.20 dB. With open ends and a 4.5–5.5 GHz pulse it is
   38.54 dB, extrapolating to 38.61 dB (reference 38.61 dB).
-- c09: with the default graded cells the plug converges at first order
-  and fails at 12 GHz (|S11| 0.2011 against 0.2147). With
-  `max_grading` 1.01, so cells stay uniform across the plug, it passes
-  (0.2130) at order 2.5. Both are reported. The default is the failure,
-  because it is what a user gets.
+- c09: also run with `max_grading` 1.01, so cells stay uniform across
+  the plug, as a check on the default graded cells. Before the fix the
+  graded run failed (|S11| 0.2011 against 0.2147) and the uniform one
+  passed (0.2130); both pass now.
 - c10: runs stop at 10 ns instead of on energy decay. Conformal walls
   through the open faces' PML grow late (issue 1 below), and the energy
   criterion never fired.
