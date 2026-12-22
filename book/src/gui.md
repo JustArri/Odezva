@@ -454,9 +454,9 @@ with a color bar and the value under the mouse below it:
   fog through the whole volume, in the color scale's colors, so a signed
   value shows both signs in their own colors. It is clear under
   **from**, a share of the color range (of the distance from zero for a
-  signed value; 10 % by default, which suits a linear scale; on a dB scale,
-  where weak fields take much of the range, a higher start keeps the
-  structure in sight), then thickens toward the top as the
+  signed value). A linear scale and a dB scale keep a start each, 10 %
+  and 50 % by default, since on a dB scale weak fields take much of the
+  range: 50 % of the default 40 dB is −20 dB. It then thickens toward the top as the
   share above it to the power 1.5. It glows more than it hides: it takes
   less than half of the light it adds from what lies behind, so a strong
   core shows through the weaker fog around it. Density and from are
