@@ -1286,3 +1286,23 @@ permittivity and conductivity. Guarded by
 compares three radii against the moment method within 2 % and the 60
 cells per wavelength run within 0.5 % of the 40. The dipole now reads
 1.0108, 0.9907, 0.9905 GHz.
+
+## A port mode solve whose last retry lost the modes it had found
+
+**Symptom.** A TEM port on a periodic cell, or the plane-wave ports of a
+ferrite slab, refused to start on some meshes and not others: "the TEM
+mode at 0° does not propagate at 10.440491 GHz, inside the band" on an
+empty 10 mm air cell at 25 cells per wavelength, while 20, 30 and 40 ran.
+
+**Cause.** The shift-and-invert solver retries in a space twice as large
+when an attempt has not converged, and each retry's pairs replaced the
+last ones. The two degenerate pairs nearest the shift converge slowly, so
+it retried up to its fifth attempt, whose space of several hundred vectors
+the dense QR gave up on after its 60 iterations; the values it had not
+yet deflated, those nearest the shift, were dropped, and the solve
+returned four far modes without the TEM pair.
+
+**Fix.** The solver keeps the attempt with the most pairs and, among
+those, the smallest residual. Guarded by
+`an_empty_periodic_cell_passes_both_tem_polarizations_at_any_mesh`.
+

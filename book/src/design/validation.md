@@ -261,6 +261,14 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   charge as though it went on, so each free end added half a cell. Found
   by c26: 0.941, 0.959, 0.976 GHz at 20, 40, 80 cells per wavelength
   before (moment method 0.9964), 1.0108, 0.9907, 0.9905 now.
+- **A port mode solve whose last retry lost the modes it had found**
+  (`odezva-solvers-3d`, `fdtd_3d/eigen.rs`). When a Krylov attempt did not
+  converge, the next, in a space twice as large, replaced its result even
+  when that space's QR gave up and left out the values nearest the shift.
+  Found by c38 and c20: an empty 10 mm periodic cell's TEM port failed to
+  start at 25 cells per wavelength ("does not propagate … inside the
+  band") but not at 20, 30 or 40; it now passes both polarizations within
+  6·10⁻⁴.
 
 ## Setup corrections
 

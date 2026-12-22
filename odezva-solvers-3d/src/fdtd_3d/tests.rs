@@ -6327,3 +6327,56 @@ fn a_ferrite_biased_off_the_axes_stays_stable() {
         "|S11| reaches {largest}"
     );
 }
+
+#[test]
+fn an_empty_periodic_cell_passes_both_tem_polarizations_at_any_mesh() {
+    // 10 × 10 mm, 10–28 GHz. At 25 cells per wavelength the mode solver's
+    // last retry, a space its QR gave up on, once replaced the TEM pair the
+    // earlier ones had found, and the port refused to run.
+    let mut project = project_in(
+        ("10", "10", "30"),
+        Boundary::Periodic,
+        Boundary::Open,
+        ("10", "28"),
+    );
+    for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    direction: None,
+                    face,
+                    region: None,
+                    modes: ["0", "90"]
+                        .map(|angle| Mode::Tem {
+                            voltage: None,
+                            current: None,
+                            polarization: Polarization {
+                                angle: angle.into(),
+                            },
+                        })
+                        .to_vec(),
+                    reference_impedance: None,
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    s_parameters(&mut project);
+    let results = port_run(&mut project, "25");
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 4);
+    let mut worst: f64 = 0.0;
+    for k in 0..frequencies.len() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j].abs();
+        worst = worst
+            .max((at(2, 0) - 1.0).abs())
+            .max((at(3, 1) - 1.0).abs())
+            .max(at(3, 0))
+            .max(at(0, 0));
+    }
+    eprintln!("off by up to {worst:.2e}");
+    assert!(worst < 0.01, "off by up to {worst}");
+}
