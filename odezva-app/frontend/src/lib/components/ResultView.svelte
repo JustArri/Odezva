@@ -474,17 +474,6 @@
             return nodes[0] > span[0] + cell || nodes[n - 1] < span[1] - cell;
         });
     });
-    /** The parameters, the region marked when it leaves part of the domain out. */
-    const shownParameters = $derived(
-        parameters.map((parameter) =>
-            parameter.label === 'Region' && partialAxes.length
-                ? {
-                      ...parameter,
-                      warning: `Less than the whole domain along ${partialAxes.join(', ')}: the rest is not recorded`
-                  }
-                : parameter
-        )
-    );
 
     /** Values on conductors' surfaces, as triangles; how many. */
     const surfaceCells = $derived.by(() => {
@@ -2658,15 +2647,58 @@
 
 {#snippet parameterList()}
     <dl class="flex flex-wrap gap-x-6 gap-y-1 text-xs" aria-label="Parameters">
-        {#each shownParameters as { label, value, warning } (label)}
+        {#each parameters as parameter (parameter.label)}
             <div class="flex gap-1.5">
-                <dt class="text-muted">{label}</dt>
-                <dd class={warning && 'text-warn'} title={warning}>
-                    {value}{#if warning}&nbsp;⚠{/if}
-                </dd>
+                <dt class="text-muted">{parameter.label}</dt>
+                <dd>{@render parameterValue(parameter)}</dd>
             </div>
         {/each}
     </dl>
+{/snippet}
+
+<!-- A parameter's value: a region as a table, an axis to a row, the axes it leaves part of
+the domain out along marked, what that means in their tooltip. -->
+{#snippet parameterValue(parameter: Parameter)}
+    {#if parameter.rows?.length}
+        <table class="text-xs tabular-nums">
+            <thead>
+                <tr class="text-muted text-left">
+                    <th class="pr-3 font-normal"></th>
+                    <th class="pr-3 font-normal">From</th>
+                    <th class="font-normal">To, {parameter.unit}</th>
+                </tr>
+            </thead>
+            <tbody>
+                {#each parameter.rows as { axis, from, to } (axis)}
+                    {@const short = parameter.label === 'Region' && partialAxes.includes(axis)}
+                    <tr
+                        class="border-line border-t"
+                        title={short
+                            ? `Less than the whole domain along ${axis}: the rest is not recorded`
+                            : undefined}>
+                        <td class={'py-0.5 pr-3 pl-1 font-medium'}>
+                            {axis}
+                            {#if from === to || (parameter.label === 'Region' && grid3d?.[axis].length === 1)}
+                                <span
+                                    class="text-faint text-[10px] font-normal"
+                                    title="One node along {axis}: a plane, not a range">
+                                    point
+                                </span>
+                            {/if}
+                        </td>
+                        {#if from === to}
+                            <td class="py-0.5 font-mono" colspan="2">{from}</td>
+                        {:else}
+                            <td class="py-0.5 pr-3 font-mono">{from}</td>
+                            <td class="py-0.5 font-mono">{to}</td>
+                        {/if}
+                    </tr>
+                {/each}
+            </tbody>
+        </table>
+    {:else}
+        {parameter.value}
+    {/if}
 {/snippet}
 
 {#snippet downloads(bare = false)}
@@ -2828,18 +2860,15 @@
     {/snippet}
     <!-- The view takes the whole area, with its controls over it. -->
     {#snippet panel()}
-        <SideCard name="quantity" {title}>
+        <SideCard name="result" {title} closed>
             <!-- What the result is, then what of it shows, as aligned rows. -->
             <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
                 {#if downloadsAside}
-                    {#each shownParameters as { label, value, warning } (label)}
-                        <dt class="text-muted">{label}</dt>
-                        <dd class={warning && 'text-warn'}>
-                            {value}
-                            {#if warning}
-                                <span class="block text-[11px]">{warning}</span>
-                            {/if}
-                        </dd>
+                    {#each parameters as parameter (parameter.label)}
+                        <dt class={['text-muted', parameter.rows?.length && 'self-start']}>
+                            {parameter.label}
+                        </dt>
+                        <dd class="min-w-0">{@render parameterValue(parameter)}</dd>
                     {/each}
                 {/if}
                 {@render heading?.()}

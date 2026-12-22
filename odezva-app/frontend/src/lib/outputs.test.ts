@@ -14,3 +14,13 @@ test('a 2D point and region give x and z', () => {
         'x = 0 to 5, z = 1 to 2 mm'
     );
 });
+
+test('a value a snapshot fixes shows as a number', () => {
+    const fixed = (expression: string, value: number) => ({
+        expression,
+        value: { kind: 'value' as const, value }
+    });
+    expect(regionText({ z: fixed('b / 2', 5.08) }, { z: fixed('b / 2', 5.08) }, 'mm')).toBe(
+        'z = 5.08 mm'
+    );
+});
