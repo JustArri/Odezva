@@ -178,6 +178,9 @@ pub(super) struct SpaceSettings {
     /// A matched loss in the PML, as a share of its σ: Bloch-periodic
     /// runs damp the evanescent fields there that a CPML alone lets grow.
     pub pml_loss: f64,
+    /// Where devices (ports, sources, elements) end, m: a wire that ends
+    /// at one is joined there, not free.
+    pub joints: Vec<[f64; 3]>,
 }
 
 /// A point of [`Space::sides`] with no material.
@@ -403,6 +406,7 @@ impl Space {
             settings.subpixel > 1,
             courant,
             settings.max_frequency,
+            &settings.joints,
         )?;
         space.hold_closed_edges(input);
         Ok(space)

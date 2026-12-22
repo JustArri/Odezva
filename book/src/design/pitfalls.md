@@ -1281,7 +1281,10 @@ wire went on: each free end acted half a cell long.
 
 **Fix.** At a free end (one whose next edge along the wire is not held),
 the E edges across the wire at the end's node take half their cell's
-permittivity and conductivity. Guarded by
+permittivity and conductivity. An end that a device (a port, source or
+element) or another wire's run meets is not free: the first version
+halved the cell where a helix began at its feed's top. Guarded too by
+`a_wire_that_starts_at_its_feed_resonates_as_one_through_it`. Guarded by
 `a_thin_wire_dipole_resonates_by_its_length_and_radius`, which now
 compares three radii against the moment method within 2 % and the 60
 cells per wavelength run within 0.5 % of the 40. The dipole now reads

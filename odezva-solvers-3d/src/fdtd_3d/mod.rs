@@ -1595,6 +1595,12 @@ impl<'a> Problem<'a> {
             } else {
                 0.0
             },
+            joints: edges
+                .elements
+                .list
+                .iter()
+                .flat_map(|element| std::iter::once(element.position).chain(element.end))
+                .collect(),
         };
         let mut space = Space::new(input, lines, &materials, &space_settings, COURANT)?;
         let outer = match coarse_lines {

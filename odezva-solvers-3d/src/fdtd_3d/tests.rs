@@ -3379,6 +3379,68 @@ fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     );
 }
 
+/// The 150 mm monopole on an electric z_min, fed across its lowest 1 mm,
+/// whose wire runs through the feed or starts where the feed ends:
+/// the first resonance (of c/2L) at 40 cells per wavelength.
+fn fed_monopole(through: bool) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("200", "200", "150"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let foot = if through { "0" } else { "1" };
+    project
+        .create_node(NodeInput::new(
+            "monopole",
+            NodeKind::Wire {
+                material: PEC,
+                path: vec![point("100", "100", foot), point("100", "100", "75")],
+                radius: "0.5".into(),
+            },
+        ))
+        .unwrap();
+    dipole(&mut project, "feed", ("100", "100"), ("0", "1"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with("frequency_points", "401")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    first_resonance(&results) / (C_0 / 0.3)
+}
+
+#[test]
+fn a_wire_that_starts_at_its_feed_resonates_as_one_through_it() {
+    // A wire's end is free, and its dual cell's half past it taken away,
+    // unless something joins it there: a feed that ends on it must leave
+    // its charge whole, as when the wire runs on through the feed.
+    let (through, joined) = (fed_monopole(true), fed_monopole(false));
+    eprintln!("of c/2L: through the feed {through:.4}, starting at it {joined:.4}");
+    assert!(
+        (joined / through - 1.0).abs() < 0.001,
+        "{joined} against {through}"
+    );
+}
+
 #[test]
 fn two_dipoles_couple_reciprocally_and_keep_the_balance() {
     let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);

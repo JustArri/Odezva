@@ -131,6 +131,7 @@ impl Walls {
         conformal: bool,
         courant: f64,
         max_frequency: f64,
+        joints: &[[f64; 3]],
     ) -> Result<Self, String> {
         let geometry = Geometry::new(materials);
         // On the staircase a lossy metal's faces still carry its
@@ -140,7 +141,7 @@ impl Walls {
         } else {
             (geometry.staircase(space), HashMap::new())
         };
-        let wires = geometry.wires(space)?;
+        let wires = geometry.wires(space, joints)?;
         let size = space.layout.size();
         let mut walls_at: HashMap<usize, usize> = list
             .iter()
@@ -388,8 +389,8 @@ struct WireGrid {
     /// The H faces beside their edges: component, p, the wire's axis and
     /// the weight of the face's edges along it.
     faces: Vec<(Component, [usize; 3], usize, f64)>,
-    /// Each end of a wire's path: the place of the E edge past it along
-    /// the wire, and the E edges across the wire at the end's node.
+    /// Each free end of a wire's path: the place of the E edge past it
+    /// along the wire, and the E edges across the wire at the end's node.
     ends: Vec<(usize, Vec<(Component, usize)>)>,
 }
 
@@ -547,7 +548,10 @@ impl<'a> Geometry<'a> {
     /// radial edges as before (Umashankar, Taflove and Beker's thin wire).
     /// The wire's own edges are held; an element's device on one keeps
     /// its E, and the weight.
-    fn wires(&self, space: &Space) -> Result<WireGrid, String> {
+    ///
+    /// A wire's end is free unless a device ends at it (`joints`) or
+    /// another wire's run passes through it.
+    fn wires(&self, space: &Space, joints: &[[f64; 3]]) -> Result<WireGrid, String> {
         let size = space.layout.size();
         let mut grid = WireGrid::default();
         let mut seen = HashSet::new();
@@ -571,10 +575,33 @@ impl<'a> Geometry<'a> {
                 Ok(k)
             };
             let ends = [
-                runs.first().map(|&(a, from, to)| (a, from, from[a] > to[a])),
+                runs.first()
+                    .map(|&(a, from, to)| (a, from, from[a] > to[a])),
                 runs.last().map(|&(a, from, to)| (a, to, to[a] > from[a])),
             ];
+            let on_run = |&(axis, from, to): &(usize, [f64; 3], [f64; 3]), at: [f64; 3]| {
+                let (lo, hi) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
+                (0..3).all(|b| {
+                    let tolerance = 1e-9 * (1.0 + at[b].abs());
+                    if b == axis {
+                        at[b] >= lo - tolerance && at[b] <= hi + tolerance
+                    } else {
+                        (at[b] - from[b]).abs() <= tolerance
+                    }
+                })
+            };
             for (a, at, upward) in ends.into_iter().flatten() {
+                let close = |point: &[f64; 3]| {
+                    (0..3).all(|b| (point[b] - at[b]).abs() <= 1e-9 * (1.0 + at[b].abs()))
+                };
+                let joined = joints.iter().any(close)
+                    || self.materials.wires.iter().any(|other| {
+                        !std::ptr::eq(&other.runs, runs)
+                            && other.runs.iter().any(|run| on_run(run, at))
+                    });
+                if joined {
+                    continue;
+                }
                 let mut p = [0; 3];
                 for axis in 0..3 {
                     p[axis] = node(axis, at[axis])? + 1;
