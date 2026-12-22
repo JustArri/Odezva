@@ -2858,7 +2858,7 @@ the domain out along marked, what that means in their tooltip. -->
         {/if}
         {#if heading || normals.length}
             <!-- What value shows, and everything that draws it: planes, isosurfaces, fog. -->
-            <SideCard name="value" title={downloadsAside && parameters.length ? 'Value' : title}>
+            <SideCard name="value" title={downloadsAside && parameters.length ? 'Scalars' : title}>
                 {#if heading}
                     <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
                         {@render heading()}
@@ -2933,7 +2933,8 @@ the domain out along marked, what that means in their tooltip. -->
             valueName={name}
             valueUnit={shown.unit}
             overlay={player ? overlay : undefined}
-            {panel} />
+            {panel}
+            mode={volume && !volumeLine ? viewMode : undefined} />
     {:else if shows3d && planeValues && grid3d}
         <FieldView3D
             grid={grid3d}
@@ -2956,7 +2957,8 @@ the domain out along marked, what that means in their tooltip. -->
             fog={fogValues(shown.planeValues ?? planeValues)}
             isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
             streams={streamOptions}
-            {panel} />
+            {panel}
+            mode={volume && !volumeLine ? viewMode : undefined} />
     {:else}
         <!-- A flat map keeps a margin for its axes; the 3D view runs to the edges. -->
         <div class="px-5 pt-4">
@@ -2979,6 +2981,7 @@ the domain out along marked, what that means in their tooltip. -->
                 draft={playerPlaying}
                 overlay={player ? overlay : undefined}
                 {panel}
+                mode={volume && !volumeLine ? viewMode : undefined}
                 isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
                 vectors={vectorShown
                     ? {
@@ -2988,6 +2991,32 @@ the domain out along marked, what that means in their tooltip. -->
                     : null} />
         </div>
     {/if}
+{/snippet}
+
+<!-- Whether a volume shows on one flat cut or in 3D, which changes the whole view. -->
+{#snippet viewMode()}
+    <div
+        class="border-line bg-panel/85 flex gap-0.5 rounded-md border p-0.5 text-xs shadow-sm backdrop-blur-sm"
+        role="group"
+        aria-label="View">
+        {#each [false, true] as three (three)}
+            <button
+                type="button"
+                class={[
+                    'rounded px-3 py-1 font-medium',
+                    ui.field3d === three
+                        ? 'bg-accent-soft text-accent'
+                        : 'text-muted hover:bg-hover'
+                ]}
+                aria-pressed={ui.field3d === three}
+                title={three
+                    ? 'The field on planes normal to each axis, inside the volume with the solids'
+                    : 'The field on one cutting plane, flat'}
+                onclick={() => (ui.field3d = three)}>
+                {three ? '3D' : 'Cut'}
+            </button>
+        {/each}
+    </div>
 {/snippet}
 
 {#snippet vectorDisplays()}
@@ -3107,27 +3136,6 @@ the domain out along marked, what that means in their tooltip. -->
 
 {#snippet cuttingPlane()}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-label="Cutting plane">
-        {#if volume && !volumeLine}
-            <div class="flex gap-1" role="group" aria-label="View">
-                {#each [false, true] as three (three)}
-                    <button
-                        type="button"
-                        class={[
-                            'rounded-md px-2 py-0.5',
-                            ui.field3d === three
-                                ? 'bg-accent-soft text-accent'
-                                : 'text-muted hover:bg-hover'
-                        ]}
-                        aria-pressed={ui.field3d === three}
-                        title={three
-                            ? 'The field on planes normal to each axis, inside the volume with the solids'
-                            : 'The field on one cutting plane, flat'}
-                        onclick={() => (ui.field3d = three)}>
-                        {three ? '3D' : 'Cut'}
-                    </button>
-                {/each}
-            </div>
-        {/if}
         {#if shows3d}
             <!-- One row per plane, aligned: its switch, its position along its normal, and where it is. -->
             {@const onCount = planes3dShown.filter((axis) => planeOn(axis)).length}
