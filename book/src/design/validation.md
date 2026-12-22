@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **24 PASS** and **5 FAIL**. Ten are
+Of the 52 cases, 29 were run: **25 PASS** and **4 FAIL**. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -114,7 +114,7 @@ the solver's wall-clock seconds over all levels.
 | c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss 0.304 vs 0.340 dB/m (0.293, 0.306, 0.304 per level). Before the tilt fix: 0.265 | −11 % / 5 % (loss; was −22 %) | 2.7 (Z0) | – | FAIL |
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
-| c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | exact (stripline); Hammerstad–Jensen | stripline 55.85 vs 57.37 Ω (extrapolated 57.46); microstrip 49.20 vs 50.62 Ω (extrapolated 50.06), εeff 3.284 vs 3.325 | −2.6 % / 1 % | 0.95 | 1790 | FAIL |
+| c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | the lines in their boxes, quasi-static (see [Setup corrections](#setup-corrections)) | Richardson limits: stripline 57.456 vs 57.378 Ω; microstrip 50.046 vs 49.770 Ω, εeff 3.2726 vs 3.2543 (finest: 55.85, 49.27 Ω, 3.275). Before: finest against the open microstrip's 50.62 Ω, −2.6 % | +0.56 % / 2 % | 0.95 | 1790 | PASS |
 | c14 | c13's stripline with a second strip | even 66.168, odd 45.665 Ω | – | – | – | – | not run |
 | c15 | WR-90 magic tee | symmetry, unitarity | – | – | – | – | not run |
 | c16 | 3-pole iris filter | c12's mode matching | – | – | – | – | NO_REFERENCE |
@@ -197,7 +197,7 @@ a local change.
    0.89, extrapolating to 1.1672 against 1.1749), as the εr 4 sphere of
    c32 does: subpixel averaging that keeps only the tensor's diagonal is
    first order on a curved face. The strip lines (c13) converge at first
-   order too.
+   order for their edges; see [Setup corrections](#setup-corrections).
 7. **Conformal PEC walls converge at first order** (c02, c03's sphere):
    the turned box's error is 29.6 times c01's at the same cells,
    extrapolating to 6.24566 against 6.24568 GHz.
@@ -280,7 +280,22 @@ Where a first setup was wrong, here are its value and the corrected one:
   8.5165 and 10.3182 GHz.
 - c13: the voltage path runs from the ground to the strip, so V/I came
   out negative (−55.85 Ω). The magnitude is compared.
-
+- c13: judged against the lines in their boxes, by the Richardson limit
+  (not a solver error). The microstrip runs in a PEC box 30 × 10 mm, its
+  cover at 6.25 h and its walls 5 w from the strip, which take 1.7 % off
+  the open line's Z0: quasi-static finite differences of the boxed line
+  (`validation/references/strip_static.py`) give 49.770 Ω and εeff
+  3.2543, against Hammerstad–Jensen's 50.617 Ω and 3.3255 for the open
+  one. The stripline's box changes nothing (57.378 against the exact
+  57.375 Ω). And a zero-thickness strip's edges make any grid method
+  converge at first order: the same finite differences go 56.16, 56.76,
+  57.07 Ω at 0.1, 0.05, 0.025 mm, as the solver goes 51.52, 54.37,
+  55.85 Ω at 0.5, 0.25, 0.125 mm; at the same 0.1 mm cells the boxed
+  microstrip reads 49.06 Ω quasi-static and 49.20 Ω in the solver. The
+  finest level's value judged at 1 % misses for no fault of the solver,
+  so the case judges the Richardson limit: stripline 57.456 Ω (+0.14 %),
+  microstrip 50.046 Ω (+0.55 %), εeff 3.2726 (+0.56 %). A thin-strip edge
+  correction would give second order; none is in the solver.
 
 ## Not run, and why
 
@@ -318,8 +333,8 @@ balance's face fluxes, plane waves on PEC sheets, discrete ports on thin
 wires and on an electric domain wall (c27), overlapping solids (c46),
 the 2D Bloch cell at oblique incidence (c17), and long-run stability.
 
-Exercised only by failing cases: curved lossy walls (c10), strip-line
-line impedances (c13), plane waves on dielectric spheres (c32).
+Exercised only by failing cases: curved lossy walls (c10), plane waves
+on dielectric spheres (c32).
 
 Not exercised by any case: the 3D CPU solver on its own (all 3D runs used
 `fdtd_3d_gpu`), ferrites, nonlinear and
