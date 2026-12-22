@@ -170,6 +170,9 @@ pub(super) struct SpaceSettings {
     /// The highest frequency, Hz, up to which lossy metals' impedances
     /// hold.
     pub max_frequency: f64,
+    /// The band's center, Hz, where a point that lossy and other materials
+    /// share takes their mean.
+    pub center_frequency: f64,
     /// Whether to list the lossy points, for an energy balance.
     pub lossy: bool,
     /// A matched loss in the PML, as a share of its σ: Bloch-periodic
@@ -375,7 +378,13 @@ impl Space {
             lossy: Default::default(),
             pool,
         };
-        space.average(input, materials, settings.subpixel.max(1), settings.lossy)?;
+        space.average(
+            input,
+            materials,
+            settings.subpixel.max(1),
+            settings.lossy,
+            2.0 * std::f64::consts::PI * settings.center_frequency,
+        )?;
         space.resistive(materials)?;
         if settings.pml_loss > 0.0 {
             space.pml_loss(settings.pml_loss);
@@ -542,6 +551,7 @@ impl Space {
         materials: &Materials,
         subpixel: usize,
         keep_lossy: bool,
+        omega: f64,
     ) -> Result<(), String> {
         let layout = self.layout;
         let dt = self.dt;
@@ -606,18 +616,19 @@ impl Space {
                             {
                                 plane.lossy.push((component, site));
                             }
-                            let entry =
-                                match classify(component, index, fill, position, materials, dt) {
-                                    Found::Entry(entry) => entry,
-                                    Found::Site(site, entry) => {
-                                        plane.sites.push((component, site));
-                                        entry
-                                    }
-                                    Found::Varying(fill, position) => {
-                                        plane.varying.push((component, index, fill, position));
-                                        continue;
-                                    }
-                                };
+                            let entry = match classify(
+                                component, index, fill, position, materials, dt, omega,
+                            ) {
+                                Found::Entry(entry) => entry,
+                                Found::Site(site, entry) => {
+                                    plane.sites.push((component, site));
+                                    entry
+                                }
+                                Found::Varying(fill, position) => {
+                                    plane.varying.push((component, index, fill, position));
+                                    continue;
+                                }
+                            };
                             let found = key(&entry);
                             if found != last.0 {
                                 let entries = &mut plane.entries;
@@ -715,7 +726,7 @@ impl Space {
                     }
                     Ok((vacuum * value, sigma))
                 };
-                let entry = entry_of(fill, electric, values, dt)?;
+                let entry = entry_of(fill, electric, values, dt, omega)?;
                 self.places[component.index() * layout.size() + index] =
                     place(&mut self.table, entry);
             }
@@ -1303,6 +1314,7 @@ fn classify(
     position: [f64; 3],
     materials: &Materials,
     dt: f64,
+    omega: f64,
 ) -> Found {
     let (electric, axis) = (component.electric(), component.axis());
     if fill
@@ -1360,16 +1372,18 @@ fn classify(
             (values.mu, values.sigma_m)
         })
     };
-    Found::Entry(entry_of(&fill, electric, values, dt).expect("constant values"))
+    Found::Entry(entry_of(&fill, electric, values, dt, omega).expect("constant values"))
 }
 
 /// The update of a point of `fill`, from each material's value and
-/// conductivity there: arithmetic means along an interface, harmonic across.
+/// conductivity there: arithmetic means along an interface, harmonic across,
+/// of each material's complex value at `omega` (rad/s).
 fn entry_of(
     fill: &Fill,
     electric: bool,
     values: impl Fn(usize) -> Result<(f64, f64), String>,
     dt: f64,
+    omega: f64,
 ) -> Result<Entry, String> {
     let (value, sigma) = match fill {
         Fill::Conductor if electric => {
@@ -1383,14 +1397,20 @@ fn entry_of(
         Fill::Conductor => (MU_0, 0.0),
         Fill::One(material) => values(*material)?,
         Fill::Mixed { shares, across } => {
-            let (mut mean, mut mean_inverse, mut sigma) = (0.0, 0.0, 0.0);
+            // A conductivity averages with its material's value, as
+            // ε − jσ/ω: across an interface the field normal to it sees
+            // the harmonic mean, whose loss the plain mean of σ overstates.
+            use odezva_core::jobs::results::Complex;
+            let one = Complex::new(1.0, 0.0);
+            let (mut mean, mut mean_inverse) = (Complex::ZERO, Complex::ZERO);
             for &(material, weight) in shares {
                 let (value, conductivity) = values(material)?;
-                mean += weight * value;
-                mean_inverse += weight / value;
-                sigma += weight * conductivity;
+                let complex = Complex::new(value, -conductivity / omega);
+                mean = mean + complex * weight;
+                mean_inverse = mean_inverse + one / complex * weight;
             }
-            (1.0 / (across * mean_inverse + (1.0 - across) / mean), sigma)
+            let effective = one / (mean_inverse * *across + one / mean * (1.0 - *across));
+            (effective.re, -omega * effective.im)
         }
     };
     Ok(coefficients(value, sigma, dt))

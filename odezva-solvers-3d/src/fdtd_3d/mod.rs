@@ -1582,6 +1582,7 @@ impl<'a> Problem<'a> {
                 max_frequency / 1000.0
             },
             max_frequency,
+            center_frequency,
             lossy: input
                 .model
                 .outputs

@@ -1242,3 +1242,26 @@ conductor's first moment in a cube about the face, at most twice. Walls
 square to the grid keep theirs exactly. Guarded by
 `a_turned_lossy_guide_absorbs_as_the_straight_one`. Curved walls are
 still about 11 % low in c10, for another cause (open).
+
+## A lossy dielectric's loss overstated across its face
+
+**Symptom.** In the validation's lossy sphere (`c52`, εr 41.5, σ 0.97 S/m
+at 900 MHz, a loss tangent of 0.47) the absorption came out 16.5 %, 8.3 %
+and 4.0 % high at 10, 20 and 40 cells per wavelength against the Mie
+series.
+
+**Cause.** A point a lossy material shared with another took its
+permittivity as the harmonic mean across the face and the arithmetic
+mean along it, but its conductivity always as the arithmetic mean. Across
+the face, where D is continuous, the field sees the harmonic mean of the
+complex permittivities ε − jσ/ω, whose loss is far below the plain mean
+of σ: E across a lossy face lost too much.
+
+**Fix.** Such a point now averages each material's complex permittivity
+(and permeability) at the band's center, harmonic across and arithmetic
+along, and takes the real part as its value and −ω times the imaginary
+part as its conductivity. Without loss it is the old mean exactly.
+Guarded by
+`lossy_layers_across_e_take_the_harmonic_mean_of_their_complex_permittivity`.
+The sphere now reads +2.3 %, still first order, as the lossless spheres
+of c32 do (the averaging keeps only the tensor's diagonal).

@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **23 PASS** and **6 FAIL**. Ten are
+Of the 52 cases, 29 were run: **24 PASS** and **5 FAIL**. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -153,7 +153,7 @@ the solver's wall-clock seconds over all levels.
 | c49 | SMA edge launch | cross-solver | – | – | – | – | NO_REFERENCE |
 | c50 | Wilkinson, branch-line | circuit model | – | – | – | – | not run |
 | c51 | Hairpin or edge-coupled filter | cross-solver | – | – | – | – | NO_REFERENCE |
-| c52 | Lossy sphere R 50 mm, εr 41.5, σ 0.97 S/m, 900 MHz | Mie series | Qabs 1.222 vs 1.175 (extrapolated 1.164), 9.60 vs 9.227 mW | +4.0 % / 3 % | 0.91 | 1100 | FAIL |
+| c52 | Lossy sphere R 50 mm, εr 41.5, σ 0.97 S/m, 900 MHz | Mie series | Qabs 1.2017 vs 1.1749 (extrapolated 1.1672; 1.2864, 1.2313, 1.2017 per level). Before the fix: 1.222 | +2.3 % / 3 % (was +4.0 %) | 0.89 | 563 | PASS |
 
 ## Findings and open issues
 
@@ -192,10 +192,12 @@ a local change.
 5. Fixed: **a feed on an electric domain wall saw a gap** (c27); see
    [Bugs found and fixed](#bugs-found-and-fixed).
 6. Fixed: **a dielectric face on a graded node took half its dual cell**
-   (c09); see [Bugs found and fixed](#bugs-found-and-fixed). The strip
-   lines (c13) and the lossy sphere (c52) converge at first order too:
-   they head for their references but are outside tolerance at the
-   finest affordable mesh.
+   (c09); see [Bugs found and fixed](#bugs-found-and-fixed). The lossy
+   sphere (c52) still converges at first order after its own fix (order
+   0.89, extrapolating to 1.1672 against 1.1749), as the εr 4 sphere of
+   c32 does: subpixel averaging that keeps only the tensor's diagonal is
+   first order on a curved face. The strip lines (c13) converge at first
+   order too.
 7. **Conformal PEC walls converge at first order** (c02, c03's sphere):
    the turned box's error is 29.6 times c01's at the same cells,
    extrapolating to 6.24566 against 6.24568 GHz.
@@ -233,6 +235,12 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   past its ends, so an electric z_min with no padding lay 0.5 mm below a
   wire standing on it. Found by c27: 13.6 − j500 Ω against 36.2 Ω
   before, 36.27 + j0.12 Ω now.
+- **A face on a graded node that took half its dual cell**
+  (`odezva-solvers-3d`, `fdtd_3d/space.rs`). A box face on a mesh line
+  did not cut the node's dual cell, whose four samples gave each side
+  half; where cells grade, the node is off the middle. Found by c09: 12
+  GHz |S11| 0.2011 against 0.2147 at first order before, 0.2137 at
+  second order now.
 - **Lossy walls at an angle to the grid that lost too little**
   (`odezva-solvers-3d`, `fdtd_3d/walls.rs`). Each H component took the
   wall's length across its own face, which per unit of wall is
@@ -240,12 +248,11 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   lost too little. Found by c10: a copper WR-90 turned 30° lost 0.0930
   against 0.1026 dB/m straight, 0.1020 now; the coax 0.265 against 0.340
   dB/m before, 0.304 now (still open: finding 3).
-- **A face on a graded node that took half its dual cell**
-  (`odezva-solvers-3d`, `fdtd_3d/space.rs`). A box face on a mesh line
-  did not cut the node's dual cell, whose four samples gave each side
-  half; where cells grade, the node is off the middle. Found by c09: 12
-  GHz |S11| 0.2011 against 0.2147 at first order before, 0.2137 at
-  second order now.
+- **A lossy dielectric's loss overstated across its face**
+  (`odezva-solvers-3d`, `fdtd_3d/space.rs`). A point a lossy material
+  shared with another took ε by the harmonic mean across the face but σ
+  by the plain mean, so E across a lossy face lost too much. Found by
+  c52: Qabs +4.0 % before, +2.3 % now.
 
 ## Setup corrections
 
@@ -273,6 +280,7 @@ Where a first setup was wrong, here are its value and the corrected one:
   8.5165 and 10.3182 GHz.
 - c13: the voltage path runs from the ground to the strip, so V/I came
   out negative (−55.85 Ω). The magnitude is compared.
+
 
 ## Not run, and why
 
@@ -311,7 +319,7 @@ wires and on an electric domain wall (c27), overlapping solids (c46),
 the 2D Bloch cell at oblique incidence (c17), and long-run stability.
 
 Exercised only by failing cases: curved lossy walls (c10), strip-line
-line impedances (c13), plane waves on dielectric spheres (c32, c52).
+line impedances (c13), plane waves on dielectric spheres (c32).
 
 Not exercised by any case: the 3D CPU solver on its own (all 3D runs used
 `fdtd_3d_gpu`), ferrites, nonlinear and

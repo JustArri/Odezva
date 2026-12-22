@@ -470,6 +470,51 @@ fn a_slab_where_the_cells_grade_reflects_as_the_analytic_slab() {
     }
 }
 
+/// Lossy layers across E, thinner than the cells, a tenth of each period:
+/// the cells they share take the harmonic mean of the complex
+/// permittivities, so the block reflects as a slab of that mean. Their
+/// conductivity once took the plain mean, which overstates the loss.
+#[test]
+fn lossy_layers_across_e_take_the_harmonic_mean_of_their_complex_permittivity() {
+    let (z1, z2) = (40e-3, 50e-3);
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let lossy = material(&mut project, "4", "0.5");
+    project
+        .create_object(ObjectInput::new(
+            "layer",
+            lossy,
+            cuboid(("0.3", "0", "40"), ("0.5", "2", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    for frequency in ["3", "5"] {
+        line_monitor(&mut project, frequency, "1", "100");
+    }
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with("thin_layers", "0.5")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    for (index, frequency) in [3e9, 5e9].into_iter().enumerate() {
+        let omega = 2.0 * PI * frequency;
+        let one = Complex::new(1.0, 0.0);
+        let layer = Complex::new(4.0, -0.5 / (omega * super::medium::EPS_0));
+        let mean = one / (one / layer * 0.1 + one * 0.9);
+        let worst = along_z(&results, index, 0)
+            .into_iter()
+            .filter(|(z, _)| !(39e-3..=51e-3).contains(z))
+            .map(|(z, value)| (value - slab_field(frequency, mean, z1, z2, z)).abs())
+            .fold(0.0, f64::max);
+        eprintln!("{frequency:.0e} Hz: off by {worst:.4}");
+        assert!(worst < 0.015, "{frequency} Hz: off by {worst}");
+    }
+}
+
 /// A slab far thinner than the cells gets no lines of its own, yet
 /// reflects as the analytic slab, as closely as when it is meshed: the
 /// cells it crosses take its share.
