@@ -1017,6 +1017,9 @@ arrays and closures for every cell and step.
 **Fix.** Write the loops with typed arrays and plain numbers, and keep
 each phase's finished geometry, so the second time round it is drawn
 from the cache. The 2D cut draws at a coarser raster while it plays.
+Even so, field lines took 0.3–0.5 s a phase: they are made in a worker,
+the last staying on the view until the next is made, and isosurfaces
+share their corners along grid edges instead of merging vertices.
 
 ## A ferrite that lost its edges in a periodic cell
 
@@ -1032,3 +1035,16 @@ share of the cell shrinks with the cells, hence the slow convergence.
 
 **Fix.** The neighbor across a periodic end is the point its ghost
 copies. The same slab then misses by 0.017.
+
+## A bright fringe around metal in the fog
+
+**Symptom.** The fog glowed in a thin shell around every conductor, where
+the field is in fact weak.
+
+**Cause.** Conductor nodes were marked by a reserved top value in the
+same texture channel as the field. Linear filtering blends that value
+into the samples beside the metal, which then read as strong field.
+
+**Fix.** Mark conductors in a channel of their own and end a ray where
+that channel, filtered, passes one half. The field channel holds a clear
+value there.

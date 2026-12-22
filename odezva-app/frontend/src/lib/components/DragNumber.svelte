@@ -9,6 +9,7 @@
         /** Pixels of drag per step. */
         pixels = 6,
         label,
+        prefix = '',
         suffix = '',
         title,
         disabled = false,
@@ -20,6 +21,7 @@
         step?: number;
         pixels?: number;
         label: string;
+        prefix?: string;
         suffix?: string;
         title?: string;
         disabled?: boolean;
@@ -82,7 +84,7 @@
 {:else}
     <div
         class={[
-            'control group flex h-7 w-24 items-center justify-between px-0.5 py-0 text-xs tabular-nums select-none',
+            'control group flex h-7 w-auto min-w-24 items-center justify-between gap-0.5 px-0.5 py-0 text-xs whitespace-nowrap tabular-nums select-none',
             disabled ? 'opacity-40' : 'cursor-ew-resize'
         ]}
         role="spinbutton"
@@ -120,7 +122,7 @@
             onclick={() => set(value - step)}>
             ‹
         </button>
-        <span>{value}{suffix}</span>
+        <span>{prefix}{value}{suffix}</span>
         <button
             type="button"
             class="text-muted hover:text-fg invisible px-1 group-hover:visible"

@@ -6,7 +6,8 @@
     let {
         turn,
         orthographic,
-        onlook
+        onlook,
+        ondrag
     }: {
         /** The camera's world-to-view rotation, as a column-major 4 × 4. */
         turn: number[];
@@ -14,7 +15,30 @@
         orthographic: boolean;
         /** Asked to look at the target from `direction`. */
         onlook: (direction: Vec3) => void;
+        /** Dragged by `dx` and `dy` pixels: the view turns as the cube does. */
+        ondrag?: (dx: number, dy: number) => void;
     } = $props();
+
+    // Dragging the cube turns the view; a press that does not move clicks what it is on.
+    let press: { x: number; y: number; moved: boolean } | null = null;
+    let dragged = false;
+    function down(event: PointerEvent) {
+        if (!ondrag || event.button !== 0) return;
+        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+        press = { x: event.clientX, y: event.clientY, moved: false };
+        dragged = false;
+    }
+    function move(event: PointerEvent) {
+        if (!press) return;
+        const [dx, dy] = [event.clientX - press.x, event.clientY - press.y];
+        if (!press.moved && Math.hypot(dx, dy) < 3) return;
+        press = { x: event.clientX, y: event.clientY, moved: true };
+        dragged = true;
+        ondrag?.(dx, dy);
+    }
+    function up() {
+        press = null;
+    }
 
     const HALF = 24;
     /** The box the cube and its axes' letters fit in. */
@@ -110,7 +134,20 @@
     style="width: {BOX}px; height: {BOX}px; perspective: {orthographic ? 'none' : `${DISTANCE}px`}"
     role="group"
     aria-label="View cube">
-    <div class="absolute top-1/2 left-1/2" style="transform-style: preserve-3d; transform: {cube}">
+    <div
+        class={['absolute top-1/2 left-1/2', ondrag && 'cursor-grab']}
+        style="transform-style: preserve-3d; transform: {cube}"
+        role="presentation"
+        onpointerdown={down}
+        onpointermove={move}
+        onpointerup={up}
+        onpointercancel={up}
+        onclickcapture={(event) => {
+            if (!dragged) return;
+            dragged = false;
+            event.stopPropagation();
+            event.preventDefault();
+        }}>
         {#each AXES as { axis, along, across } (axis)}
             {#each across as side, index (index)}
                 <div

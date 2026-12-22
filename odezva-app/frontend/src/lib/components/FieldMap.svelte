@@ -1,4 +1,5 @@
 <script lang="ts">
+    import LimitHandles from './LimitHandles.svelte';
     import ViewPanel from './ViewPanel.svelte';
     import type { Snippet } from 'svelte';
     import { fitToPane } from '$lib/fitPane';
@@ -39,6 +40,7 @@
         structureOpacity = 0.25,
         draft = false,
         range: fixed = null,
+        limits = null,
         maxHeight = 720,
         axes = ['x', 'z'],
         vectors = null,
@@ -79,6 +81,16 @@
         draft?: boolean;
         /** The color scale's range; from the values when absent, so frames of a series can share one. */
         range?: [number, number] | null;
+        /** Handles on the color bar that move its ends, with which ends are fixed. */
+        limits?: {
+            fixed: { top: boolean; bottom: boolean };
+            bottom: boolean;
+            onlimit: (
+                edge: 'top' | 'bottom',
+                value: number | null,
+                shown: [number, number]
+            ) => void;
+        } | null;
         /** The tallest the map gets; it also shrinks to fit the pane with what follows it. */
         maxHeight?: number;
         /** The axes `x` and `z` stand for: a 3D field's cutting plane has others. */
@@ -454,6 +466,14 @@
                 style:width="12px"
                 style:height="{box.height}px"
                 style:background={values ? colormapGradient(colormap, dark) : 'none'}>
+                {#if values && limits}
+                    <LimitHandles
+                        {range}
+                        fixed={limits.fixed}
+                        bottom={limits.bottom}
+                        unit={valueUnit}
+                        onlimit={(edge, value) => limits.onlimit(edge, value, range)} />
+                {/if}
             </div>
         {/if}
     </div>
