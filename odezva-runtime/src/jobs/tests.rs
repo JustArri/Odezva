@@ -415,6 +415,26 @@ fn the_store_keeps_jobs_and_results() {
         .map(|i| components.iter().map(|c| c[i] * c[i]).sum::<f64>().sqrt())
         .fold(0.0, f64::max);
     assert!((extent.magnitude.unwrap() - magnitude).abs() <= 1e-12 * magnitude);
+    // The 99th percentiles, to their bins' 1 %, as a sort finds them.
+    let p99 = |mut values: Vec<f64>| {
+        values.iter_mut().for_each(|v| *v = v.abs());
+        values.sort_by(f64::total_cmp);
+        values[(0.99 * (values.len() - 1) as f64).ceil() as usize]
+    };
+    for (range, values) in extent.datasets.iter().zip(&components) {
+        let largest = values.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        let exact = match p99(values.clone()) {
+            0.0 => largest,
+            p => p,
+        };
+        assert!(range.p99 >= exact && range.p99 <= 1.02 * exact);
+    }
+    let magnitudes = (0..components[0].len())
+        .map(|i| components.iter().map(|c| c[i] * c[i]).sum::<f64>().sqrt())
+        .collect();
+    let exact = p99(magnitudes);
+    let found = extent.magnitude_p99.unwrap();
+    assert!(found >= exact && found <= 1.02 * exact);
     let s = &index.outputs[4];
     let read = store
         .dataset(job.id, &Owner::Output(s.output), "values")
@@ -875,4 +895,19 @@ fn s_matrices_export_as_touchstone_files() {
         Err(StoreError::NoSMatrix { .. })
     ));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_few_extreme_values_leave_the_99th_percentile_alone() {
+    let mut histogram = super::store::Histogram::new();
+    let mut largest: f64 = 0.0;
+    for i in 0..10_000 {
+        // Values to 100, and 20 points at a conductor's edge 1000 times stronger.
+        let value = if i < 20 { 1e5 } else { (i % 100) as f64 + 1.0 };
+        histogram.include(value);
+        largest = largest.max(value);
+    }
+    let p99 = histogram.p99(largest);
+    assert!((99.0..=101.0).contains(&p99), "{p99}");
+    assert_eq!(super::store::Histogram::new().p99(0.0), 0.0);
 }

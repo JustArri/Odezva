@@ -105,7 +105,7 @@ name, `shape`, `unit` and `dtype`.
 | `GET /api/jobs/{id}/results/{output_id}/{dataset}` | The array as JSON |
 | the same with `Accept: application/x-npy` | The array as a NumPy `.npy` file, in f64 (a packed one unpacked) |
 | the same with `?start=k&count=n` | Only frames k to k + n along the first axis, such as a few time steps of a field series |
-| `GET /api/jobs/{id}/results/{output_id}/extent?datasets=x,y,z` | Each dataset's smallest and largest value, and the largest magnitude of the vector they form, without fetching them |
+| `GET /api/jobs/{id}/results/{output_id}/extent?datasets=x,y,z` | Each dataset's smallest and largest value and the 99th percentile of its \|value\| (`p99`), and the largest magnitude of the vector they form and its 99th percentile (`magnitude_p99`), without fetching them; the percentiles come from a histogram of 64 bins an octave, so they are good to about 1 % |
 
 `.npy` files are sent uncompressed: f64 arrays barely compress, and
 compressing a large one took far longer than sending it. Field monitors are

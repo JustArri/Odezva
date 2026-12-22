@@ -517,7 +517,10 @@ with a color bar and the value under the mouse below it:
   the field: the first lines show in about 0.1 s, the period in about
   1.2 s.
 - A time monitor plays its frames with the same player as in 1D, on one
-  color scale for the whole run, so frames compare. **Smooth** (on by
+  color scale for the whole run, so frames compare. Its top is the
+  99th percentile over every frame, as a snapshot's is over its values,
+  so the few points at a conductor's edge, often a hundred times the
+  rest, do not leave the field looking empty. **Smooth** (on by
   default) plays between frames too, blending the two around each moment
   linearly, so a coarse step still moves smoothly; off, it steps frame
   by frame.

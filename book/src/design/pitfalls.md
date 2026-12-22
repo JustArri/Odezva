@@ -1077,3 +1077,22 @@ into the samples beside the metal, which then read as strong field.
 **Fix.** Mark conductors in a channel of their own and end a ray where
 that channel, filtered, passes one half. The field channel holds a clear
 value there.
+
+## A time monitor that looked empty
+
+**Symptom.** A field over time of an RFID tag's whole volume showed planes
+of one flat color and no fog, while the same field at a frequency showed
+the tag's lobes plainly.
+
+**Cause.** A snapshot's color scale tops out at the 99th percentile of its
+values, but a series' took the largest value of any frame, read from the
+job service's extent so the scale holds still as it plays. At a thin
+conductor's edge a few nodes reach a hundred times the field elsewhere
+(25 kV/m against a 99th percentile of 230 V/m), so everything else sat in
+the scale's middle.
+
+**Fix.** The extent also gives each array's 99th percentile of |value|,
+and the magnitude's, counted in one pass in a histogram of 64 bins an
+octave (by the exponent and six mantissa bits of each value), so no frame
+is sorted or held. A series' color scale tops out there, as a snapshot's
+does.
