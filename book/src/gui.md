@@ -356,11 +356,13 @@ with a color bar and the value under the mouse below it:
   one more shows the magnitude of the whole vector, |E⃗|. Phasors, complex,
   are written with a hat (Êₓ, |Ê⃗|), real values such as the field at an
   instant without; these names use a math font shipped with the GUI.
-- A frequency monitor's phasors show as their real part, imaginary part
-  or modulus. Signed values take a blue–red scale about zero, moduli a
-  blue one from zero.
-- **Peak** and **RMS** show the magnitude's largest value and its
-  root-mean-square over one period, without picking a phase: with
+- A frequency monitor's phasors show, by **Time**, at an **Instant** of
+  the period, or by their **Peak** or **RMS** over the whole period.
+  Signed values take a blue–red scale about zero, the others a blue one
+  from zero.
+- **Peak** and **RMS** show the largest value and the root-mean-square
+  over one period, without picking a phase, and have no player. For the
+  magnitude, with
   E⃗ = a⃗ + jb⃗, |E⃗(t)|² swings about (a⃗·a⃗ + b⃗·b⃗)/2 by
   √(((a⃗·a⃗ − b⃗·b⃗)/2)² + (a⃗·b⃗)²). |Ê⃗| itself is √2 times the RMS. A
   component's RMS is its modulus over √2, and its peak the modulus.
@@ -395,13 +397,13 @@ with a color bar and the value under the mouse below it:
   A disk of the x–y plane, with swatches for ±z, stands for the color
   scale. The top of the range takes full color, and **Max** sets it. The
   readout gives the components and the length.
-- A frequency monitor's map always has a player through one period
-  under it, and **Re** and **Im** are two of its instants: φ = 0° and
-  φ = −90° (270°). They stay lit while the player stands there, but
-  not while it plays, so the name does not flicker as it passes; and
-  frame counts are multiples of four so 270° is a frame. **|·|**,
-  **Peak** and **RMS** hold over the whole period; playing or moving the
-  player from them shows the field at that instant again. Each frame
+- **Instant** shows the real field at one instant, with a player
+  through one period under the map. Its **Re** and **Im** buttons jump
+  to the two instants that are the phasor's real and imaginary parts:
+  φ = 0° and φ = −90° (270°). They stay lit while the player stands
+  there, but not while it plays, so the name does not flicker as it
+  passes; and frame counts are multiples of four so 270° is a frame.
+  The vector E⃗ shows only at an instant. Each frame
   (36 by default, 10° apart; the count is chosen in the player and
   remembered) shows the field at that instant, Re{c·e^{jφ}} of
   each phasor c, so the real part is φ = 0° and the imaginary part
@@ -417,8 +419,8 @@ with a color bar and the value under the mouse below it:
   (conductors) let the pointer through to the plane behind. While the
   field plays, the readout follows it.
 - **Arrows** (3D view, field monitors) show the field's direction at the
-  instant shown: the phase played, else φ = 0° (−90° for **Im**), or the
-  series' frame.
+  instant shown: the player's, which stays where it was left while
+  **Peak** or **RMS** shows, or the series' frame.
   - **In the volume** (the default, as in CST) stands them on a lattice
     through the whole volume, colored by strength. With no plane shown,
     the color scale is theirs, |E⃗| at that phase.
@@ -554,10 +556,10 @@ controls, remembered. They fold into cards, which scroll
 together when taller than the view, with a thin bar that shows only
 while the pointer is over them, as in
 Blender's side panels: the first, titled with what the result is (such
-as **Field at 5 GHz**), lists its quantity, frequency and region, then
-what shows of it and which part, in aligned rows; then **View**,
-**Display** and **Data and downloads**. The first and the last are
-closed at first; each
+as **Field at 5 GHz**), lists its quantity, frequency and region;
+**Quantity** what shows of it (**Shows**) and when (**Time**), in
+aligned rows; then **View**, **Display** and **Data and downloads**. The
+first and the last are closed at first; each
 card stays open or folded as last left. The player lies over the view's
 bottom edge, as on a video: the slider across, the buttons and the
 instant below it, hidden while playing unless the pointer is over the
