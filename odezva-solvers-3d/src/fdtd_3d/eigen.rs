@@ -182,12 +182,21 @@ pub(super) fn nearest(matrix: &Sparse, shift: f64, count: usize) -> Vec<Pair> {
         .collect();
     let mut dimension = (8 * block).max(3 * count + 20).min(n);
     // An attempt can do worse than the last: a larger space's QR may give
-    // up and leave out the very values nearest the shift. Keep the best.
+    // up and leave out the very values nearest the shift, and return far
+    // pairs that converged. A Ritz value of (A − σ)⁻¹ is never larger than
+    // the one it tends to, so the attempt whose values are the largest is
+    // the nearest; between equal ones, the smaller residual.
+    let reach = |pairs: &[Pair]| pairs.iter().map(|pair| pair.value.abs()).sum::<f64>();
     let mut best: Vec<Pair> = Vec::new();
     let mut best_residual = f64::INFINITY;
     for _attempt in 0..5 {
         let (pairs, residual) = krylov(&lu, &start, dimension, count);
-        if pairs.len() > best.len() || (pairs.len() == best.len() && residual < best_residual) {
+        let (new, old) = (reach(&pairs), reach(&best));
+        let better = pairs.len() > best.len()
+            || (pairs.len() == best.len()
+                && (new > old * (1.0 + 1e-6)
+                    || (new >= old * (1.0 - 1e-6) && residual < best_residual)));
+        if better {
             best = pairs;
             best_residual = residual;
         }

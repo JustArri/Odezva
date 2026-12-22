@@ -264,10 +264,13 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
 - **A port mode solve whose last retry lost the modes it had found**
   (`odezva-solvers-3d`, `fdtd_3d/eigen.rs`). When a Krylov attempt did not
   converge, the next, in a space twice as large, replaced its result even
-  when that space's QR gave up and left out the values nearest the shift.
-  Found by c38 and c20: an empty 10 mm periodic cell's TEM port failed to
-  start at 25 cells per wavelength ("does not propagate … inside the
-  band") but not at 20, 30 or 40; it now passes both polarizations within
+  when that space's QR gave up and left out the values nearest the shift;
+  kept instead by its residual alone, it could be far pairs that had
+  converged. Found by c38 and c20: an empty 10 mm periodic cell's TEM port
+  failed to start at 25 cells per wavelength ("does not propagate … inside
+  the band") but not at 20, 30 or 40, and with a patch's mesh lines at 30.
+  The solver now keeps the attempt with the largest Ritz values, then the
+  smallest residual; the empty cell passes both polarizations within
   6·10⁻⁴.
 
 ## Setup corrections

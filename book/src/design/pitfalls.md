@@ -1302,7 +1302,13 @@ the dense QR gave up on after its 60 iterations; the values it had not
 yet deflated, those nearest the shift, were dropped, and the solve
 returned four far modes without the TEM pair.
 
-**Fix.** The solver keeps the attempt with the most pairs and, among
-those, the smallest residual. Guarded by
-`an_empty_periodic_cell_passes_both_tem_polarizations_at_any_mesh`.
+Keeping the attempt with the smallest residual instead is not enough: on
+the same cell with a patch's mesh lines, at 30 cells per wavelength, the
+fifth attempt returned four far pairs that had converged to 3·10⁻¹¹, while
+the right ones stood at 3·10⁻⁹.
+
+**Fix.** The solver keeps the attempt with the most pairs, then the
+largest Ritz values of (A − σ)⁻¹ (which never exceed the values they tend
+to, so the largest are the nearest the shift), then the smallest residual.
+Guarded by `a_periodic_cell_finds_its_tem_pair_at_any_mesh`.
 

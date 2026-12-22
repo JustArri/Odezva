@@ -6328,17 +6328,25 @@ fn a_ferrite_biased_off_the_axes_stays_stable() {
     );
 }
 
-#[test]
-fn an_empty_periodic_cell_passes_both_tem_polarizations_at_any_mesh() {
-    // 10 × 10 mm, 10–28 GHz. At 25 cells per wavelength the mode solver's
-    // last retry, a space its QR gave up on, once replaced the TEM pair the
-    // earlier ones had found, and the port refused to run.
+/// A 10 × 10 mm periodic cell 30 mm long, 10–28 GHz, with a TEM port of
+/// both polarizations on each end, and a 6 × 4 mm PEC patch across its
+/// middle or none.
+fn periodic_tem_cell(patch: bool) -> Project {
     let mut project = project_in(
         ("10", "10", "30"),
         Boundary::Periodic,
         Boundary::Open,
         ("10", "28"),
     );
+    if patch {
+        project
+            .create_object(ObjectInput::new(
+                "patch",
+                PEC,
+                cuboid(("2", "3", "15"), ("8", "7", "15.1")),
+            ))
+            .unwrap();
+    }
     for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
         project
             .create_excitation(ExcitationInput {
@@ -6365,7 +6373,19 @@ fn an_empty_periodic_cell_passes_both_tem_polarizations_at_any_mesh() {
             .unwrap();
     }
     s_parameters(&mut project);
-    let results = port_run(&mut project, "25");
+    project
+}
+
+#[test]
+fn a_periodic_cell_finds_its_tem_pair_at_any_mesh() {
+    // The mode solver retries in a larger space when an attempt has not
+    // converged. Its last retry, whose QR gave up, once replaced the TEM
+    // pair the earlier ones had found (the empty cell at 25 cells per
+    // wavelength), and the retry kept by its residual alone returned far
+    // pairs that had converged (the patch's mesh at 30): either way the
+    // port refused to run.
+    let mut empty = periodic_tem_cell(false);
+    let results = port_run(&mut empty, "25");
     let (frequencies, n, s) = s_matrix(&results);
     assert_eq!(n, 4);
     let mut worst: f64 = 0.0;
@@ -6377,6 +6397,16 @@ fn an_empty_periodic_cell_passes_both_tem_polarizations_at_any_mesh() {
             .max(at(3, 0))
             .max(at(0, 0));
     }
-    eprintln!("off by up to {worst:.2e}");
-    assert!(worst < 0.01, "off by up to {worst}");
+    eprintln!("the empty cell off by up to {worst:.2e}");
+    assert!(worst < 0.01, "the empty cell off by up to {worst}");
+    let mut patch = periodic_tem_cell(true);
+    let results = port_run(&mut patch, "30");
+    let (frequencies, n, s) = s_matrix(&results);
+    let mut lost: f64 = 0.0;
+    for k in 0..frequencies.len() {
+        let power: f64 = (0..n).map(|i| s[(k * n + i) * n].abs().powi(2)).sum();
+        lost = lost.max((power - 1.0).abs());
+    }
+    eprintln!("the patch's power off by up to {lost:.2e}");
+    assert!(lost < 0.01, "the patch's power off by up to {lost}");
 }
