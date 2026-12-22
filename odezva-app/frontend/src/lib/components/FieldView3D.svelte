@@ -55,17 +55,13 @@
     import * as THREE from 'three';
     import { labeledAxes } from '$lib/axes3d';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-    import {
-        mergeGeometries,
-        mergeVertices
-    } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-    import { isosurface } from '$lib/isosurface';
-    import { streamlines, type Streamline } from '$lib/streamlines';
+    import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+    import { FieldGeometry, Lane } from '$lib/fieldGeometry';
     import { isolineLevels, isolines } from '$lib/isolines';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
     import type { ProjectDetails } from '$lib/generated/editor/models';
-    import { colormapColor, colormapGradient, type ColormapId } from '$lib/colormaps';
+    import { colormapColor, colormapGradient } from '$lib/colormaps';
     import { mapRange, nearest, rasterize, valueAt } from '$lib/fieldMap';
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
     import { geometryOf, matrixOf, sheetGeometry, treeGeometry } from '$lib/solidMeshes';
@@ -132,11 +128,13 @@
          * a signed range has one at each sign. */
         /** How many isolines each plane draws, inside the color scale; none when null. */
         isolines?: number | null;
-        /** Field lines of `at`, the field at each node, at most `count`. */
-        /** With `key`, what they are of (the run, the quantity, the phase), so a period
-         * played again reuses them. */
+        /** Field lines of `fields`, the x, y and z parts at each node, at `phase` when
+         * complex, at most `count`. With `key`, what they are of (the run, the quantity),
+         * so a period played again reuses them, and `phases`, the period's, made ahead. */
         streams?: {
-            at: (node: number) => [number, number, number];
+            fields: ({ data: ArrayLike<number>; complex: boolean } | null)[];
+            phase: number;
+            phases?: ArrayLike<number>;
             skip?: (node: number) => boolean;
             count: number;
             key?: string;
@@ -249,126 +247,117 @@
     scene.add(streamGroup);
 
     // Field lines and isosurfaces take a few hundred milliseconds each over a large volume:
-    // those of each phase are kept, so a period plays smoothly once it has played once.
-    const CACHED = 400;
-    const streamCache = new Map<string, THREE.BufferGeometry>();
-    const isoCache = new Map<string, THREE.BufferGeometry[]>();
-    function remember<T>(cache: Map<string, T>, key: string, value: T, drop?: (value: T) => void) {
-        cache.set(key, value);
-        for (const [old, kept] of cache) {
-            if (cache.size <= CACHED) break;
-            cache.delete(old);
-            drop?.(kept);
-        }
-    }
+    // a worker makes them while the field plays, and those of each phase are kept, so a
+    // period plays smoothly once it has played once. Until the next is made, the last stays.
+    const CACHED = 120;
+    let worker: FieldGeometry | null = null;
+    const geometryWorker = () => (worker ??= new FieldGeometry());
+    $effect(() => () => worker?.destroy());
+
+    const streamMaterial = new THREE.LineBasicMaterial({ vertexColors: true });
+    let streamShown: THREE.BufferGeometry | null = null;
+    const streamLane: Lane<THREE.BufferGeometry> = new Lane(
+        CACHED,
+        (geometry) => {
+            if (streamShown && streamShown !== geometry && !streamLane.has(streamShown))
+                streamShown.dispose();
+            streamShown = geometry;
+            streamGroup.clear();
+            if (geometry?.getAttribute('position'))
+                streamGroup.add(new THREE.LineSegments(geometry, streamMaterial));
+            render();
+        },
+        (geometry) => geometry !== streamShown && geometry.dispose()
+    );
+
+    let isoShown: THREE.BufferGeometry[] | null = null;
+    const isoLane: Lane<THREE.BufferGeometry[]> = new Lane(
+        CACHED,
+        (geometries) => {
+            if (isoShown && isoShown !== geometries && !isoLane.has(isoShown))
+                dropGeometries(isoShown);
+            isoShown = geometries;
+            drawIso();
+            render();
+        },
+        (geometries) => geometries !== isoShown && dropGeometries(geometries)
+    );
     const dropGeometries = (geometries: THREE.BufferGeometry[]) =>
         geometries.forEach((geometry) => geometry.dispose());
     // Another grid makes them stale.
     $effect(() => {
         void grid;
-        streamCache.forEach((geometry) => geometry.dispose());
-        streamCache.clear();
-        isoCache.forEach(dropGeometries);
-        isoCache.clear();
+        streamLane.clear();
+        isoLane.clear();
     });
 
-    /** The field lines, colored by strength on the sequential colors, the strongest full. */
+    /** The field lines, colored by strength on the sequential colors, the strongest full;
+     * a snapshot's next phases are made ahead. */
     function buildStreams() {
-        // A kept geometry stays for another frame; only one not kept goes.
-        streamGroup.traverse((node) => {
-            const line = node as THREE.LineSegments;
-            if (!line.geometry?.userData.cached) line.geometry?.dispose();
-            (line.material as THREE.Material | undefined)?.dispose();
-        });
-        streamGroup.clear();
-        if (!streams) return;
+        if (!streams) return streamLane.stop();
+        const { fields, skip, count, key, phase } = streams;
         const sequential = ui.fieldColormap('sequential');
-        const key = streams.key && `${streams.key}:${streams.count}:${sequential}:${dark}`;
-        let geometry = key ? streamCache.get(key) : undefined;
-        if (!geometry) {
-            geometry = streamGeometry(
-                streamlines({ ...grid, ...streams }, { count: streams.count }),
-                sequential
+        const shade = dark;
+        const at = grid;
+        const make = (phase: number) => async () => {
+            const made = geometryWorker();
+            const segments = await made.streams(
+                made.volume(at, fields, skip),
+                phase,
+                count,
+                sequential,
+                shade
             );
-            geometry.userData.cached = !!key;
-            if (key) remember(streamCache, key, geometry, (old) => old.dispose());
-        }
-        if (!geometry.getAttribute('position')) return;
-        streamGroup.add(
-            new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }))
-        );
-    }
-
-    /** Field lines as segments colored by strength, the strongest hundredth at the top. */
-    function streamGeometry(lines: Streamline[], sequential: ColormapId): THREE.BufferGeometry {
-        const geometry = new THREE.BufferGeometry();
-        if (!lines.length) return geometry;
-        const top =
-            mapRange(
-                Float64Array.from(lines.flatMap(({ strengths }) => Array.from(strengths))),
-                false
-            )[1] || 1;
-        const segments = lines.reduce(
-            (n, { strengths }) => n + Math.max(0, strengths.length - 1),
-            0
-        );
-        const positions = new Float32Array(6 * segments);
-        const colors = new Float32Array(6 * segments);
-        const color = new THREE.Color();
-        let at = 0;
-        for (const { points, strengths } of lines) {
-            for (let i = 0; i + 1 < strengths.length; i++) {
-                for (const end of [i, i + 1]) {
-                    positions.set(points.subarray(3 * end, 3 * end + 3), at);
-                    const [r, g, b] = colormapColor(
-                        Math.min(strengths[end] / top, 1),
-                        sequential,
-                        dark
-                    );
-                    color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
-                    colors[at] = color.r;
-                    colors[at + 1] = color.g;
-                    colors[at + 2] = color.b;
-                    at += 3;
-                }
-            }
-        }
-        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        return geometry;
+            if (!segments) return null;
+            const geometry = new THREE.BufferGeometry();
+            if (!segments.positions.length) return geometry;
+            geometry.setAttribute('position', new THREE.BufferAttribute(segments.positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(segments.colors, 3));
+            return geometry;
+        };
+        if (!key) return streamLane.want('~', make(phase));
+        const keyOf = (phase: number) => `${key}:${phase}:${count}:${sequential}:${shade}`;
+        const phases = Array.from(streams.phases ?? []);
+        const from = phases.indexOf(phase);
+        const ahead =
+            from < 0
+                ? []
+                : [...phases.slice(from + 1), ...phases.slice(0, from)].map((later) => ({
+                      key: keyOf(later),
+                      make: make(later)
+                  }));
+        streamLane.want(keyOf(phase), make(phase), ahead);
     }
 
     function buildIso() {
-        // Cached geometries stay for another frame; only uncached ones go.
-        isoGroup.traverse((node) => {
-            const mesh = node as THREE.Mesh;
-            if (!mesh.geometry?.userData.cached) mesh.geometry?.dispose();
-            (mesh.material as THREE.Material | undefined)?.dispose();
-        });
-        isoGroup.clear();
-        if (!iso || !isoLevels.length) return;
-        const [low, high] = range;
-        const size = Math.max(...box.max.map((max, a) => max - box.min[a]));
-        const key = iso.key && `${iso.key}:${isoLevels.join(',')}`;
-        let geometries = key ? isoCache.get(key) : undefined;
-        if (!geometries) {
-            const values = iso.values();
-            geometries = isoLevels.map((level) => {
-                const points = isosurface({ ...grid, values, skip: iso.skip }, level);
-                let geometry = new THREE.BufferGeometry();
-                if (!points.length) return geometry;
-                geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
-                // Shared corners merged, so the surface shades smoothly.
-                geometry = mergeVertices(geometry, 1e-6 * size);
-                geometry.computeVertexNormals();
-                geometry.userData.cached = !!key;
+        if (!iso || !isoLevels.length) return isoLane.stop();
+        const levels = [...isoLevels];
+        const { values, skip, key } = iso;
+        const at = grid;
+        isoLane.want(key ? `${key}:${levels.join(',')}` : '~', async () => {
+            const surfaces = await geometryWorker().iso(at, values(), skip, levels);
+            return surfaces.map(({ positions, index, normals }) => {
+                const geometry = new THREE.BufferGeometry();
+                if (!index.length) return geometry;
+                geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+                geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+                geometry.setIndex(new THREE.BufferAttribute(index, 1));
                 return geometry;
             });
-            if (key) remember(isoCache, key, geometries, dropGeometries);
-        }
+        });
+    }
+
+    /** The isosurfaces made last, colored at the levels shown. */
+    function drawIso() {
+        isoGroup.traverse((node) =>
+            ((node as THREE.Mesh).material as THREE.Material | undefined)?.dispose()
+        );
+        isoGroup.clear();
+        if (!isoShown) return;
+        const [low, high] = range;
         for (const [k, level] of isoLevels.entries()) {
-            const geometry = geometries[k];
-            if (!geometry.getAttribute('position')) continue;
+            const geometry = isoShown[k];
+            if (!geometry?.getAttribute('position')) continue;
             const [r, g, b] = colormapColor((level - low) / (high - low || 1), colormap, dark);
             isoGroup.add(
                 new THREE.Mesh(

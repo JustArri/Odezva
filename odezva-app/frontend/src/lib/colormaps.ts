@@ -1,4 +1,4 @@
-type Rgb = [number, number, number];
+export type Rgb = [number, number, number];
 
 /** Sequential maps run from zero for magnitudes; diverging ones have a neutral middle for signed values. */
 export type ColormapKind = 'sequential' | 'diverging';

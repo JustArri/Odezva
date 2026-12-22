@@ -463,6 +463,11 @@ with a color bar and the value under the mouse below it:
   marching tetrahedra: each cell splits into six along its diagonal, so
   the surface is exact for a field linear across the cell and needs no
   case tables.
+- Field lines and isosurfaces are made in the background, so the view
+  keeps turning and the field keeps playing while they are. Until the
+  next phase's are made, the last stay on the view. While a snapshot
+  plays, the field lines of the period's next phases are made ahead;
+  both are kept per phase, so a period played again shows them at once.
 - A time monitor plays its frames with the same player as in 1D, on one
   color scale for the whole run, so frames compare. **Smooth** (on by
   default) plays between frames too, blending the two around each moment

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { isosurface } from './isosurface';
+import { isosurface, isosurfaceMesh, vertexNormals } from './isosurface';
 
 const axis = (n: number) => Float64Array.from({ length: n }, (_, i) => i / (n - 1));
 
@@ -45,4 +45,23 @@ test('no surface where the level is out of range, and none in skipped cells', ()
     ).toBe(0);
     const g = grid((x) => x);
     expect(isosurface({ ...g, skip: () => true }, 0.5).length).toBe(0);
+});
+
+test('triangles share their corners, whose normals point up the gradient', () => {
+    const surface = isosurfaceMesh(
+        grid((x, y, z) => x + 2 * y - z),
+        0.7
+    );
+    const triangles = surface.index.length / 3;
+    expect(triangles > 0).toBe(true);
+    // A flat sheet of triangles has about half as many corners as triangles.
+    expect(surface.positions.length / 3 < triangles).toBe(true);
+    const normals = vertexNormals(surface);
+    const gradient = [1, 2, -1].map((g) => g / Math.sqrt(6));
+    for (let at = 0; at < normals.length; at += 3)
+        expect(
+            normals[at] * gradient[0] +
+                normals[at + 1] * gradient[1] +
+                normals[at + 2] * gradient[2]
+        ).toBeCloseTo(1, 4);
 });

@@ -987,21 +987,30 @@
             ) as [number, number, number];
     });
 
-    /** Field lines through the volume, while they are on. */
-    const streamOptions = $derived(
-        ui.fieldStreams.show &&
-            shows3d &&
-            planes3dShown.length === 3 &&
-            volumeAt &&
-            (result.data.type === 'field_snapshot' || result.data.type === 'field_series')
-            ? {
-                  at: volumeAt,
-                  skip: inConductor,
-                  count: ui.fieldStreams.count,
-                  key: snapshotKey('streams')
-              }
-            : null
-    );
+    /** Field lines through the volume, while they are on: a snapshot's at the phase arrows
+     * take, the period's next phases made ahead while it plays. */
+    const streamOptions = $derived.by(() => {
+        const source = seriesRefs ? rawFrames : loadedArrays;
+        const snapshot = result.data.type === 'field_snapshot';
+        if (
+            !ui.fieldStreams.show ||
+            !shows3d ||
+            planes3dShown.length !== 3 ||
+            !source ||
+            !(snapshot || result.data.type === 'field_series')
+        )
+            return null;
+        const fields = AXES3.map((c) => source[c] ?? null);
+        if (!fields.some(Boolean)) return null;
+        return {
+            fields,
+            phase: snapshot ? arrowPhase : 0,
+            phases: snapshot && mapPartShown === 'phase' ? phaseFrames : undefined,
+            skip: inConductor,
+            count: ui.fieldStreams.count,
+            key: snapshot ? `${job.id}:${result.output}` : undefined
+        };
+    });
 
     const arrowOptions = $derived.by<ArrowOptions | null>(() => {
         if (!arrowsShown || !(shows3d || surfaceGrid)) return null;
