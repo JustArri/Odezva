@@ -154,7 +154,7 @@ the solver's wall-clock seconds over all levels.
 | c47 | Air coax 50–25–50 Ω, 30 mm middle | TEM sections from the radii | \|S11\| 0.6000, 0.5963 vs 0.6003 at 2.50, 7.49 GHz; passive, reciprocal | −0.004 / 0.02 | 2.7 | 1100 | PASS |
 | c48 | Multilayer via | cross-solver | – | – | – | – | NO_REFERENCE |
 | c49 | SMA edge launch | cross-solver | – | – | – | – | NO_REFERENCE |
-| c50 | Wilkinson, branch-line | circuit model | – | – | – | – | not run |
+| c50 | Branch-line coupler and Wilkinson divider (100 Ω lumped resistor) in microstrip, εr 2.2, h 0.787 mm, designed for 5 GHz | ideal circuits from Hammerstad–Jensen widths and quarter waves | branch-line centered at 5.69 GHz (5.71, 5.70, 5.69), where it is a coupler: \|S21\| 0.704, \|S31\| 0.666, 89.4°, isolation −48 dB, match −25 dB. Wilkinson at 5 GHz: \|S21\| = \|S31\| 0.684, isolation −17.9 dB, match −17.8 dB; the resistor takes 0.442 of port 2's power, what the ports, the open faces and the ports' other modes leave within 0.0012 | +13.8 % / 5 % (center) | – | 846 | FAIL |
 | c51 | Hairpin or edge-coupled filter | cross-solver | – | – | – | – | NO_REFERENCE |
 | c52 | Lossy sphere R 50 mm, εr 41.5, σ 0.97 S/m, 900 MHz | Mie series | Qabs 1.2017 vs 1.1749 (extrapolated 1.1672; 1.2864, 1.2313, 1.2017 per level). Before the fix: 1.222 | +2.3 % / 3 % (was +4.0 %) | 0.89 | 563 | PASS |
 
