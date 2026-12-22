@@ -53,7 +53,10 @@ def reference(ka, kind, th, ph, k, e):
 def run(kind):
     p, exc, ffs = build(kind)
     setups = {n: p.setup(f"{n:g} cells per wavelength", "fdtd_3d_gpu",
-                         {"cells_per_wavelength": n, "frequency_points": 101}) for n in LEVELS}
+                         # The energy's peak is the incident pulse's; a sphere's
+                         # scattered field, weak at low ka, needs it 60 dB down.
+                         {"cells_per_wavelength": n, "frequency_points": 101,
+                          "stop": ("choice", "energy_decay"), "level_db": -60}) for n in LEVELS}
     p.save()
     rows = []
     for n, st in setups.items():
@@ -112,7 +115,9 @@ def main():
            "jobs": [r["job"] for rows in levels.values() for r in rows], "mesh_levels": LEVELS,
            "runtime_s": sum(r["wall_s"] for rows in levels.values() for r in rows),
            "reference_source": "Mie series, references/analytic.py (checked against the file's table)",
-           "notes": "Radius 30 mm; σ from the far field of the scattered field per unit incident E."}
+           "notes": "Radius 30 mm; σ from the far field of the scattered field per unit incident E; "
+                      "runs stop 60 dB below the energy's peak (the default −40 dB cut the weak low-ka scattering "
+                      "short: PEC ka 0.5 −0.36 dB and ka 1 −0.06 dB at 30 cells per wavelength)."}
     oz.save_result("c32", res)
     print("c32", res["status"])
     for k, m in metrics.items():

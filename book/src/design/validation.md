@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **26 PASS** and **3 FAIL**, one of them (c34) by a reference stricter than its size allows. Ten are
+Of the 52 cases, 29 were run: **27 PASS** and **2 FAIL**, one of them (c34) by a reference stricter than its size allows. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -136,7 +136,7 @@ the solver's wall-clock seconds over all levels.
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
 | c30 | Axial helix | axial ratio, handedness | – | – | – | – | not run |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
-| c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.3 dB (worst PEC ka 3 −0.27 dB); Qsca at ka 1 1.998 vs 2.036 (PEC), 0.799 vs 0.797; errors not shrinking from 30 to 60 cells per wavelength at several ka | −0.27 / 0.3 dB | none | 1650 | FAIL |
+| c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. Before, stopping at −40 dB: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 524 | PASS |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
 | c34 | Trihedral, edge 5λ | high-frequency limit | 35.72 vs 34.18 dB re λ² (35.73, 35.74, 35.72 per level); over 3λ–15λ the backscatter ripples ±1.6 dB about the limit, +0.13 dB on average (see [Setup corrections](#setup-corrections)) | +1.54 / 1.5 dB | – (flat) | 971 | FAIL (reference) |
 | c35 | NASA almond, ogive | EMCC data | – | – | – | – | NO_REFERENCE |
@@ -304,6 +304,13 @@ Where a first setup was wrong, here are its value and the corrected one:
   inside each port's face, so the line before that plane loses nothing
   of it, and the energy balance's loss covers 30 mm less those cells:
   0.304 dB/m before, 0.3295 now, against 0.3403.
+- c32: the runs stop 60 dB below the energy's peak; they stopped at the
+  default −40 dB. The peak is the incident pulse's, which passes the
+  sphere whatever it scatters, so a weak scatterer's ringing was cut
+  short: at 30 cells per wavelength the PEC sphere's backscatter read
+  −0.36 dB at ka 0.5 and −0.064 at ka 1 (−0.068 and +0.005 at −60 dB),
+  and with a larger air box, which the pulse leaves sooner, +1.07 and
+  −0.37 dB. The errors had grown as the cells shrank; now they shrink.
 - c34: fails by the reference, not the solver. 4πa⁴/(3λ²) is the
   trihedral's high-frequency limit; at a finite edge its plates' and
   edges' terms, of order λ/a, beat with it. The solver's value at 5λ is
