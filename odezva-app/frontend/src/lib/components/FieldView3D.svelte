@@ -1,5 +1,6 @@
 <script lang="ts" module>
     import type { Axis3 } from '$lib/fieldSlice';
+    import type { ArrowLength } from '$lib/state/ui.svelte';
 
     export type FieldPlane = {
         normal: Axis3;
@@ -30,10 +31,10 @@
     };
 
     /** Arrows: about `density` along the longer side of the volume or of each plane, as long
-     * as their spacing at `top` (or the largest shown) when `scaled`, else all that long. */
+     * as their spacing at `top` (or the 99th percentile shown), shorter as `length` says. */
     export type ArrowOptions = {
         density: number;
-        scaled: boolean;
+        length: ArrowLength;
         top: number | null;
         /** What their colors show, for the color scale when no plane is shown. */
         name: string;
@@ -59,20 +60,24 @@
         mergeVertices
     } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
     import { isosurface } from '$lib/isosurface';
-    import { streamlines } from '$lib/streamlines';
+    import { streamlines, type Streamline } from '$lib/streamlines';
     import { isolineLevels, isolines } from '$lib/isolines';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
     import type { ProjectDetails } from '$lib/generated/editor/models';
-    import { colormapColor, colormapGradient } from '$lib/colormaps';
+    import { colormapColor, colormapGradient, type ColormapId } from '$lib/colormaps';
     import { mapRange, nearest, rasterize, valueAt } from '$lib/fieldMap';
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
-    import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
+    import { geometryOf, matrixOf, sheetGeometry, treeGeometry } from '$lib/solidMeshes';
+    import { conductorMaterial, shownConductors } from '$lib/conductors';
     import { arrowCells, centroids, cornerCells, cornerValues } from '$lib/surfaceView';
     import { vectorColor } from '$lib/vectorColormaps';
     import { placedBodies, unionSolids } from '$lib/solids';
     import { outline as shapeOutline } from '$lib/shapes';
     import { ui } from '$lib/state/ui.svelte';
+
+    /** The levels arrows by level span, dB below the top: the weakest shown are this far down. */
+    const LEVEL_DB = 40;
     import { formatValue } from '$lib/units';
     import MathName from './MathName.svelte';
     import VectorLegend from './VectorLegend.svelte';
@@ -128,15 +133,19 @@
         /** How many isolines each plane draws, inside the color scale; none when null. */
         isolines?: number | null;
         /** Field lines of `at`, the field at each node, at most `count`. */
+        /** With `key`, what they are of (the run, the quantity, the phase), so a period
+         * played again reuses them. */
         streams?: {
             at: (node: number) => [number, number, number];
             skip?: (node: number) => boolean;
             count: number;
+            key?: string;
         } | null;
         iso?: {
             level: number;
-            values: ArrayLike<number>;
+            values: () => ArrayLike<number>;
             skip?: (node: number) => boolean;
+            key?: string;
         } | null;
     } = $props();
 
@@ -239,50 +248,127 @@
     const streamGroup = new THREE.Group();
     scene.add(streamGroup);
 
+    // Field lines and isosurfaces take a few hundred milliseconds each over a large volume:
+    // those of each phase are kept, so a period plays smoothly once it has played once.
+    const CACHED = 400;
+    const streamCache = new Map<string, THREE.BufferGeometry>();
+    const isoCache = new Map<string, THREE.BufferGeometry[]>();
+    function remember<T>(cache: Map<string, T>, key: string, value: T, drop?: (value: T) => void) {
+        cache.set(key, value);
+        for (const [old, kept] of cache) {
+            if (cache.size <= CACHED) break;
+            cache.delete(old);
+            drop?.(kept);
+        }
+    }
+    const dropGeometries = (geometries: THREE.BufferGeometry[]) =>
+        geometries.forEach((geometry) => geometry.dispose());
+    // Another grid makes them stale.
+    $effect(() => {
+        void grid;
+        streamCache.forEach((geometry) => geometry.dispose());
+        streamCache.clear();
+        isoCache.forEach(dropGeometries);
+        isoCache.clear();
+    });
+
     /** The field lines, colored by strength on the sequential colors, the strongest full. */
     function buildStreams() {
-        dispose(streamGroup);
+        // A kept geometry stays for another frame; only one not kept goes.
+        streamGroup.traverse((node) => {
+            const line = node as THREE.LineSegments;
+            if (!line.geometry?.userData.cached) line.geometry?.dispose();
+            (line.material as THREE.Material | undefined)?.dispose();
+        });
         streamGroup.clear();
         if (!streams) return;
-        const lines = streamlines({ ...grid, ...streams }, { count: streams.count });
-        if (!lines.length) return;
-        const top = Math.max(...lines.map(({ strengths }) => Math.max(...strengths))) || 1;
         const sequential = ui.fieldColormap('sequential');
-        const positions: number[] = [];
-        const colors: number[] = [];
-        const color = new THREE.Color();
-        for (const { points, strengths } of lines) {
-            for (let i = 0; i + 1 < strengths.length; i++) {
-                for (const at of [i, i + 1]) {
-                    positions.push(points[3 * at], points[3 * at + 1], points[3 * at + 2]);
-                    const [r, g, b] = colormapColor(strengths[at] / top, sequential, dark);
-                    color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
-                    colors.push(color.r, color.g, color.b);
-                }
-            }
+        const key = streams.key && `${streams.key}:${streams.count}:${sequential}:${dark}`;
+        let geometry = key ? streamCache.get(key) : undefined;
+        if (!geometry) {
+            geometry = streamGeometry(
+                streamlines({ ...grid, ...streams }, { count: streams.count }),
+                sequential
+            );
+            geometry.userData.cached = !!key;
+            if (key) remember(streamCache, key, geometry, (old) => old.dispose());
         }
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        if (!geometry.getAttribute('position')) return;
         streamGroup.add(
             new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }))
         );
     }
 
+    /** Field lines as segments colored by strength, the strongest hundredth at the top. */
+    function streamGeometry(lines: Streamline[], sequential: ColormapId): THREE.BufferGeometry {
+        const geometry = new THREE.BufferGeometry();
+        if (!lines.length) return geometry;
+        const top =
+            mapRange(
+                Float64Array.from(lines.flatMap(({ strengths }) => Array.from(strengths))),
+                false
+            )[1] || 1;
+        const segments = lines.reduce(
+            (n, { strengths }) => n + Math.max(0, strengths.length - 1),
+            0
+        );
+        const positions = new Float32Array(6 * segments);
+        const colors = new Float32Array(6 * segments);
+        const color = new THREE.Color();
+        let at = 0;
+        for (const { points, strengths } of lines) {
+            for (let i = 0; i + 1 < strengths.length; i++) {
+                for (const end of [i, i + 1]) {
+                    positions.set(points.subarray(3 * end, 3 * end + 3), at);
+                    const [r, g, b] = colormapColor(
+                        Math.min(strengths[end] / top, 1),
+                        sequential,
+                        dark
+                    );
+                    color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+                    colors[at] = color.r;
+                    colors[at + 1] = color.g;
+                    colors[at + 2] = color.b;
+                    at += 3;
+                }
+            }
+        }
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        return geometry;
+    }
+
     function buildIso() {
-        dispose(isoGroup);
+        // Cached geometries stay for another frame; only uncached ones go.
+        isoGroup.traverse((node) => {
+            const mesh = node as THREE.Mesh;
+            if (!mesh.geometry?.userData.cached) mesh.geometry?.dispose();
+            (mesh.material as THREE.Material | undefined)?.dispose();
+        });
         isoGroup.clear();
         if (!iso || !isoLevels.length) return;
         const [low, high] = range;
         const size = Math.max(...box.max.map((max, a) => max - box.min[a]));
-        for (const level of isoLevels) {
-            const points = isosurface({ ...grid, values: iso.values, skip: iso.skip }, level);
-            if (!points.length) continue;
-            let geometry = new THREE.BufferGeometry();
-            geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
-            // Shared corners merged, so the surface shades smoothly.
-            geometry = mergeVertices(geometry, 1e-6 * size);
-            geometry.computeVertexNormals();
+        const key = iso.key && `${iso.key}:${isoLevels.join(',')}`;
+        let geometries = key ? isoCache.get(key) : undefined;
+        if (!geometries) {
+            const values = iso.values();
+            geometries = isoLevels.map((level) => {
+                const points = isosurface({ ...grid, values, skip: iso.skip }, level);
+                let geometry = new THREE.BufferGeometry();
+                if (!points.length) return geometry;
+                geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+                // Shared corners merged, so the surface shades smoothly.
+                geometry = mergeVertices(geometry, 1e-6 * size);
+                geometry.computeVertexNormals();
+                geometry.userData.cached = !!key;
+                return geometry;
+            });
+            if (key) remember(isoCache, key, geometries, dropGeometries);
+        }
+        for (const [k, level] of isoLevels.entries()) {
+            const geometry = geometries[k];
+            if (!geometry.getAttribute('position')) continue;
             const [r, g, b] = colormapColor((level - low) / (high - low || 1), colormap, dark);
             isoGroup.add(
                 new THREE.Mesh(
@@ -572,6 +658,45 @@
                 structure.add(lines);
             }
         }
+        // Sheets as flat polygons, wires as lines.
+        if (extruded) return;
+        for (const { node, pieces } of shownConductors(details)) {
+            const material = details.materials.find((m) => m.id === conductorMaterial(node));
+            const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
+            const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
+            for (const points of pieces) {
+                const line = new THREE.BufferGeometry().setFromPoints(
+                    points.map((p) => new THREE.Vector3(...p))
+                );
+                if (node.kind === 'wire') {
+                    structure.add(new THREE.Line(line, new THREE.LineBasicMaterial({ color })));
+                    continue;
+                }
+                structure.add(
+                    new THREE.Mesh(
+                        sheetGeometry(points),
+                        new THREE.MeshStandardMaterial({
+                            color,
+                            transparent: true,
+                            opacity: Math.max(ui.structure.opacity, 0.15),
+                            depthWrite: false,
+                            side: THREE.DoubleSide,
+                            roughness: 0.6
+                        })
+                    )
+                );
+                structure.add(
+                    new THREE.LineLoop(
+                        line,
+                        new THREE.LineBasicMaterial({
+                            color: edges,
+                            transparent: true,
+                            opacity: 0.45
+                        })
+                    )
+                );
+            }
+        }
     }
 
     type Quad = {
@@ -834,11 +959,9 @@
         if (!arrows) return;
         type Sample = { at: THREE.Vector3; v: THREE.Vector3; spacing: number };
         const samples: Sample[] = [];
-        let largest = 0;
         const add = (at: THREE.Vector3, v: THREE.Vector3, spacing: number) => {
             if (![v.x, v.y, v.z].every(Number.isFinite)) return;
             samples.push({ at, v, spacing });
-            largest = Math.max(largest, v.length());
         };
         const volume = arrows.volume;
         if (surface?.vectors) {
@@ -917,11 +1040,22 @@
                 }
             }
         }
-        const top = arrows.top && arrows.top > 0 ? arrows.top : largest;
+        // As the color range: a spike at a gap or an edge would leave the
+        // rest too short to show.
+        const top =
+            arrows.top && arrows.top > 0
+                ? arrows.top
+                : samples.length
+                  ? mapRange(
+                        samples.map(({ v }) => v.length()),
+                        false
+                    )[1]
+                  : 0;
         if (!(top > 0)) return;
         if (volume) arrowTop = top;
         // The weakest would only clutter, more so through a volume.
-        const weakest = (volume ? 0.08 : 0.03) * top;
+        const weakest =
+            (arrows.length === 'level' ? 10 ** (-LEVEL_DB / 20) : volume ? 0.08 : 0.03) * top;
         const kept = samples.filter(({ v }) => v.length() > weakest);
         if (!kept.length) return;
         const mesh = new THREE.InstancedMesh(
@@ -940,7 +1074,10 @@
         kept.forEach(({ at, v, spacing }, i) => {
             const strength = Math.min(v.length() / top, 1);
             const full = 0.9 * spacing;
-            const length = full * (arrows.scaled ? strength : 1);
+            const level = Math.max(0, 1 + (20 * Math.log10(strength)) / LEVEL_DB);
+            const length =
+                full *
+                (arrows.length === 'value' ? strength : arrows.length === 'level' ? level : 1);
             // Short arrows keep some width, so they still show, and their color.
             const width = Math.max(length, 0.4 * full);
             turn.setFromUnitVectors(yAxis, v.clone().normalize());

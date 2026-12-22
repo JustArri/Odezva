@@ -3872,14 +3872,37 @@ fn surface_of(results: &Results<Array>, index: usize) -> SurfaceValues {
 /// normal plane wave: J_s = 2 n × H_inc on its lit face, none behind.
 fn plate_current(thickness: &str) {
     let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
-    let top = format!("{}", 50.0 + thickness.parse::<f64>().unwrap());
-    project
-        .create_object(ObjectInput::new(
-            "plate",
-            PEC,
-            cuboid(("0", "0", "50"), ("2", "2", &top)),
-        ))
-        .unwrap();
+    if thickness == "0" {
+        use odezva_core::data::{
+            geometry::Axis,
+            node::{NodeInput, NodeKind},
+        };
+        project
+            .create_node(NodeInput::new(
+                "plate",
+                NodeKind::Sheet {
+                    axis: Axis::Z,
+                    at: "50".into(),
+                    material: PEC,
+                    profile: Shape::Box {
+                        min: Point::new(Some("0".into()), Some("0".into()), None),
+                        max: Point::new(Some("2".into()), Some("2".into()), None),
+                        bevels: Vec::new(),
+                    },
+                    thickness: None,
+                },
+            ))
+            .unwrap();
+    } else {
+        let top = format!("{}", 50.0 + thickness.parse::<f64>().unwrap());
+        project
+            .create_object(ObjectInput::new(
+                "plate",
+                PEC,
+                cuboid(("0", "0", "50"), ("2", "2", &top)),
+            ))
+            .unwrap();
+    }
     plane_wave(&mut project, "0", "0", "0");
     surface_monitor(&mut project, MonitorField::SurfaceCurrent, "5", None);
     let results = run(&mut project, "60");
@@ -3921,6 +3944,11 @@ fn a_conducting_plate_carries_twice_the_incident_current_on_its_lit_face() {
 #[test]
 fn a_thin_sheet_keeps_both_faces() {
     plate_current("0.1");
+}
+
+#[test]
+fn a_sheet_of_no_thickness_carries_its_current_on_both_faces() {
+    plate_current("0");
 }
 
 /// A coaxial line at 4 GHz, matched at both ends: per length, the inner

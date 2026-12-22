@@ -979,3 +979,41 @@ hanging voltages at P (eⁿ + eⁿ⁺¹)/2. Average the pull by the trapezoid
 rule from the half step before the first substep. The energy is then
 kept to rounding at the coarse grid's own limit
 ([phase 4](fdtd-3d-subgridding.md#phase-4-local-time-steps-the-prototype)).
+
+## An empty surface current on a sheet
+
+**Symptom.** A surface-current monitor on an RFID tag's copper, drawn as
+zero-thickness sheets, stored no facets at all.
+
+**Cause.** A facet carries current when one side is a conductor and the
+other is not. A sheet has no inside: both of its sides lie outside it,
+so every facet was dropped.
+
+**Fix.** A flat conductor's facets carry the current on each face whose
+side is not a conductor, once per face, unless a later sheet covers the
+spot.
+
+## A field that shows as one flat color
+
+**Symptom.** An E field near a chip's feed gap showed as a flat field
+with a dot at the gap, though it was fine: 25.7 kV/m at the gap against
+a median of 42 V/m.
+
+**Cause.** The automatic color range, the arrows' lengths and the field
+lines' colors all took the peak, so one spike set the scale for the rest.
+
+**Fix.** They take the 99th percentile of the magnitude: the strongest
+hundredth saturates at the top of the scale. Arrows may also be sized by
+level in dB, which shows 40 dB of the field at once.
+
+## A player that stalls in 3D
+
+**Symptom.** Playing a field's phase with an isosurface or field lines
+ran at about one frame a second on a 150 × 84 × 63 grid.
+
+**Cause.** Both are rebuilt for every phase, and their loops built small
+arrays and closures for every cell and step.
+
+**Fix.** Write the loops with typed arrays and plain numbers, and keep
+each phase's finished geometry, so the second time round it is drawn
+from the cache. The 2D cut draws at a coarser raster while it plays.

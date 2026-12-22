@@ -37,6 +37,7 @@
         valueUnit,
         structure = [],
         structureOpacity = 0.25,
+        draft = false,
         range: fixed = null,
         maxHeight = 720,
         axes = ['x', 'z'],
@@ -74,6 +75,8 @@
         }[];
         /** How opaque the objects' fill is, 0–1; their outlines always show. */
         structureOpacity?: number;
+        /** Drawn at a lower resolution and scaled up, as while a field plays. */
+        draft?: boolean;
         /** The color scale's range; from the values when absent, so frames of a series can share one. */
         range?: [number, number] | null;
         /** The tallest the map gets; it also shrinks to fit the pane with what follows it. */
@@ -140,11 +143,20 @@
         fixed ?? (values ? mapRange(values, diverging) : [0, 1])
     );
 
+    // The canvas's pixels: the screen's, or in a draft at most DRAFT_PIXELS, which the
+    // browser scales up; a full-screen map interpolated takes too long for each frame.
+    const DRAFT_PIXELS = 300_000;
+    const raster = $derived.by(() => {
+        if (typeof window === 'undefined') return { width: 0, height: 0 };
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const [width, height] = [box.width * ratio, box.height * ratio];
+        const shrink = draft ? Math.min(1, Math.sqrt(DRAFT_PIXELS / (width * height || 1))) : 1;
+        return { width: Math.round(width * shrink), height: Math.round(height * shrink) };
+    });
+
     // Kept while the size and geometry hold, so a series' frames do not redo it.
     const pixelMaterials = $derived.by(() => {
-        if (typeof window === 'undefined') return null;
-        const ratio = Math.min(window.devicePixelRatio || 1, 2);
-        const [width, height] = [Math.round(box.width * ratio), Math.round(box.height * ratio)];
+        const { width, height } = raster;
         return regions && materialsAt && width > 0 && height > 0
             ? materialsAt(width, height)
             : null;
@@ -152,9 +164,7 @@
 
     $effect(() => {
         if (!canvas) return;
-        const ratio = Math.min(window.devicePixelRatio || 1, 2);
-        const width = Math.round(box.width * ratio);
-        const height = Math.round(box.height * ratio);
+        const { width, height } = raster;
         canvas.width = width;
         canvas.height = height;
         if (!values) return;

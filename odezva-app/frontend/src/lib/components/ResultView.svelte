@@ -20,7 +20,7 @@
         Units
     } from '$lib/generated/runtime/models';
     import { frameAt, loadJobMap, type MapFrames, type MapQuery } from '$lib/materialMap';
-    import { ui } from '$lib/state/ui.svelte';
+    import { ui, type ArrowLength } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, copySpans, objectSpans } from '$lib/geometry';
     import { outline, outlineEdges, outlinePath } from '$lib/shapes';
@@ -62,6 +62,7 @@
     import MathName from './MathName.svelte';
     import ResonanceFinder from './ResonanceFinder.svelte';
     import Playback from './Playback.svelte';
+    import DragNumber from './DragNumber.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
     import ComplexChart, { type ComplexCurve, type GoalMark } from './ComplexChart.svelte';
     import FieldMap from './FieldMap.svelte';
@@ -93,6 +94,7 @@
         planeAxes,
         planeMaterials,
         sectionMaterials,
+        sectionConductors,
         sectionStructure,
         sliceArrays,
         volumeShape,
@@ -405,6 +407,13 @@
     const planeAt = $derived(
         (loadedGrid?.[`grid.${normal}`]?.data[planeIndex] ?? 0) / units.length.scale
     );
+    // Half the cell beside the plane, within which a sheet lies in it.
+    const planeTolerance = $derived.by(() => {
+        const lines = loadedGrid?.[`grid.${normal}`]?.data;
+        if (!lines || lines.length < 2) return 0;
+        const k = Math.min(planeIndex, lines.length - 2);
+        return Math.abs(lines[k + 1] - lines[k]) / 2 / units.length.scale;
+    });
     const sliced = (loaded: Record<string, NpyArray> | null) =>
         loaded && volume ? sliceArrays(loaded, volume, normal, planeIndex) : loaded;
     const arrays = $derived(sliced(loadedArrays));
@@ -502,14 +511,31 @@
 
     /** The isosurfaces' values over the whole volume, as `values` gives them for a cut, or
      * none while they are off. */
-    function isoValues(
-        values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null
-    ): { level: number; values: ArrayLike<number>; skip?: (node: number) => boolean } | null {
+    function isoValues(values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null): {
+        level: number;
+        values: () => ArrayLike<number>;
+        skip?: (node: number) => boolean;
+        key?: string;
+    } | null {
         const source = seriesRefs ? rawFrames : loadedArrays;
         if (!ui.fieldIso.show || planes3dShown.length !== 3 || !source) return null;
-        const whole = values(source);
-        return whole ? { level: ui.fieldIso.level, values: whole, skip: inConductor } : null;
+        return {
+            level: ui.fieldIso.level,
+            // Read only when no surface of this phase is kept.
+            values: () => values(source) ?? new Float64Array(),
+            skip: inConductor,
+            key: snapshotKey(
+                `${mapShown}:${mapPartShown}:${ui.fieldDb}:${ui.fieldDbFloor}:${clampTop}`
+            )
+        };
     }
+
+    /** What a snapshot's volume shows at the phase shown, for what the 3D view keeps;
+     * none for a series, whose frames change. */
+    const snapshotKey = (what: string) =>
+        result.data.type === 'field_snapshot'
+            ? `${job.id}:${result.output}:${shownPhase}:${arrowPhase}:${what}`
+            : undefined;
 
     /** Whether a volume node lies in a conductor, where isosurfaces stay open. */
     const inConductor = $derived.by(() => {
@@ -652,10 +678,13 @@
     // field's cutting plane, where they cut it.
     const structure = $derived(
         volume && !volumeLine && grid
-            ? sectionStructure(details, normal, planeAt, {
-                  across: span(grid['grid.x']),
-                  up: span(grid['grid.z'])
-              })
+            ? [
+                  ...sectionStructure(details, normal, planeAt, {
+                      across: span(grid['grid.x']),
+                      up: span(grid['grid.z'])
+                  }),
+                  ...sectionConductors(details, normal, planeAt, planeTolerance)
+              ]
             : details.domain.dimension === 'two'
               ? drawnBodies(details).flatMap(({ node, body }) =>
                     bodyCopies(body).flatMap((leaf) => {
@@ -965,13 +994,18 @@
             planes3dShown.length === 3 &&
             volumeAt &&
             (result.data.type === 'field_snapshot' || result.data.type === 'field_series')
-            ? { at: volumeAt, skip: inConductor, count: ui.fieldStreams.count }
+            ? {
+                  at: volumeAt,
+                  skip: inConductor,
+                  count: ui.fieldStreams.count,
+                  key: snapshotKey('streams')
+              }
             : null
     );
 
     const arrowOptions = $derived.by<ArrowOptions | null>(() => {
         if (!arrowsShown || !(shows3d || surfaceGrid)) return null;
-        const { density, scaled, where } = ui.fieldArrows;
+        const { density, length, where } = ui.fieldArrows;
         let top: number | null = null;
         if (result.data.type === 'field_series') top = extent?.magnitude ?? null;
         else if (surfaceGrid)
@@ -995,14 +1029,14 @@
                 ? `${magnitudeName} at φ = ${arrowPhase}°`
                 : magnitudeName;
         const unit = fieldLabel || '1';
-        if (where !== 'volume' || surfaceGrid) return { density, scaled, top, name, unit };
+        if (where !== 'volume' || surfaceGrid) return { density, length, top, name, unit };
         if (!source) return null;
         // Read only at the nodes arrows stand on.
         const at = volumeAt;
         if (!at) return null;
         return {
             density,
-            scaled,
+            length,
             top,
             name,
             unit,
@@ -1374,7 +1408,7 @@
         {@const data = result.data}
         {@const title = `Field at ${formatNumber(data.frequency / units.frequency.scale)} ${units.frequency.name}`}
         {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
-        {@const instant = phase === 0 ? 'Re' : phase === 270 ? 'Im' : null}
+        {@const instant = playerPlaying ? null : phase === 0 ? 'Re' : phase === 270 ? 'Im' : null}
         {@const name =
             mapPartShown === 'phase'
                 ? mapShown === 'vector'
@@ -1582,7 +1616,7 @@
         {@const data = result.data}
         {@const phasorValues = { x: arrays.values }}
         {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
-        {@const instant = phase === 0 ? 'Re' : phase === 270 ? 'Im' : null}
+        {@const instant = playerPlaying ? null : phase === 0 ? 'Re' : phase === 270 ? 'Im' : null}
         {@const part = mapPartShown === 'peak' ? 'abs' : mapPartShown}
         {@const name =
             part === 'phase'
@@ -2586,7 +2620,9 @@
             {#each ['re', 'im', 'abs', 'peak', 'rms'] as const as p (p)}
                 {@const on =
                     p === 're' || p === 'im'
-                        ? mapPartShown === 'phase' && shownPhase === (p === 're' ? 0 : 270)
+                        ? mapPartShown === 'phase' &&
+                          !playerPlaying &&
+                          shownPhase === (p === 're' ? 0 : 270)
                         : mapPartShown === p}
                 <button
                     type="button"
@@ -2766,6 +2802,7 @@
                 range={shown.range}
                 structure={ui.structure.show ? structure : []}
                 structureOpacity={ui.structure.opacity}
+                draft={playerPlaying}
                 overlay={player ? overlay : undefined}
                 {panel}
                 isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
@@ -2817,33 +2854,28 @@
                 <option value="planes">On the planes</option>
             </select>
         {/if}
-        <select
-            class="control h-7 w-auto py-0 text-xs"
-            aria-label="Arrow density"
-            title="Arrows along a plane's longer side"
-            disabled={!arrows.show}
+        <DragNumber
+            label="Arrow density"
+            title="Arrows along the longer side: drag, click to type, or scroll"
+            suffix=" across"
+            min={4}
+            max={64}
             value={arrows.density}
-            onchange={(event) =>
-                (ui.fieldArrows = {
-                    ...arrows,
-                    density: Number(event.currentTarget.value)
-                })}>
-            {#each [10, 15, 20, 30, 40] as count (count)}
-                <option value={count}>{count} across</option>
-            {/each}
-        </select>
+            disabled={!arrows.show}
+            onchange={(density) => (ui.fieldArrows = { ...arrows, density })} />
         <select
             class="control h-7 w-auto py-0 text-xs"
             aria-label="Arrow length"
-            title="Whether an arrow's length follows the field's strength"
+            title="Whether an arrow's length follows the field's strength: in proportion, or by its level over the 40 dB below the top, so weak fields show beside strong ones"
             disabled={!arrows.show}
-            value={arrows.scaled ? 'scaled' : 'fixed'}
+            value={arrows.length}
             onchange={(event) =>
                 (ui.fieldArrows = {
                     ...arrows,
-                    scaled: event.currentTarget.value === 'scaled'
+                    length: event.currentTarget.value as ArrowLength
                 })}>
-            <option value="scaled">Length by value</option>
+            <option value="value">Length by value</option>
+            <option value="level">Length by level (dB)</option>
             <option value="fixed">Fixed length</option>
         </select>
     </div>

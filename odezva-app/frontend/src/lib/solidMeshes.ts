@@ -553,3 +553,22 @@ export function featureEdges(geometry: THREE.BufferGeometry, angle: number): THR
     edges.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
     return edges;
 }
+
+/** A sheet's outline as a flat polygon, triangulated in the plane it spans. */
+export function sheetGeometry(points: Vec3[]): THREE.BufferGeometry {
+    const vectors = points.map((p) => new THREE.Vector3(...p));
+    const normal = new THREE.Vector3();
+    for (let k = 0; k < vectors.length; k++) {
+        const [a, c] = [vectors[k], vectors[(k + 1) % vectors.length]];
+        normal.x += (a.y - c.y) * (a.z + c.z);
+        normal.y += (a.z - c.z) * (a.x + c.x);
+        normal.z += (a.x - c.x) * (a.y + c.y);
+    }
+    const across = [normal.x, normal.y, normal.z].map(Math.abs);
+    const drop = across.indexOf(Math.max(...across));
+    const [u, v] = [0, 1, 2].filter((i) => i !== drop);
+    const flat = points.map((p) => new THREE.Vector2(p[u], p[v]));
+    const geometry = new THREE.BufferGeometry().setFromPoints(vectors);
+    if (vectors.length > 2) geometry.setIndex(THREE.ShapeUtils.triangulateShape(flat, []).flat());
+    return geometry;
+}

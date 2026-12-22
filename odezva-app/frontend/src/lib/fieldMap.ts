@@ -199,14 +199,23 @@ export function phases(count: number): Float64Array {
     return Float64Array.from({ length: count }, (_, k) => (360 * k) / count);
 }
 
-/** The color range of a map: from zero for |·|, symmetric about zero otherwise. */
+/**
+ * The color range of a map: from zero for |·|, symmetric about zero
+ * otherwise, up to the 99th percentile of |value|. A feed's gap or a
+ * sheet's edge holds a near-singular spike that would leave the rest at
+ * one color; the hottest hundredth takes the top color instead.
+ */
 export function mapRange(values: ArrayLike<number>, diverging: boolean): [number, number] {
-    let max = 0;
+    const magnitudes = new Float64Array(values.length);
+    let count = 0;
     for (let i = 0; i < values.length; i++) {
         const value = Math.abs(values[i]);
         // A diverged value would turn the whole range into NaN or ∞.
-        if (Number.isFinite(value)) max = Math.max(max, value);
+        if (Number.isFinite(value)) magnitudes[count++] = value;
     }
+    const finite = magnitudes.subarray(0, count).sort();
+    let max = count ? finite[Math.ceil(0.99 * (count - 1))] : 0;
+    if (max === 0 && count) max = finite[count - 1];
     if (max === 0) max = 1;
     return diverging ? [-max, max] : [0, max];
 }
@@ -411,19 +420,28 @@ export function rasterize(
         const k1 = Math.min(k + 1, nz - 1);
         const wx = across.weight[c];
         const wz = up.weight[r];
-        const corners: [number, number][] = [
-            [i * nz + k, (1 - wx) * (1 - wz)],
-            [i1 * nz + k, wx * (1 - wz)],
-            [i * nz + k1, (1 - wx) * wz],
-            [i1 * nz + k1, wx * wz]
-        ];
-        let sum = 0;
-        let total = 0;
-        for (const [at, weight] of corners) {
-            if (weight === 0 || (regions && region !== null && regions[at] !== region)) continue;
-            sum += weight * values[at];
-            total += weight;
+        // The four corners written out: arrays or closures per pixel would cost more than
+        // the blend.
+        const a00 = i * nz + k;
+        const a10 = i1 * nz + k;
+        const a01 = i * nz + k1;
+        const a11 = i1 * nz + k1;
+        let w00 = (1 - wx) * (1 - wz);
+        let w10 = wx * (1 - wz);
+        let w01 = (1 - wx) * wz;
+        let w11 = wx * wz;
+        if (regions && region !== null) {
+            if (regions[a00] !== region) w00 = 0;
+            if (regions[a10] !== region) w10 = 0;
+            if (regions[a01] !== region) w01 = 0;
+            if (regions[a11] !== region) w11 = 0;
         }
+        let sum = 0;
+        if (w00) sum += w00 * values[a00];
+        if (w10) sum += w10 * values[a10];
+        if (w01) sum += w01 * values[a01];
+        if (w11) sum += w11 * values[a11];
+        const total = w00 + w10 + w01 + w11;
         const blended = sum / total;
         return total > 0 && Number.isFinite(blended) ? blended : nearest;
     };

@@ -30,64 +30,113 @@ const tetrahedra = [
 /** The triangles where the value is `level`, as x, y, z of each corner, three per triangle. */
 export function isosurface(grid: NodeGrid, level: number): Float32Array {
     const [nx, ny, nz] = [grid.x.length, grid.y.length, grid.z.length];
-    const node = (i: number, j: number, k: number) => (i * ny + j) * nz + k;
-    const out: number[] = [];
-    const p: number[][] = Array.from({ length: 8 }, () => [0, 0, 0]);
+    const values = grid.values;
+    // Each corner's node from the cell's first, and its offsets along x, y and z.
+    const offsets = corners.map(([a, b, d]) => (a * ny + b) * nz + d);
+    const out = new Growing();
+    const p = new Float64Array(24);
     const v = new Float64Array(8);
-    const ids = new Int32Array(8);
-
+    const skip = grid.skip;
     for (let i = 0; i + 1 < nx; i++) {
         for (let j = 0; j + 1 < ny; j++) {
+            const row = (i * ny + j) * nz;
             cells: for (let k = 0; k + 1 < nz; k++) {
+                const first = row + k;
                 let below = 0;
                 for (let c = 0; c < 8; c++) {
-                    const [a, b, d] = corners[c];
-                    const id = node(i + a, j + b, k + d);
-                    const value = grid.values[id];
-                    if (!Number.isFinite(value) || grid.skip?.(id)) continue cells;
-                    ids[c] = id;
+                    const value = values[first + offsets[c]];
+                    if (!(value === value) || !Number.isFinite(value)) continue cells;
                     v[c] = value;
-                    p[c][0] = grid.x[i + a];
-                    p[c][1] = grid.y[j + b];
-                    p[c][2] = grid.z[k + d];
                     if (value < level) below++;
                 }
+                // Most cells lie wholly on one side: nothing more to read.
                 if (below === 0 || below === 8) continue;
+                if (skip) for (let c = 0; c < 8; c++) if (skip(first + offsets[c])) continue cells;
+                for (let c = 0; c < 8; c++) {
+                    const [a, b, d] = corners[c];
+                    p[3 * c] = grid.x[i + a];
+                    p[3 * c + 1] = grid.y[j + b];
+                    p[3 * c + 2] = grid.z[k + d];
+                }
                 for (const tet of tetrahedra) march(tet, p, v, level, out);
             }
         }
     }
-    return Float32Array.from(out);
+    return out.array();
 }
 
-function march(tet: number[], p: number[][], v: Float64Array, level: number, out: number[]) {
-    const inside = tet.filter((c) => v[c] < level);
-    const outside = tet.filter((c) => v[c] >= level);
-    if (!inside.length || !outside.length) return;
-    const cross = (a: number, b: number) => {
-        const t = (level - v[a]) / (v[b] - v[a]);
-        return [0, 1, 2].map((e) => p[a][e] + t * (p[b][e] - p[a][e]));
-    };
+/** Floats appended as they come, without boxing them in an array. */
+class Growing {
+    private data = new Float32Array(1 << 16);
+    private length = 0;
+    push(x: number, y: number, z: number) {
+        if (this.length + 3 > this.data.length) {
+            const larger = new Float32Array(this.data.length * 2);
+            larger.set(this.data);
+            this.data = larger;
+        }
+        this.data[this.length++] = x;
+        this.data[this.length++] = y;
+        this.data[this.length++] = z;
+    }
+    array(): Float32Array {
+        return this.data.slice(0, this.length);
+    }
+}
+
+// A point where the level crosses an edge, written into `into` at `at`.
+const crossings = new Float64Array(12);
+
+function cross(p: Float64Array, v: Float64Array, level: number, a: number, b: number, at: number) {
+    const t = (level - v[a]) / (v[b] - v[a]);
+    for (let e = 0; e < 3; e++)
+        crossings[at + e] = p[3 * a + e] + t * (p[3 * b + e] - p[3 * a + e]);
+}
+
+function march(tet: number[], p: Float64Array, v: Float64Array, level: number, out: Growing) {
+    let insideCount = 0;
+    const inside = [0, 0, 0, 0];
+    const outside = [0, 0, 0, 0];
+    let outsideCount = 0;
+    for (const c of tet) {
+        if (v[c] < level) inside[insideCount++] = c;
+        else outside[outsideCount++] = c;
+    }
+    if (!insideCount || !outsideCount) return;
     // Up the gradient: from a node below the level to one above it.
-    const up = [0, 1, 2].map((e) => p[outside[0]][e] - p[inside[0]][e]);
-    const emit = (a: number[], b: number[], c: number[]) => {
-        const u = [0, 1, 2].map((e) => b[e] - a[e]);
-        const w = [0, 1, 2].map((e) => c[e] - a[e]);
-        const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
-        const facing = n[0] * up[0] + n[1] * up[1] + n[2] * up[2];
-        out.push(...a, ...(facing < 0 ? c : b), ...(facing < 0 ? b : c));
+    const [o, n] = [3 * outside[0], 3 * inside[0]];
+    const up0 = p[o] - p[n];
+    const up1 = p[o + 1] - p[n + 1];
+    const up2 = p[o + 2] - p[n + 2];
+    const emit = (a: number, b: number, c: number) => {
+        const u0 = crossings[b] - crossings[a];
+        const u1 = crossings[b + 1] - crossings[a + 1];
+        const u2 = crossings[b + 2] - crossings[a + 2];
+        const w0 = crossings[c] - crossings[a];
+        const w1 = crossings[c + 1] - crossings[a + 1];
+        const w2 = crossings[c + 2] - crossings[a + 2];
+        const facing =
+            (u1 * w2 - u2 * w1) * up0 + (u2 * w0 - u0 * w2) * up1 + (u0 * w1 - u1 * w0) * up2;
+        const [second, third] = facing < 0 ? [c, b] : [b, c];
+        out.push(crossings[a], crossings[a + 1], crossings[a + 2]);
+        out.push(crossings[second], crossings[second + 1], crossings[second + 2]);
+        out.push(crossings[third], crossings[third + 1], crossings[third + 2]);
     };
-    if (inside.length === 1 || outside.length === 1) {
-        const [lone, others] = inside.length === 1 ? [inside[0], outside] : [outside[0], inside];
-        emit(cross(lone, others[0]), cross(lone, others[1]), cross(lone, others[2]));
+    if (insideCount === 1 || outsideCount === 1) {
+        const lone = insideCount === 1 ? inside[0] : outside[0];
+        const others = insideCount === 1 ? outside : inside;
+        cross(p, v, level, lone, others[0], 0);
+        cross(p, v, level, lone, others[1], 3);
+        cross(p, v, level, lone, others[2], 6);
+        emit(0, 3, 6);
     } else {
         const [a, b] = inside;
         const [c, d] = outside;
-        const ac = cross(a, c);
-        const ad = cross(a, d);
-        const bc = cross(b, c);
-        const bd = cross(b, d);
-        emit(ac, ad, bd);
-        emit(ac, bd, bc);
+        cross(p, v, level, a, c, 0);
+        cross(p, v, level, a, d, 3);
+        cross(p, v, level, b, c, 6);
+        cross(p, v, level, b, d, 9);
+        emit(0, 3, 9);
+        emit(0, 9, 6);
     }
 }

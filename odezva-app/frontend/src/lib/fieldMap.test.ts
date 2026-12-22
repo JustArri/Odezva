@@ -99,6 +99,10 @@ test('signed values get a range symmetric about zero', () => {
     expect(mapRange([-1, 3], true).join()).toBe('-3,3');
     expect(mapRange([1, 3], false).join()).toBe('0,3');
     expect(mapRange([0, 0], false).join()).toBe('0,1');
+    // A lone spike saturates instead of setting the range.
+    const spiked = Array.from({ length: 1000 }, (_, i) => (i === 500 ? 1e6 : 1 + (i % 10)));
+    expect(mapRange(spiked, false)[1]).toBe(10);
+    expect(mapRange([0, 0, 5], false).join()).toBe('0,5');
 });
 
 test('the nearest coordinate of an uneven grid', () => {

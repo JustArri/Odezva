@@ -76,6 +76,7 @@ pub(super) fn conductor_facets(
     let front = |at: [f64; 3]| (0..objects.len()).rev().find(|&k| contains(k, at));
 
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for (k, (outline, bounds, material)) in objects.iter().enumerate() {
         // Only a conductor's faces, or those a conductor may border.
         if !conductor(*material) && !conductors.iter().any(|c| touches(c, bounds)) {
@@ -88,8 +89,38 @@ pub(super) fn conductor_facets(
             facets = outline.facets(step);
         }
         let nudge = NUDGE * step;
+        // An opaque sheet has no inside: each of its faces carries the
+        // current on its own side, unless a later sheet covers the spot.
+        let flat = (0..3).find(|&i| bounds[i] == bounds[i + 3]);
         for facet in facets {
             if !inside(facet.at) {
+                continue;
+            }
+            if let Some(axis) = flat {
+                if !conductor(*material) {
+                    break;
+                }
+                let covered = (k + 1..objects.len()).any(|later| {
+                    let b = &objects[later].1;
+                    b[axis] == b[axis + 3] && contains(later, facet.at)
+                });
+                if facet.normal[axis].abs() < 0.5 || covered {
+                    continue;
+                }
+                for sign in [1.0, -1.0] {
+                    let mut normal = [0.0; 3];
+                    normal[axis] = sign;
+                    let beside: [f64; 3] = std::array::from_fn(|i| facet.at[i] + nudge * normal[i]);
+                    let key = (facet.at.map(f64::to_bits), sign > 0.0);
+                    if within(beside) && !conductor(materials.at(beside)) && seen.insert(key) {
+                        out.push(ConductorFacet {
+                            facet,
+                            normal,
+                            shape: [[0.0; 3]; 3],
+                            material: *material,
+                        });
+                    }
+                }
                 continue;
             }
             let side = |sign: f64| -> [f64; 3] {

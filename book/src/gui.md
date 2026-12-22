@@ -363,9 +363,11 @@ with a color bar and the value under the mouse below it:
   range, down to a **Floor** (−40 dB by default, remembered), which shows
   weak fields beside strong ones. **Max** fixes the top of the color
   range (0 dB on a dB scale) for the result shown; stronger values take
-  the top color, and empty goes back to the values' own range.
+  the top color, and empty goes back to the values' own range: up to
+  their 99th percentile, so the strongest hundredth, such as the spike
+  at a feed gap, saturates rather than leave the rest in one color.
 - A 3D result's cuts and planes share one scale, its whole volume's
-  range (and 0 dB at the volume's largest value), so a cut where the
+  range (and 0 dB at the volume's 99th percentile), so a cut where the
   field is weak looks weak and cuts compare.
 - **E⃗** (after |E⃗|) colors each point by all three components of the
   real field at the instant shown: **Re**, **Im**, a phase played, or a
@@ -381,7 +383,8 @@ with a color bar and the value under the mouse below it:
   readout gives the components and the length.
 - A frequency monitor's map always has a player through one period
   under it, and **Re** and **Im** are two of its instants: φ = 0° and
-  φ = −90° (270°). They stay lit while the player stands there, and
+  φ = −90° (270°). They stay lit while the player stands there, but
+  not while it plays, so the name does not flicker as it passes; and
   frame counts are multiples of four so 270° is a frame. **|·|**,
   **Peak** and **RMS** hold over the whole period; playing or moving the
   player from them shows the field at that instant again. Each frame
@@ -406,13 +409,20 @@ with a color bar and the value under the mouse below it:
     through the whole volume, colored by strength. With no plane shown,
     the color scale is theirs, |E⃗| at that phase.
   - **On the planes** draws them dark on the planes shown.
-  - About as many as chosen stand along the longer side, each at its
-    nearest node. None stand in conductors, nor where the field is under
-    8 % (3 % on planes) of the top.
+  - About as many as the density says stand along the longer side, each
+    at its nearest node. The density is a field to drag sideways, as in
+    Blender: a click types it, the wheel and the arrow keys step it.
+    None stand in conductors, nor where the field is under 8 % (3 % on
+    planes) of the top.
+  - The top is the 99th percentile of the field's strength over the
+    period or the series, so a spike at a feed gap does not shrink the
+    rest; the few arrows above it are drawn full.
   - **Length by value** makes an arrow as long as its spacing at the
-    top, the peak over the period or the series. A short one keeps 40 %
-    of the full width, so it still shows. **Fixed length** draws them all
-    full.
+    top. A short one keeps 40 % of the full width, so it still shows.
+    **Length by level (dB)** scales it by the level below the top over
+    40 dB: full at the top, half at −20 dB, none below −40 dB, so weak
+    and strong fields show at once, as CST's smart scaling does.
+    **Fixed length** draws them all full.
 - **X**, **Y** and **Z** at the 3D view's top right look along an axis,
   as Fusion 360's view cube does, with the volume fitted: from its +
   side, again for the − side. The view is then orthographic, so the
