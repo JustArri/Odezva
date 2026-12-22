@@ -264,6 +264,20 @@ impl Walls {
             held.insert(place, space.places[place]);
             space.places[place] = 0;
         }
+        // A free end's node sits mid-way in its dual cell, whose half past
+        // the end would hold the wire's charge as though it went on: its E
+        // edges across the wire take half the cell's permittivity.
+        for &(beyond, ref across) in &wires.ends {
+            if space.places[beyond] == 0 {
+                continue;
+            }
+            for &(component, index) in across {
+                let entry = *space.entry(component, index);
+                if entry.b != 0.0 {
+                    space.set_entry(component, index, entry.value / 2.0, entry.sigma / 2.0);
+                }
+            }
+        }
         Ok(Self {
             list,
             surfaces,
@@ -374,6 +388,9 @@ struct WireGrid {
     /// The H faces beside their edges: component, p, the wire's axis and
     /// the weight of the face's edges along it.
     faces: Vec<(Component, [usize; 3], usize, f64)>,
+    /// Each end of a wire's path: the place of the E edge past it along
+    /// the wire, and the E edges across the wire at the end's node.
+    ends: Vec<(usize, Vec<(Component, usize)>)>,
 }
 
 /// Where conductors are, sampled.
@@ -553,6 +570,37 @@ impl<'a> Geometry<'a> {
                 }
                 Ok(k)
             };
+            let ends = [
+                runs.first().map(|&(a, from, to)| (a, from, from[a] > to[a])),
+                runs.last().map(|&(a, from, to)| (a, to, to[a] > from[a])),
+            ];
+            for (a, at, upward) in ends.into_iter().flatten() {
+                let mut p = [0; 3];
+                for axis in 0..3 {
+                    p[axis] = node(axis, at[axis])? + 1;
+                }
+                // An E edge's p is its upper node's, plus one on its axis.
+                let mut beyond = p;
+                if !upward {
+                    beyond[a] -= 1;
+                }
+                if beyond[a] < 1 || beyond[a] >= space.lines[a].len() {
+                    continue;
+                }
+                let place = Component::along(true, a).index() * size + space.layout.at(beyond);
+                let mut across = Vec::new();
+                for b in [(a + 1) % 3, (a + 2) % 3] {
+                    for qb in [p[b] - 1, p[b]] {
+                        if qb < 1 || qb >= space.lines[b].len() {
+                            continue;
+                        }
+                        let mut q = p;
+                        q[b] = qb;
+                        across.push((Component::along(true, b), space.layout.at(q)));
+                    }
+                }
+                grid.ends.push((place, across));
+            }
             for &(a, from, to) in runs {
                 let mut p = [0; 3];
                 for axis in 0..3 {

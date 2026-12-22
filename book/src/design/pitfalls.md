@@ -1265,3 +1265,24 @@ Guarded by
 `lossy_layers_across_e_take_the_harmonic_mean_of_their_complex_permittivity`.
 The sphere now reads +2.3 %, still first order, as the lossless spheres
 of c32 do (the averaging keeps only the tensor's diagonal).
+
+## A thin wire's free end that rang half a cell long
+
+**Symptom.** The validation's thin-wire dipole (`c26`, 142 mm, radius
+0.5 mm) resonated at 0.941, 0.959 and 0.976 GHz at 20, 40 and 80 cells
+per wavelength, against 0.9964 GHz from the moment method: low, and
+rising by half a cell's worth with every halving. The same dipole cut
+half a cell shorter at each end read 0.9990 and 0.9954 GHz.
+
+**Cause.** A wire's end node sits in the middle of its dual cell. The E
+edges across the wire at that node hold the charge the wire gathers
+there, and the half of their cell past the end stored it as though the
+wire went on: each free end acted half a cell long.
+
+**Fix.** At a free end (one whose next edge along the wire is not held),
+the E edges across the wire at the end's node take half their cell's
+permittivity and conductivity. Guarded by
+`a_thin_wire_dipole_resonates_by_its_length_and_radius`, which now
+compares three radii against the moment method within 2 % and the 60
+cells per wavelength run within 0.5 % of the 40. The dipole now reads
+1.0108, 0.9907, 0.9905 GHz.

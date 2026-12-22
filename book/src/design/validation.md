@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **27 PASS** and **2 FAIL**, one of them (c34) by a reference stricter than its size allows. Ten are
+Of the 52 cases, 29 were run: **28 PASS** and **1 FAIL**, one of them (c34) by a reference stricter than its size allows. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -130,7 +130,7 @@ the solver's wall-clock seconds over all levels.
 | c23 | Luneburg lens R 3λ | Tier 3 | – | – | – | – | not run |
 | c24 | Short current element I·l 1 mA·m along x, y, z and a diagonal | analytic | z: 4.38951 vs 4.38953 mW, 1.7610 vs 1.7609 dBi; worst: near vs far power 0.10 % (y) | 0.1 % / 1 % | – (all levels within 0.1 %) | 1100 | PASS |
 | c25 | c24 at ¼ and ⅛ λ from the PML | c24 centered | power change +0.011 % (¼ λ), −0.002 % (⅛ λ); directivity +0.14 %, +0.11 % | 0.14 % / 2 % | – | 749 | PASS |
-| c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges | 0.976 GHz, R 72.5 Ω, 2.138 dBi, realized gain within 0.023 dB of D × efficiency × mismatch; resonance not converged (0.941, 0.959, 0.976 GHz) | in range; not converging | – | 782 | FAIL |
+| c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges; moment method 0.9964 GHz | 0.9905 GHz (1.0108, 0.9907, 0.9905), R 72.6 Ω, 2.139 dBi; converged, 0.6 % below the moment method. Before the wire-end fix: 0.941, 0.959, 0.976 GHz, not converging | in range | – | 240 | PASS |
 | c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.27 + j0.12 Ω vs 36.25 Ω (half c26's R, 80 cells per wavelength); resonances 0.941, 0.959, 0.976 GHz as c26's; +3.009 dB over c26 (3.010). Before the fix: 13.6 − j500 Ω, no resonance | 0.0034 / 0.02 (was −14) | – | 7 | PASS |
 | c28 | Probe-fed patch | design formulas | – | – | – | – | not run |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
@@ -204,9 +204,8 @@ a local change.
 7. **Conformal PEC walls converge at first order** (c02, c03's sphere):
    the turned box's error is 29.6 times c01's at the same cells,
    extrapolating to 6.24566 against 6.24568 GHz.
-8. **The thin-wire dipole's resonance has not converged** (c26). It rises
-   by about 0.017 GHz per halving of the cells; the solver's own test
-   expects some 2 % low at 20 cells per wavelength.
+8. Fixed: **a thin wire's free end acted half a cell long** (c26); see
+   [Bugs found and fixed](#bugs-found-and-fixed).
 9. Minor: the circular guide's TE11 cutoff (port mode solver, c11)
    converges at second order but extrapolates 0.2 % low (7.3060 against
    7.3208 GHz), while TM01 extrapolates within 0.007 %.
@@ -256,6 +255,12 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   shared with another took ε by the harmonic mean across the face but σ
   by the plain mean, so E across a lossy face lost too much. Found by
   c52: Qabs +4.0 % before, +2.3 % now.
+- **A thin wire's free end that rang half a cell long**
+  (`odezva-solvers-3d`, `fdtd_3d/walls.rs`). A wire's end node sits in
+  the middle of its dual cell, whose half past the end held the wire's
+  charge as though it went on, so each free end added half a cell. Found
+  by c26: 0.941, 0.959, 0.976 GHz at 20, 40, 80 cells per wavelength
+  before (moment method 0.9964), 1.0108, 0.9907, 0.9905 now.
 
 ## Setup corrections
 

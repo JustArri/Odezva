@@ -3293,9 +3293,11 @@ fn wire_dipole(radius: &str, cells: &str) -> f64 {
 
 #[test]
 fn a_thin_wire_dipole_resonates_by_its_length_and_radius() {
-    // Its first resonance near 0.47 c/L, not c/2L, and higher the thinner
-    // the wire, as the antenna's theory has it; at 20 cells per
-    // wavelength it sits some 2 % lower.
+    // The 150 mm dipole's first resonance against a moment method's
+    // (Pocklington, exact kernel, delta gap): 0.9604, 0.9448 and 0.9415 of
+    // c/2L at radii 0.1, 0.5 and 1.5 mm. A free end's dual cell once held
+    // charge half a cell past it, so the wire rang as though half a cell
+    // longer at each end: 3 to 4 % low, and rising as the cells shrank.
     let (thin, medium, thick) = (
         wire_dipole("0.1", "40"),
         wire_dipole("0.5", "40"),
@@ -3303,12 +3305,20 @@ fn a_thin_wire_dipole_resonates_by_its_length_and_radius() {
     );
     let finer = wire_dipole("0.5", "60");
     eprintln!("of c/2L: {thin:.4}, {medium:.4}, {thick:.4}; finer {finer:.4}");
-    for f in [thin, medium, thick, finer] {
-        assert!((0.90..0.95).contains(&f), "{f} of c/2L");
+    for (f, reference) in [
+        (thin, 0.9604),
+        (medium, 0.9448),
+        (thick, 0.9415),
+        (finer, 0.9448),
+    ] {
+        assert!(
+            (f / reference - 1.0).abs() < 0.02,
+            "{f} of c/2L against {reference}"
+        );
     }
     assert!(thin > medium && medium > thick, "{thin} {medium} {thick}");
     assert!(
-        (finer / medium - 1.0).abs() < 0.01,
+        (finer / medium - 1.0).abs() < 0.005,
         "{finer} against {medium}"
     );
 }
