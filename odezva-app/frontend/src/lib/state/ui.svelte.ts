@@ -131,7 +131,7 @@ const defaults: Layout = {
     field3d: false,
     fieldArrows: { show: false, where: 'volume', density: 20, length: 'value' },
     fieldIso: { show: false, level: 0.5 },
-    fieldFog: { show: false, density: 20, from: 0.25 },
+    fieldFog: { show: false, density: 20, from: 0.1 },
     fieldStreams: { show: false, count: 40 },
     fieldIsolines: { show: false, count: 9 },
     fieldColormaps: {},
@@ -363,7 +363,7 @@ export const ui = {
         return {
             show: setting?.show === true,
             density: Number.isFinite(density) && density >= 1 && density <= 100 ? density : 20,
-            from: Number.isFinite(from) && from >= 0 && from <= 0.95 ? from : 0.25
+            from: Number.isFinite(from) && from >= 0 && from <= 0.95 ? from : 0.1
         };
     },
     set fieldFog(setting: FogSetting) {
