@@ -316,7 +316,8 @@ on a finished job opens a table of the terminals it solved, each with an
 amplitude and a delay, and queues their
 [combination](jobs.md#combining-runs); a combination is listed as
 "combined from" its source job. The Results
-section plots probes, monitors and S-parameters, each with its parameters
+section plots probes, monitors and S-parameters, each listed with what it
+measures (*E*, *Surface current Jₛ*, *Voltage*) and its kind, with its parameters
 as the job ran them, and offers every dataset for download as `.npy` or
 JSON. The diagnostics a setup asked for follow under **Solver data**: their
 values in a table, their arrays plotted against their axes (two-dimensional
@@ -450,10 +451,14 @@ with a color bar and the value under the mouse below it:
   the view when dragged; the box button switches to orthographic
   projection and back; **Fit** returns to the first view.
 - **Fog** (3D view, volume monitors) draws the value shown as a glowing
-  fog through the whole volume, in the color scale's colors: thin where
-  it is weak and dense where it is strong (about the square of its
-  share of the top; for a signed value, of its distance from zero). Its
-  density is a field to drag. Rays through the volume's box step
+  fog through the whole volume, in the color scale's colors, so a signed
+  value shows both signs in their own colors. It is clear under
+  **from**, a share of the color range (of the distance from zero for a
+  signed value; 25 % by default), then thickens toward the top as the
+  share above it to the power 1.5. It glows more than it hides: it takes
+  less than half of the light it adds from what lies behind, so a strong
+  core shows through the weaker fog around it. Density and from are
+  fields to drag. Rays through the volume's box step
   through a 3D texture of the values, placed on the grid's uneven nodes
   through a lookup per axis, and end in conductors, so metal hides the
   fog behind it; the fog in front of metal still shows. It follows the
@@ -476,11 +481,15 @@ with a color bar and the value under the mouse below it:
   a conductor draw none. They are dark in either theme, since they lie
   on the colors.
 - **Field lines** (3D view, volume field monitors) trace the field at
-  the instant shown, as arrows take it, up to the number chosen. Each
-  line steps along the field's direction by RK4, the field trilinear in
-  each cell, and stops at the volume's edge, at a conductor, where the
-  field falls under 2 % of its largest, or where it closes on itself, as
-  around a wire. Seeds go where the field is strongest, one in each of
+  the instant shown, as arrows take it, up to the number chosen (5 to
+  400, a field to drag). Each line steps along the field's direction by
+  RK4, the field trilinear in each cell, a cell's crossing per step
+  along the line, and stops at the volume's edge, at a conductor, where
+  the field falls under 2 % of its largest, after three lengths of the
+  box, where it closes on itself, as around a wire, or where it keeps to
+  one spot, circling or turning back and forth, as at a conductor's
+  edge. Points where it neither turns nor changes in strength visibly
+  are left out. Seeds go where the field is strongest, one in each of
   about as many blocks as lines and none where a line already passes, so
   the lines spread. They are colored by strength on the sequential
   colors, the strongest full.
@@ -501,10 +510,10 @@ with a color bar and the value under the mouse below it:
   in step. Isosurfaces have a worker of their own, which holds the
   snapshot's field and works each phase's values out itself; on a
   150 × 84 × 63 grid a phase takes about 40 ms, so a period of 36 frames
-  is ready in under two seconds. Field lines take about 100 ms a phase
+  is ready in under two seconds. Field lines take about 80 ms a phase
   there, so up to three workers make phases side by side, each holding
-  the field: the first lines show in about 0.3 s, the period in about
-  3 s.
+  the field: the first lines show in about 0.1 s, the period in about
+  1.2 s.
 - A time monitor plays its frames with the same player as in 1D, on one
   color scale for the whole run, so frames compare. **Smooth** (on by
   default) plays between frames too, blending the two around each moment

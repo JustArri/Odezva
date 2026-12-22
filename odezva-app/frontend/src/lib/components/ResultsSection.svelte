@@ -6,7 +6,7 @@
     import * as api from '$lib/generated/runtime/api';
     import { errorMessage, ok } from '$lib/api/fetch';
     import type { Job, JobSnapshot, ResultsArrayRef } from '$lib/generated/runtime/models';
-    import { outputParameters } from '$lib/outputs';
+    import { outputParameters, outputQuantity } from '$lib/outputs';
     import { isOutdated, projectJobs, shortId } from '$lib/state/jobs.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, now } from '$lib/time.svelte';
@@ -133,6 +133,11 @@
             ? [{ label: 'Copy', value: `${result.copy}; places are copy 0's` }, ...own]
             : own;
     });
+    /** What a result's output measures, once the job's snapshot is in. */
+    function quantity(output: number): string | null {
+        const kind = snapshot?.outputs.find((entry) => entry.id === output)?.kind;
+        return kind ? outputQuantity(kind) : null;
+    }
     const kinds = {
         time_signal: 'time signal',
         spectrum: 'spectrum',
@@ -236,9 +241,14 @@
                                 onclick={() => show(job, index)}>
                                 <div class="truncate">{entry.name}</div>
                                 <div class="text-faint truncate text-xs">
-                                    {entry.terminal != null
-                                        ? `${terminalLabel(store.details, entry.terminal)} · `
-                                        : ''}{kinds[entry.data.type]}
+                                    {[
+                                        entry.terminal != null &&
+                                            terminalLabel(store.details, entry.terminal),
+                                        quantity(entry.output),
+                                        kinds[entry.data.type]
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
                                 </div>
                             </button>
                         </li>

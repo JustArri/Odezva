@@ -45,12 +45,25 @@ self.onmessage = ({ data: request }: MessageEvent<GeometryRequest>) => {
             return value;
         };
         const skip = volume.skip;
+        const fill = (out: Float64Array) => {
+            for (let c = 0; c < 3; c++) {
+                const field = fields[c];
+                if (!field) continue;
+                const data = field.data;
+                const n = out.length / 3;
+                if (field.complex)
+                    for (let node = 0; node < n; node++)
+                        out[3 * node + c] = data[2 * node] * cos - data[2 * node + 1] * sin;
+                else for (let node = 0; node < n; node++) out[3 * node + c] = data[node];
+            }
+        };
         const lines = streamlines(
             {
                 x: volume.x,
                 y: volume.y,
                 z: volume.z,
                 at,
+                fill,
                 skip: skip ? (n) => skip[n] === 1 : undefined
             },
             { count: request.count }

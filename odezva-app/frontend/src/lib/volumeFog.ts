@@ -15,7 +15,11 @@ const vertexShader = /* glsl */ `
     }
 `;
 
+/** How much of the light the fog gives off it also takes from what lies behind it. */
+const ABSORB = 0.45;
+
 const fragmentShader = /* glsl */ `
+    #define ABSORB ${ABSORB.toFixed(2)}
     precision highp float;
     precision highp sampler3D;
     uniform sampler3D volume;
@@ -24,6 +28,7 @@ const fragmentShader = /* glsl */ `
     uniform vec3 boxMin;
     uniform vec3 boxMax;
     uniform float density;
+    uniform float threshold;
     uniform bool signedValues;
     uniform bool ortho;
     uniform vec3 forward;
@@ -60,21 +65,26 @@ const fragmentShader = /* glsl */ `
         float alpha = 0.0;
         for (int i = 0; i < ${STEPS}; i++) {
             float t = enter + (float(i) + jitter) * step;
-            if (t > leave || alpha > 0.98) break;
+            if (t > leave || alpha > 0.97) break;
             vec3 p = (origin + t * direction - boxMin) / size;
             vec2 node = texture(volume, texel(p)).rg;
             // Mostly in a conductor: the ray ends.
             if (node.g > 0.5) break;
             float shade = node.r;
             float strength = signedValues ? abs(2.0 * shade - 1.0) : shade;
-            // Thin where weak, dense where strong.
-            float opacity = 1.0 - exp(-0.5 * density * strength * strength * step / diagonal);
+            // Clear under the threshold, then denser toward the top.
+            float ramp = clamp((strength - threshold) / (1.0 - threshold), 0.0, 1.0);
+            if (ramp <= 0.0) continue;
+            float opacity = 1.0 - exp(-density * ramp * sqrt(ramp) * step / diagonal);
             vec3 c = texture2D(colors, vec2(shade, 0.5)).rgb;
+            // It glows more than it hides what is behind it, so a strong core shows
+            // through the weaker fog around it.
             color += (1.0 - alpha) * opacity * c;
-            alpha += (1.0 - alpha) * opacity;
+            alpha += (1.0 - alpha) * opacity * ABSORB;
         }
-        if (alpha < 0.002) discard;
-        gl_FragColor = vec4(color / alpha, alpha);
+        if (alpha < 0.002 && max(max(color.r, color.g), color.b) < 0.002) discard;
+        // Premultiplied: the glow adds to what is behind, dimmed only by what the fog absorbs.
+        gl_FragColor = vec4(color, alpha);
         #include <colorspace_fragment>
     }
 `;
@@ -104,11 +114,16 @@ export class VolumeFog {
                 boxMin: { value: new THREE.Vector3() },
                 boxMax: { value: new THREE.Vector3() },
                 density: { value: 1 },
+                threshold: { value: 0.25 },
                 signedValues: { value: false },
                 ortho: { value: false },
                 forward: { value: new THREE.Vector3() }
             },
             transparent: true,
+            premultipliedAlpha: true,
+            blending: THREE.CustomBlending,
+            blendSrc: THREE.OneFactor,
+            blendDst: THREE.OneMinusSrcAlphaFactor,
             depthWrite: false,
             depthTest: false,
             side: THREE.BackSide
@@ -141,8 +156,7 @@ export class VolumeFog {
         signed: boolean,
         skip: ((node: number) => boolean) | undefined,
         colormap: ColormapId,
-        dark: boolean,
-        density: number
+        dark: boolean
     ) {
         const [nx, ny, nz] = [grid.x.length, grid.y.length, grid.z.length];
         if (nx < 2 || ny < 2 || nz < 2) {
@@ -191,14 +205,16 @@ export class VolumeFog {
         const uniforms = this.mesh.material.uniforms;
         uniforms.volume.value = this.texture;
         uniforms.colors.value = this.colors;
-        uniforms.density.value = density;
         uniforms.signedValues.value = signed;
     }
 
-    /** How thick the fog is: where the field is strongest, light fades by e over 2/density
-     * of the box's diagonal; it thins as the square of the field's share of the top. */
-    density(density: number) {
-        this.mesh.material.uniforms.density.value = density;
+    /** How the fog looks: clear under `from` of the color range (of its distance from
+     * zero for a signed value), then thickening as the share above it to the power 1.5, so
+     * that at the top light fades by e over 1/density of the box's diagonal. */
+    look(density: number, from: number) {
+        const uniforms = this.mesh.material.uniforms;
+        uniforms.density.value = density;
+        uniforms.threshold.value = Math.min(0.95, Math.max(0, from));
     }
 
     /** The box and the lookups for another grid. */

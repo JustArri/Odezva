@@ -69,7 +69,8 @@ export type ArrowLength = 'value' | 'fixed';
  * signed field has one at each sign, at `level` of its largest magnitude. */
 export type IsoSetting = { show: boolean; level: number };
 /** The field as fog through the volume, `density` from 1 to 100. */
-export type FogSetting = { show: boolean; density: number };
+/** The fog: how thick it is, and the share of the color range it starts from. */
+export type FogSetting = { show: boolean; density: number; from: number };
 
 /** Isolines over field maps and planes, `count` levels inside the color scale. */
 export type IsolineSetting = { show: boolean; count: number };
@@ -130,7 +131,7 @@ const defaults: Layout = {
     field3d: false,
     fieldArrows: { show: false, where: 'volume', density: 20, length: 'value' },
     fieldIso: { show: false, level: 0.5 },
-    fieldFog: { show: false, density: 20 },
+    fieldFog: { show: false, density: 20, from: 0.25 },
     fieldStreams: { show: false, count: 40 },
     fieldIsolines: { show: false, count: 9 },
     fieldColormaps: {},
@@ -358,9 +359,11 @@ export const ui = {
     get fieldFog(): FogSetting {
         const setting = state.fieldFog;
         const density = setting?.density;
+        const from = setting?.from;
         return {
             show: setting?.show === true,
-            density: Number.isFinite(density) && density >= 1 && density <= 100 ? density : 20
+            density: Number.isFinite(density) && density >= 1 && density <= 100 ? density : 20,
+            from: Number.isFinite(from) && from >= 0 && from <= 0.95 ? from : 0.25
         };
     },
     set fieldFog(setting: FogSetting) {

@@ -182,6 +182,8 @@
          * shows, so the same values are not sent again. */
         fog?: {
             density: number;
+            /** The share of the color range the fog starts from: clear below it. */
+            from: number;
             values: () => ArrayLike<number>;
             skip?: (node: number) => boolean;
             key?: string;
@@ -311,18 +313,9 @@
         const shown = `${fog.key ?? Math.random()}:${range}:${diverging}:${colormap}:${dark}`;
         if (shown !== fogShown || !volumeFog.mesh.visible) {
             fogShown = shown;
-            volumeFog.update(
-                grid,
-                fog.values(),
-                range,
-                diverging,
-                fog.skip,
-                colormap,
-                dark,
-                fog.density
-            );
+            volumeFog.update(grid, fog.values(), range, diverging, fog.skip, colormap, dark);
         }
-        volumeFog.density(fog.density);
+        volumeFog.look(fog.density, fog.from);
     }
 
     // Field lines and isosurfaces take a few hundred milliseconds each over a large volume:
