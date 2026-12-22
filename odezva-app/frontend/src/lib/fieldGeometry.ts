@@ -232,13 +232,13 @@ function mask(
 }
 
 /**
- * Work kept by key, one item made at a time: the one wanted first, then those ahead of it,
- * such as a period's next phases. What is wanted shows when it is made. A key starting
- * with `~` is not kept, as a series' frame, which changes with each.
+ * Work kept by key, up to `parallel` items made at a time: the one wanted first, then those
+ * ahead of it, such as a period's next phases. What is wanted shows when it is made. A key
+ * starting with `~` is not kept, as a series' frame, which changes with each.
  */
 export class Lane<T> {
     private cache = new Map<string, T>();
-    private busy = false;
+    private running = new Set<string>();
     private wanted: { key: string; make: () => Promise<T | null> } | null = null;
     private ahead: { key: string; make: () => Promise<T | null> }[] = [];
     private generation = 0;
@@ -246,7 +246,8 @@ export class Lane<T> {
     constructor(
         private limit: number,
         private show: (value: T | null) => void,
-        private drop: (value: T) => void
+        private drop: (value: T) => void,
+        private parallel = 1
     ) {}
 
     /** Asks for `key`: shown now when kept, else once made. */
@@ -274,7 +275,7 @@ export class Lane<T> {
         this.generation++;
         this.cache.forEach(this.drop);
         this.cache.clear();
-        this.busy = false;
+        this.running = new Set();
         this.pump();
     }
 
@@ -284,22 +285,30 @@ export class Lane<T> {
     }
 
     private pump() {
-        if (this.busy) return;
-        const item =
-            this.wanted && !this.cache.has(this.wanted.key)
-                ? this.wanted
-                : this.ahead.find(({ key }) => !this.cache.has(key));
-        if (!item) return;
-        // What is ahead stops where the cache would drop what it made.
-        if (item !== this.wanted && this.cache.size >= this.limit) return;
-        this.busy = true;
+        while (this.running.size < this.parallel) {
+            const idle = ({ key }: { key: string }) =>
+                !this.cache.has(key) && !this.running.has(key);
+            const item =
+                this.wanted && idle(this.wanted)
+                    ? this.wanted
+                    : this.ahead.find((other) => idle(other));
+            if (!item) return;
+            // What is ahead stops where the cache would drop what it made.
+            if (item !== this.wanted && this.cache.size + this.running.size >= this.limit) return;
+            this.start(item);
+        }
+    }
+
+    private start(item: { key: string; make: () => Promise<T | null> }) {
+        const running = this.running;
+        running.add(item.key);
         const generation = this.generation;
         item.make().then((value) => {
             if (generation !== this.generation) {
                 if (value !== null) this.drop(value);
                 return;
             }
-            this.busy = false;
+            running.delete(item.key);
             const keep = !item.key.startsWith('~');
             const current = item === this.wanted || (keep && item.key === this.wanted?.key);
             // What failed, or is not kept, is not made again.
