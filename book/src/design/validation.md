@@ -142,7 +142,7 @@ the solver's wall-clock seconds over all levels.
 | c35 | NASA almond, ogive | EMCC data | – | – | – | – | NO_REFERENCE |
 | c36 | Deep open cavity | published or cross-solver | – | – | – | – | NO_REFERENCE |
 | c37 | 8 periods of quarter-wave layers | transfer matrix | −0.802, −2.502, −42.133 vs −0.803, −2.502, −42.144 dB | 0.011 / 0.5 dB | at the 0.01 dB floor | 3 | PASS |
-| c38 | Patch screen and slot screen (Babinet) | t + t' = 1 | – | – | – | – | not run |
+| c38 | Zero-thickness PEC patch screen 6 × 4 mm and its slot screen, 10 mm periodic cell, normal incidence | Babinet: t + t′ = 1 | Richardson limits of \|t + t′ − 1\| 0.0003, 0.0004, 0.003 at 12, 18, 24 GHz (finest 0.030, 0.060, 0.056; first order, 0.95–0.97, as c13's strip edges); \|Σ\|S\|² − 1\| ≤ 0.0023. Before the eigen fix the 30 and 40 levels did not start. Oblique incidence not run | 0.003 / 0.03 | 0.97 | 1465 | PASS |
 | c39 | Mushroom EBG | published data | – | – | – | – | NO_REFERENCE |
 | c40 | Patch array, cell vs 9 × 9 | Tier 3 | – | – | – | – | not run |
 | c41 | Plate capacitor and wire loop, 1 kHz–1 GHz | 17.71 pF, 38.64 nH | – | – | – | – | BUDGET |

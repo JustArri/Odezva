@@ -90,6 +90,7 @@ def c20(levels=(20, 40, 60)):
 
 CASES["c20"] = c20
 
+
 def c44(levels=(4, 8, 16)):
     """A MIM capacitor, 20 × 20 µm plates 0.2 µm apart, εr 7, fed by a
     discrete port across the gap at its center: C from the input reactance
@@ -146,6 +147,7 @@ def c44(levels=(4, 8, 16)):
 
 CASES["c44"] = c44
 
+
 def c15(levels=(15, 20, 30)):
     """A WR-90 magic tee: collinear arms 1 and 2 along x, the H-plane arm
     (sum, 3) along +y through a narrow wall and the E-plane arm
@@ -200,6 +202,78 @@ def c15(levels=(15, 20, 30)):
 
 
 CASES["c15"] = c15
+
+
+def c38(levels=(20, 40, 80)):
+    """A free-standing zero-thickness PEC patch screen and its complement,
+    the slot screen, in a 10 mm periodic cell at normal incidence. Babinet:
+    the patch's transmission for E along x plus the slot's for E along y is
+    1, both referred to the screen's plane."""
+    period, lx, ly = 10.0, 6.0, 4.0
+    freqs = (12e9, 18e9, 24e9)
+    rows, projects = [], []
+    for screen in ("patch", "slot"):
+        p = oz.Project(f"c38 Babinet {screen} screen", f=(10, 28))
+        p.domain(boundaries={f: "periodic" for f in ("x_min", "x_max", "y_min", "y_max")})
+        p.box("air", (0, 0, -15), (period, period, 15), 0)
+        x0, x1, y0, y1 = (period - lx) / 2, (period + lx) / 2, (period - ly) / 2, (period + ly) / 2
+        if screen == "patch":
+            parts = [("patch", (x0, y0), (x1, y1))]
+        else:
+            parts = [("below", (0, 0), (period, y0)), ("above", (0, y1), (period, period)),
+                     ("left", (0, y0), (x0, y1)), ("right", (x1, y0), (period, y1))]
+        for name, lo, hi in parts:
+            p.node({"name": name, "kind": "sheet", "axis": "z", "at": "0", "material": 1,
+                    "profile": {"type": "box", "min": oz.pt(*lo, axes="xy"), "max": oz.pt(*hi, axes="xy")}})
+        modes = [{"type": "tem", "polarization": {"angle": a}} for a in ("0", "90")]
+        for nm, face in (("port 1", "z_min"), ("port 2", "z_max")):
+            p.excitation(nm, {"type": "waveguide_port", "face": face, "modes": modes, "reference_plane": "-15"})
+        s = p.output("S", {"type": "s_parameters"})
+        setups = {n: p.setup(f"{n} cells per wavelength", "fdtd_3d_gpu",
+                             {"cells_per_wavelength": n, "frequency_points": 181, "level_db": -60}) for n in levels}
+        p.save()
+        projects.append(p.id)
+        for n, st in setups.items():
+            job = oz.run(p, st)
+            f = job.data(s, "frequencies")
+            S = job.data(s, "values")
+            # Terminals: port 1 x (0), y (1); port 2 x (2), y (3).
+            # The patch is lit with E along x, the slot with E along y.
+            k = 0 if screen == "patch" else 1
+            t = {fg: complex(at(f, S[:, 2 + k, k], fg)) for fg in freqs}
+            power = float(abs((abs(S[:, :, k]) ** 2).sum(axis=1) - 1).max())
+            rows.append({"n": n, "screen": screen, "job": job.id, "wall_s": job.wall,
+                         "t": {f"{fg / 1e9:g}": [v.real, v.imag] for fg, v in t.items()}, "power": power})
+            print("c38", screen, n, job.id, round(job.wall, 1), {g: [round(x, 4) for x in v] for g, v in rows[-1]["t"].items()},
+                  round(power, 5))
+    return c38_metrics(rows, projects, levels)
+
+
+def c38_metrics(rows, projects, levels):
+    freqs = (12e9, 18e9, 24e9)
+    metrics = {}
+    by = {(r["screen"], r["n"]): r for r in rows}
+    h = [1 / n for n in levels]
+    for fg in freqs:
+        key = f"{fg / 1e9:g}"
+        vals = [abs(complex(*by["patch", n]["t"][key]) + complex(*by["slot", n]["t"][key]) - 1) for n in levels]
+        # The screens' zero-thickness edges converge at first order, as
+        # c13's strips do: judged by the limit, as c13's are.
+        m = conv(vals, h, 0.0, 0.03, criterion="the Richardson limit of the patch's t (E along x) plus the "
+                                               "slot's (E along y), as c13's")
+        m["value"] = m["error"] = abs(m["extrapolated"])
+        metrics[f"|t + t′ − 1| at {key} GHz"] = m
+    metrics["power balance"] = {"value": max(r["power"] for r in rows), "reference": 0.0,
+                                "error": max(r["power"] for r in rows), "tolerance": 0.01,
+                                "criterion": "| Σ |S|² − 1 | over the band, both screens, every level"}
+    return finish("c38", metrics, rows, projects, "Babinet's principle for a zero-thickness PEC screen",
+                  "10 mm square cell, 6 × 4 mm patch and the slot screen as four strips around a 6 × 4 mm hole, "
+                  "both ports referred to the screen. Normal incidence only; oblique incidence and the Floquet "
+                  "modes' power were not run.")
+
+
+CASES["c38"] = c38
+
 
 def c28(levels=((20, 0.4, 6), (30, 0.2, 8), (40, 0.1, 12)), balance_level=1):
     """A probe-fed patch, L 9.06 × W 11.86 mm on h 1.588 mm, εr 2.2 (tan δ
@@ -294,6 +368,7 @@ def c28(levels=((20, 0.4, 6), (30, 0.2, 8), (40, 0.1, 12)), balance_level=1):
 
 CASES["c28"] = c28
 
+
 def c30(levels=(15, 20, 30)):
     """An axial-mode helix at 10 GHz: circumference λ, pitch angle 13°, 10
     turns, over a 30 mm ground plane, fed by a discrete port across its
@@ -359,6 +434,7 @@ def c30(levels=(15, 20, 30)):
 
 
 CASES["c30"] = c30
+
 
 def c50(levels=((0.4, 3), (0.3, 4), (0.2, 6))):
     """A branch-line coupler and a Wilkinson divider in microstrip, εr 2.2
