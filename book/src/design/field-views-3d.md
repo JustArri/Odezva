@@ -78,7 +78,7 @@ Costs are rough: S days, M about a week, L more, or solver work.
 | 9 | Field on surfaces from monitors | the field just outside objects, on their faces | M | samples a volume monitor at the solids' triangles, offset outward, within the outside material |
 | 10 | Surface current monitor | J = n × H and charge on metals, exactly | L | a new monitor quantity: the solver reads H at the edges beside conductor faces; the patch-antenna view; its own design: [Surface currents](surface-currents.md) |
 | 11 | LIC on planes | the direction everywhere on a cut | M | a noise texture smeared along the in-plane field; useful in 2D projects too |
-| 12 | Volume rendering | where the field is, as a glowing cloud | M–L | ray marching a 3D texture in a shader with an opacity ramp; rectilinear grids through 1D lookup textures of the axes |
+| 12 | Volume rendering (volumetric fog) | where the field is, as a glowing cloud | M–L | asked for: a render option that draws the field as fog, denser and brighter where it is strong; ray marching a 3D texture in a shader with an opacity ramp from the color scale (linear or dB), rectilinear grids through 1D lookup textures of the axes, conductors opaque; plays with the phase like the other views |
 | 13 | Bubbles, carpet | — | S | little over 5 and the planes; not worth their buttons |
 
 ## Recommendation
@@ -93,7 +93,9 @@ Costs are rough: S days, M about a week, L more, or solver work.
 3. **Surface currents** (10) as a monitor with its own design: the most
    telling view for antennas and circuits, and exact only from the
    solver. 9 can stand in until then.
-4. **Later or not**: 11 and 12; skip 13.
+4. **Next asked for**: 12, the field as volumetric fog, a render
+   option beside arrows, isosurfaces and field lines.
+5. **Later or not**: 11; skip 13.
 
 All in three.js, which the GUI already uses: instancing, marching cubes
 and RK4 tracing are small enough to write. vtk.js would be a second

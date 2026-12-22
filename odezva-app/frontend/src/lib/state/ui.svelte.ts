@@ -57,8 +57,11 @@ export type ArrowSetting = {
     show: boolean;
     where: 'volume' | 'planes';
     density: number;
-    scaled: boolean;
+    /** By value, by its level in dB over a range below the top (as CST's smart scaling), or all one. */
+    length: ArrowLength;
 };
+
+export type ArrowLength = 'value' | 'level' | 'fixed';
 
 /** Isosurfaces through a volume, at `level` of the color range from its bottom, 0–1; a
  * signed field has one at each sign, at `level` of its largest magnitude. */
@@ -121,7 +124,7 @@ const defaults: Layout = {
     fieldDb: false,
     fieldDbFloor: -40,
     field3d: false,
-    fieldArrows: { show: false, where: 'volume', density: 20, scaled: true },
+    fieldArrows: { show: false, where: 'volume', density: 20, length: 'value' },
     fieldIso: { show: false, level: 0.5 },
     fieldStreams: { show: false, count: 40 },
     fieldIsolines: { show: false, count: 9 },
@@ -357,7 +360,12 @@ export const ui = {
                 Number.isInteger(density) && density >= 4 && density <= 64
                     ? density
                     : defaults.fieldArrows.density,
-            scaled: setting?.scaled !== false
+            length:
+                setting?.length === 'level' || setting?.length === 'fixed'
+                    ? setting.length
+                    : (setting as { scaled?: boolean } | undefined)?.scaled === false
+                      ? 'fixed'
+                      : 'value'
         };
     },
     set fieldArrows(setting: ArrowSetting) {

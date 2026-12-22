@@ -1,0 +1,135 @@
+<script lang="ts">
+    // A number to drag, as Blender's fields: dragging sideways changes it, a click types
+    // it, the arrows at its ends step it, as do the arrow keys and the wheel.
+    let {
+        value,
+        min,
+        max,
+        step = 1,
+        /** Pixels of drag per step. */
+        pixels = 6,
+        label,
+        suffix = '',
+        title,
+        disabled = false,
+        onchange
+    }: {
+        value: number;
+        min: number;
+        max: number;
+        step?: number;
+        pixels?: number;
+        label: string;
+        suffix?: string;
+        title?: string;
+        disabled?: boolean;
+        onchange: (value: number) => void;
+    } = $props();
+
+    let editing = $state(false);
+    let input = $state<HTMLInputElement>();
+
+    const clamp = (v: number) =>
+        Math.min(max, Math.max(min, Math.round((v - min) / step) * step + min));
+    const set = (v: number) => {
+        const next = clamp(v);
+        if (next !== value) onchange(next);
+    };
+
+    // A press that does not move is a click, which types the value.
+    let start: { x: number; value: number; moved: boolean } | null = null;
+    function down(event: PointerEvent) {
+        if (disabled || editing || event.button !== 0) return;
+        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+        start = { x: event.clientX, value, moved: false };
+    }
+    function move(event: PointerEvent) {
+        if (!start) return;
+        const dx = event.clientX - start.x;
+        if (!start.moved && Math.abs(dx) < 3) return;
+        start.moved = true;
+        set(start.value + Math.round(dx / pixels) * step);
+    }
+    function up() {
+        if (start && !start.moved) {
+            editing = true;
+            queueMicrotask(() => input?.select());
+        }
+        start = null;
+    }
+    function commit(text: string) {
+        editing = false;
+        const typed = Number(text);
+        if (Number.isFinite(typed)) set(typed);
+    }
+</script>
+
+{#if editing}
+    <input
+        bind:this={input}
+        class="control h-7 w-24 py-0 text-center text-xs tabular-nums"
+        type="number"
+        aria-label={label}
+        {min}
+        {max}
+        {step}
+        {value}
+        onblur={(event) => commit(event.currentTarget.value)}
+        onkeydown={(event) => {
+            if (event.key === 'Enter') commit(event.currentTarget.value);
+            if (event.key === 'Escape') editing = false;
+        }} />
+{:else}
+    <div
+        class={[
+            'control group flex h-7 w-24 items-center justify-between px-0.5 py-0 text-xs tabular-nums select-none',
+            disabled ? 'opacity-40' : 'cursor-ew-resize'
+        ]}
+        role="spinbutton"
+        tabindex={disabled ? -1 : 0}
+        aria-label={label}
+        aria-valuenow={value}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-disabled={disabled}
+        {title}
+        onpointerdown={down}
+        onpointermove={move}
+        onpointerup={up}
+        onpointercancel={up}
+        onwheel={(event) => {
+            if (disabled) return;
+            event.preventDefault();
+            set(value + (event.deltaY < 0 ? step : -step));
+        }}
+        onkeydown={(event) => {
+            if (disabled) return;
+            if (event.key === 'ArrowRight' || event.key === 'ArrowUp') set(value + step);
+            else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') set(value - step);
+            else if (event.key === 'Enter') editing = true;
+            else return;
+            event.preventDefault();
+        }}>
+        <button
+            type="button"
+            class="text-muted hover:text-fg invisible px-1 group-hover:visible"
+            tabindex="-1"
+            aria-label="Less"
+            {disabled}
+            onpointerdown={(event) => event.stopPropagation()}
+            onclick={() => set(value - step)}>
+            ‹
+        </button>
+        <span>{value}{suffix}</span>
+        <button
+            type="button"
+            class="text-muted hover:text-fg invisible px-1 group-hover:visible"
+            tabindex="-1"
+            aria-label="More"
+            {disabled}
+            onpointerdown={(event) => event.stopPropagation()}
+            onclick={() => set(value + step)}>
+            ›
+        </button>
+    </div>
+{/if}

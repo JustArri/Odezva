@@ -35,15 +35,15 @@ export type StreamOptions = {
 };
 
 export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Streamline[] {
-    const { count = 40, step: share = 0.4, floor = 0.02, steps = 4000 } = options;
+    const { count = 40, step: share = 0.4, floor = 0.02, steps = 2000 } = options;
     const axes = [grid.x, grid.y, grid.z];
     const [nx, ny, nz] = axes.map((a) => a.length);
     const total = nx * ny * nz;
     if (nx < 2 || ny < 2 || nz < 2) return [];
 
     const field = new Float64Array(3 * total);
+    const strength = new Float64Array(total);
     const skipped = new Uint8Array(total);
-    let top = 0;
     for (let node = 0; node < total; node++) {
         if (grid.skip?.(node)) {
             skipped[node] = 1;
@@ -51,15 +51,22 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         }
         const v = grid.at(node);
         for (let c = 0; c < 3; c++) field[3 * node + c] = Number.isFinite(v[c]) ? v[c] : 0;
-        top = Math.max(top, Math.hypot(v[0], v[1], v[2]) || 0);
+        const [x, y, z] = [field[3 * node], field[3 * node + 1], field[3 * node + 2]];
+        strength[node] = Math.sqrt(x * x + y * y + z * z);
     }
+    // The strong end of the field, not its peak: a feed's gap or a sheet's edge holds a
+    // spike that would make the rest too weak to trace. From a sample, so it stays cheap.
+    const every = Math.max(1, Math.floor(total / 20000));
+    const sampled: number[] = [];
+    for (let node = 0; node < total; node += every)
+        if (!skipped[node] && strength[node] > 0) sampled.push(strength[node]);
+    sampled.sort((a, b) => a - b);
+    const top = sampled[Math.ceil(0.99 * (sampled.length - 1))] ?? 0;
     if (!(top > 0)) return [];
 
-    let spacing = Infinity;
-    for (const axis of axes) {
-        for (let i = 1; i < axis.length; i++) spacing = Math.min(spacing, axis[i] - axis[i - 1]);
-    }
-    const h = share * spacing;
+    // The step is a share of the cell a line is in, so it crosses fine and coarse cells
+    // alike in about as many steps.
+    let local = 0;
     const node = (i: number, j: number, k: number) => (i * ny + j) * nz + k;
 
     /** The cell holding `value` along an axis, and where in it, or null outside. */
@@ -83,6 +90,11 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         const cy = locate(grid.y, p[1]);
         const cz = locate(grid.z, p[2]);
         if (!cx || !cy || !cz) return false;
+        local = Math.min(
+            grid.x[cx[0] + 1] - grid.x[cx[0]],
+            grid.y[cy[0] + 1] - grid.y[cy[0]],
+            grid.z[cz[0] + 1] - grid.z[cz[0]]
+        );
         out[0] = out[1] = out[2] = 0;
         for (let corner = 0; corner < 8; corner++) {
             const [a, b, d] = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
@@ -94,12 +106,17 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         return true;
     };
 
-    /** The field's unit direction at `p` times `sign`, or null where a line stops. */
-    const direction = (p: number[], sign: number): number[] | null => {
-        if (!sample(p)) return null;
+    /** The field's unit direction at `p` times `sign`, into `out`; false where a line
+     * stops. */
+    const direction = (p: number[], sign: number): boolean => {
+        if (!sample(p)) return false;
         const length = Math.hypot(out[0], out[1], out[2]);
-        if (length < floor * top) return null;
-        return [(sign * out[0]) / length, (sign * out[1]) / length, (sign * out[2]) / length];
+        if (length < floor * top) return false;
+        const scale = sign / length;
+        out[0] *= scale;
+        out[1] *= scale;
+        out[2] *= scale;
+        return true;
     };
 
     // Seeds spread over blocks, about as many as lines, one seed in each; and none where a
@@ -119,43 +136,48 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
     const seeded = voxels(block);
     const passed = voxels(Math.max(1, Math.round(block / 2)));
 
+    // Runge–Kutta's four slopes and the point each is taken at, reused by every step.
+    const k = [new Float64Array(3), new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+    const q = [0, 0, 0];
     const trace = (seed: number[], sign: number): number[][] => {
         const points: number[][] = [];
-        let p = seed;
+        const p = [...seed];
         for (let n = 0; n < steps; n++) {
-            const k1 = direction(p, sign);
-            if (!k1) break;
-            const k2 = direction(
-                p.map((v, c) => v + 0.5 * h * k1[c]),
-                sign
-            );
-            if (!k2) break;
-            const k3 = direction(
-                p.map((v, c) => v + 0.5 * h * k2[c]),
-                sign
-            );
-            if (!k3) break;
-            const k4 = direction(
-                p.map((v, c) => v + h * k3[c]),
-                sign
-            );
-            if (!k4) break;
-            p = p.map((v, c) => v + (h / 6) * (k1[c] + 2 * k2[c] + 2 * k3[c] + k4[c]));
-            points.push(p);
+            if (!direction(p, sign)) break;
+            const h = share * local;
+            k[0].set(out);
+            let stopped = false;
+            for (const [stage, part] of [
+                [1, 0.5],
+                [2, 0.5],
+                [3, 1]
+            ]) {
+                const from = k[stage - 1];
+                for (let c = 0; c < 3; c++) q[c] = p[c] + part * h * from[c];
+                if (!direction(q, sign)) {
+                    stopped = true;
+                    break;
+                }
+                k[stage].set(out);
+            }
+            if (stopped) break;
+            for (let c = 0; c < 3; c++)
+                p[c] += (h / 6) * (k[0][c] + 2 * k[1][c] + 2 * k[2][c] + k[3][c]);
+            points.push([p[0], p[1], p[2]]);
             // Back where it began: a closed line, as around a wire.
             if (n > 8 && Math.hypot(p[0] - seed[0], p[1] - seed[1], p[2] - seed[2]) < h) break;
         }
         return points;
     };
 
-    const order = Array.from({ length: total }, (_, i) => i)
-        .filter((i) => !skipped[i])
-        .map((i) => [i, Math.hypot(field[3 * i], field[3 * i + 1], field[3 * i + 2])])
-        .filter(([, strength]) => strength >= 4 * floor * top)
-        .sort((a, b) => b[1] - a[1]);
+    // Strongest first, of the nodes strong enough to seed a line.
+    const candidates: number[] = [];
+    for (let i = 0; i < total; i++)
+        if (!skipped[i] && strength[i] >= 4 * floor * top) candidates.push(i);
+    const order = Int32Array.from(candidates).sort((a, b) => strength[b] - strength[a]);
 
     const lines: Streamline[] = [];
-    for (const [seedNode] of order) {
+    for (const seedNode of order) {
         if (lines.length >= count) break;
         const k = seedNode % nz;
         const j = Math.floor(seedNode / nz) % ny;

@@ -32,7 +32,7 @@
 button shows or hides them, remembered. -->
 <button
     type="button"
-    class={['btn btn-ghost btn-sm bg-panel/80 absolute size-7 px-0', button]}
+    class={['btn btn-ghost btn-sm bg-panel/80 absolute z-10 size-7 px-0', button]}
     title={ui.viewPanel ? 'Hide the controls (N)' : 'Show the controls (N)'}
     aria-keyshortcuts="N"
     aria-label={ui.viewPanel ? 'Hide the controls' : 'Show the controls'}
@@ -42,7 +42,7 @@ button shows or hides them, remembered. -->
 </button>
 {#if ui.viewPanel}
     <div
-        class="view-panel absolute top-10 right-1.5 grid max-h-[calc(100%-7.5rem)] w-72 max-w-[calc(100%-1rem)] content-start gap-2 overflow-y-auto overscroll-contain">
+        class="view-panel absolute top-10 right-1.5 z-10 grid max-h-[calc(100%-7.5rem)] w-72 max-w-[calc(100%-1rem)] content-start gap-2 overflow-y-auto overscroll-contain">
         {@render children()}
     </div>
 {/if}

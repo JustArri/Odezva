@@ -1,6 +1,7 @@
 import type { NpyArray } from '$lib/api/npy';
 import type { ProjectDetails } from '$lib/generated/editor/models';
 import { cssColor } from '$lib/materials';
+import { conductorMaterial, shownConductors } from '$lib/conductors';
 import { outline, outlineLoops, type Outline } from '$lib/shapes';
 import { loopsContain, loopsDistance } from '$lib/contours';
 import { bevelField } from '$lib/bevels';
@@ -19,6 +20,8 @@ import type { Affine } from '$lib/transform';
 import { bodyCopies, drawnBodies, leafWorld, type Body } from '$lib/tree';
 
 export type Axis3 = 'x' | 'y' | 'z';
+
+const axes3: Axis3[] = ['x', 'y', 'z'];
 
 const AXES: Axis3[] = ['x', 'y', 'z'];
 
@@ -484,5 +487,61 @@ export function sectionStructure(
             .join('');
         const material = details.materials.find((m) => m.id === fill);
         return [{ name: node.name, path, matrix: 'matrix(1 0 0 1 0 0)', fill: cssColor(material) }];
+    });
+}
+
+/**
+ * Where the sheets and wires meet the plane at `at` along `normal`, drawn
+ * as `sectionStructure` draws objects: a sheet within `tolerance` of the
+ * plane as its outline, one across it as the line it cuts, a wire through
+ * it as a dot.
+ */
+export function sectionConductors(
+    details: ProjectDetails,
+    normal: Axis3,
+    at: number,
+    tolerance: number
+): { name: string; path: string; edges: string; matrix: string; fill: string }[] {
+    const n = axes3.indexOf(normal);
+    const [u, v] = planeAxes[normal].map((axis) => axes3.indexOf(axis));
+    const point = (p: number[]) => `${p[u]} ${-p[v]}`;
+    return shownConductors(details).flatMap(({ node, pieces }) => {
+        const fill = cssColor(details.materials.find((m) => m.id === conductorMaterial(node)));
+        let path = '';
+        let edges = '';
+        for (const points of pieces) {
+            const off = points.map((p) => p[n] - at);
+            if (node.kind !== 'wire' && off.every((d) => Math.abs(d) <= tolerance)) {
+                const loop = 'M' + points.map(point).join('L') + 'Z';
+                path += loop;
+                edges += loop;
+                continue;
+            }
+            // Where its edges (a wire's runs) cross the plane.
+            const runs = node.kind === 'wire' ? points.length - 1 : points.length;
+            const crossings: number[][] = [];
+            for (let k = 0; k < runs; k++) {
+                const j = (k + 1) % points.length;
+                const [a, b] = [off[k], off[j]];
+                if ((a < 0 && b < 0) || (a > 0 && b > 0) || a === b) continue;
+                const t = a / (a - b);
+                crossings.push(points[k].map((x, i) => x + t * (points[j][i] - x)));
+            }
+            if (node.kind === 'wire') {
+                for (const c of crossings) edges += `M${point(c)}l0 0`;
+                continue;
+            }
+            // A flat polygon meets the plane along one line: pair the
+            // crossings in order along it.
+            if (crossings.length < 2) continue;
+            const along = [0, 1, 2]
+                .map((i) => Math.abs(crossings[crossings.length - 1][i] - crossings[0][i]))
+                .reduce((best, d, i, all) => (d > all[best] ? i : best), 0);
+            crossings.sort((a, b) => a[along] - b[along]);
+            for (let k = 0; k + 1 < crossings.length; k += 2)
+                edges += `M${point(crossings[k])}L${point(crossings[k + 1])}`;
+        }
+        if (!edges) return [];
+        return [{ name: node.name, path, edges, matrix: 'matrix(1 0 0 1 0 0)', fill }];
     });
 }
