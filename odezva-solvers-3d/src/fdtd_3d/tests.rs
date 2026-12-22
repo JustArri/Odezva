@@ -3503,9 +3503,8 @@ fn closed_staircase(max_time: &str) -> f64 {
     .unwrap();
     let (_, _, values) = signal(&results, 0);
     let n = values.len();
-    let peak = |range: std::ops::Range<usize>| {
-        values[range].iter().fold(0.0_f64, |m, v| m.max(v.abs()))
-    };
+    let peak =
+        |range: std::ops::Range<usize>| values[range].iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     peak(3 * n / 4..n) / peak(n / 4..n / 2)
 }
 
@@ -4896,6 +4895,128 @@ fn coax_setup() -> SolverSetup<String> {
         .with("min_cell_size", "0.01")
         .with_choice("stop", "energy_decay")
         .with("level_db", "-50")
+}
+
+/// A square coaxial line, 6 mm inside 24 mm, 30 mm long, with a port on
+/// each end whose voltage runs from the inner conductor out along x; its
+/// `half` past x = 12 mm, the symmetry plane a magnetic wall.
+fn square_coax(half: bool) -> Project {
+    use crate::data::excitation::ModeVoltage;
+    let x0 = if half { "12" } else { "0" };
+    let mut project = Project::new(
+        "square coax".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new("2".into(), "6".into()),
+    )
+    .unwrap();
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(if half {
+                    Boundary::Magnetic
+                } else {
+                    Boundary::Electric
+                }),
+                x_max: Some(Boundary::Electric),
+                y_min: Some(Boundary::Electric),
+                y_max: Some(Boundary::Electric),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid((x0, "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "inner",
+            PEC,
+            cuboid(
+                (if half { "12" } else { "9" }, "9", "0"),
+                ("15", "15", "30"),
+            ),
+        ))
+        .unwrap();
+    let xy = |x: &str, y: &str| Point {
+        anchor: None,
+        x: Some(x.to_owned()),
+        y: Some(y.to_owned()),
+        z: None,
+    };
+    for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    direction: None,
+                    face,
+                    region: None,
+                    modes: vec![Mode::Eigenmode {
+                        system: None,
+                        number: 1,
+                        voltage: Some(ModeVoltage {
+                            position: xy("15", "12"),
+                            end: xy("24", "12"),
+                        }),
+                        current: None,
+                    }],
+                    reference_impedance: None,
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    project
+}
+
+/// The line impedance of port 1's first mode, from a survey of the modes.
+fn surveyed_impedance(project: &mut Project) -> f64 {
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: coax_setup(),
+        })
+        .unwrap();
+    let spec = JobSpec::new(project, setup, None).unwrap();
+    let survey = crate::jobs::solver::port_modes_job(&spec, &Fdtd3d)
+        .unwrap()
+        .expect("the 3D FDTD solves port modes");
+    match &survey.values["0.0.line_impedance"] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        _ => panic!("no line impedance"),
+    }
+}
+
+#[test]
+fn a_port_beside_a_magnetic_wall_carries_the_half_lines_mode() {
+    // The mode solver's divergence left out normal E at a magnetic end, as
+    // though it mirrored evenly: charge left through the wall, which took
+    // it as an electric wall would. Here the half read 151.03 Ω and
+    // reflected 1.6 %; a coupled stripline's even half, whose strip faces
+    // the wall, carried the odd mode and reflected nearly all of it.
+    let whole = surveyed_impedance(&mut square_coax(false));
+    let mut project = square_coax(true);
+    let half = surveyed_impedance(&mut project);
+    eprintln!("Z whole {whole:.4} Ω, half {half:.4} Ω");
+    assert!(
+        (half / (2.0 * whole) - 1.0).abs() < 0.005,
+        "the half line's Z is {half} Ω, not twice {whole}"
+    );
+    s_parameters(&mut project);
+    let results = run_on(&mut project, coax_setup(), &Fdtd3d).unwrap();
+    let (_, n, s) = s_matrix(&results);
+    let reflected = s.chunks(n * n).map(|s| s[0].abs()).fold(0.0, f64::max);
+    eprintln!("|S11| ≤ {reflected:.2e}");
+    assert!(reflected < 1e-3, "|S11| up to {reflected}");
 }
 
 #[test]

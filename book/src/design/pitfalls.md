@@ -1379,3 +1379,30 @@ cell](#a-thin-wire-that-drifted-with-the-cell)); with them, a 0.1 mm
 dipole reads 0.952, 0.949, 0.951 and 0.952 of c/2L at 20, 40, 60 and 80
 cells per wavelength.
 
+## A waveguide port beside a magnetic wall that took it for an electric one
+
+**Symptom.** The validation's coupled stripline (`c14`) halved on its
+plane of symmetry: with an electric wall there, the odd mode came out
+right; with a magnetic wall, the even mode's half read the odd half's
+impedance to five digits, 40.689 Ω against 66.2 Ω, and reflected nearly
+all it launched (\|S11\| −0.05 to −0.4 dB).
+
+**Cause.** The port's mode solver weighs the transverse divergence at
+each node, ε⁻¹ D'·(εE), to keep its modes free of charge, and left out
+an axis's term at a node short of one of its cells: at a magnetic end it
+took normal E to mirror evenly, so the difference vanished. Normal E
+mirrors oddly there, and vanishes on the wall. Without the term, normal
+E could end on the wall as on a conductor, and the solver found the mode
+of an electric wall: E across it, none along it. The FDTD's grid held a
+magnetic wall, so the launched mode did not fit it and reflected.
+
+**Fix.** At a magnetic end the node keeps its one cell's term: over the
+node's half dual cell, E/(Δ/2) is the mirror's (E − (−E))/Δ. Electric
+ends hold their g at 0 as before. Guarded by
+`a_port_beside_a_magnetic_wall_carries_the_half_lines_mode`: a square
+coaxial line's half with a magnetic wall through its axis reads twice
+the whole line's Z within 0.03 % (1 % off, with 1.6 % reflected,
+before). c14's even mode now extrapolates to 66.205 Ω against Cohn's
+66.168 Ω. A parallel-plate line between magnetic walls, reported to
+diverge at 0.04 ns, runs clean before and after this fix (\|S11\| 10⁻⁵
+at 600 and 1200 cells per wavelength): it does not reproduce.
