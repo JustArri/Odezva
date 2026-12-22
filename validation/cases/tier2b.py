@@ -201,6 +201,99 @@ def c15(levels=(15, 20, 30)):
 
 CASES["c15"] = c15
 
+def c28(levels=((20, 0.4, 6), (30, 0.2, 8), (40, 0.1, 12)), balance_level=1):
+    """A probe-fed patch, L 9.06 × W 11.86 mm on h 1.588 mm, εr 2.2 (tan δ
+    9·10⁻⁴), on a 40 mm ground: its resonance against the design's 10 GHz,
+    and the efficiency from the far field against that from the loss."""
+    L, W, h = 9.06, 11.86, 1.588
+    feed = -1.5  # mm from the patch's center along L, for some 50 Ω
+
+    def project(name, balance):
+        p = oz.Project(name, f=(8, 12))
+        p.box("air", (-25, -25, -1), (25, 25, 15), 0)
+        # The loss tangent only where the balance needs it: it makes every
+        # substrate point dispersive, which the GPU cannot hold at the
+        # finest cells, and moves the resonance by less than 10⁻⁶.
+        loss = {"loss_tangent": {"tan_delta": "9e-4", "frequency": "10"}} if balance else {}
+        sub = p.box("substrate", (-20, -20, 0), (20, 20, h), p.material("RT/duroid 5880", epsilon_r=2.2, **loss))
+        p.node({"name": "ground", "kind": "sheet", "axis": "z", "at": "0", "material": 1,
+                "profile": {"type": "box", "min": oz.pt(-20, -20, axes="xy"), "max": oz.pt(20, 20, axes="xy")}})
+        patch = p.node({"name": "patch", "kind": "sheet", "axis": "z", "at": oz.s(h), "material": 1,
+                        "profile": {"type": "box", "min": oz.pt(-L / 2, -W / 2, axes="xy"),
+                                    "max": oz.pt(L / 2, W / 2, axes="xy")}})
+        p.excitation("probe", {"type": "discrete_port", "position": oz.pt(feed, 0, 0), "end": oz.pt(feed, 0, h),
+                               "impedance": "50", "modes": [{"type": "tem", "polarization": {"angle": "0"}}]})
+        outs = {"S": p.output("S", {"type": "s_parameters"})}
+        if balance:
+            outs["balance"] = p.output("balance", {"type": "energy_balance"})
+            outs["far"] = {fg: p.output(f"far field {fg:g} GHz", {"type": "far_field", "frequency": oz.s(fg)})
+                           for fg in (9.2, 9.4, 9.6, 9.8, 10.0)}
+        return p, sub, patch, outs
+
+    def resonance(job, s):
+        f = job.data(s, "frequencies")
+        S = job.data(s, "values")[:, 0, 0]
+        z = 50 * (1 + S) / (1 - S)
+        k = int(np.argmax(z.real))
+        return float(f[k]), float(z.real[k]), float(20 * np.log10(abs(S).min()))
+
+    # Each level also refines the patch, whose edges hold the fringing
+    # field the resonance depends on.
+    rule = lambda sub, patch, step, across: [{"nodes": [patch], "step": oz.s(step)},
+                                             {"nodes": [sub], "cells_across": oz.s(across)}]
+    p, sub, patch, outs = project("c28 probe-fed patch", False)
+    setups = {n: p.setup(f"{n} cells per wavelength, patch {step:g} mm, substrate {across} cells", "fdtd_3d_gpu",
+                         {"cells_per_wavelength": n, "frequency_points": 801, "level_db": -50},
+                         mesh_rules=rule(sub, patch, step, across)) for n, step, across in levels}
+    p.save()
+    rows = []
+    for n, st in setups.items():
+        job = oz.run(p, st)
+        fres, r, smin = resonance(job, outs["S"])
+        rows.append({"n": n, "job": job.id, "wall_s": job.wall, "f_res_GHz": fres / 1e9, "R_res": r, "S11_min_dB": smin})
+        print("c28", n, job.id, round(job.wall, 1), rows[-1], flush=True)
+    # The CPU solver for the balance: the GPU's leaves out dispersive
+    # materials, which a loss tangent makes.
+    q, qsub, qpatch, qouts = project("c28 probe-fed patch, energy balance", True)
+    n, step, across = levels[balance_level]
+    st = q.setup(f"{n} cells per wavelength, patch {step:g} mm, substrate {across} cells", "fdtd_3d",
+                 {"cells_per_wavelength": n, "frequency_points": 801, "balance_points": 401, "level_db": -50},
+                 mesh_rules=rule(qsub, qpatch, step, across))
+    q.save()
+    job = oz.run(q, st)
+    fres, _, _ = resonance(job, qouts["S"])
+    info = job.results()["outputs"]
+    bal = qouts["balance"]
+    fb = job.data(bal, "e0m0.frequencies")
+    inc, ports, mats = (job.data(bal, f"e0m0.{x}") for x in ("incident", "ports", "materials"))
+    per = []
+    for fg, o in qouts["far"].items():
+        d = next(x for x in info if x["output"] == o)["data"]
+        i = int(np.argmin(abs(fb - fg * 1e9)))
+        acc = inc[i] - np.atleast_2d(ports)[:, i].sum()
+        per.append({"f": fg, "far_field": d["radiated_power"] / d["accepted_power"],
+                    "loss": float(1 - np.atleast_2d(mats)[:, i].sum() / acc)})
+    near = min(per, key=lambda x: abs(x["f"] * 1e9 - fres))
+    rows.append({"n": n, "balance": True, "job": job.id, "wall_s": job.wall, "f_res_GHz": fres / 1e9,
+                 "efficiency": per, "near": near})
+    print("c28 balance", n, job.id, round(job.wall, 1), fres / 1e9, near, flush=True)
+    worst = max(per, key=lambda x: abs(x["far_field"] - x["loss"]))
+    hh = [step for _, step, _ in levels]  # the patch's cells halve with each level
+    metrics = {"resonance GHz": conv([r["f_res_GHz"] for r in rows[:len(levels)]], hh, 10.0, 0.04, rel=True,
+                                     criterion="the peak of Re Z, within 4 % of the design's 10 GHz"),
+               "efficiency: far field − loss": {"value": worst["far_field"] - worst["loss"], "reference": 0.0,
+                                                "error": worst["far_field"] - worst["loss"], "tolerance": 0.02,
+                                                "criterion": "worst over 9.2–10 GHz: the far field's radiated over "
+                                                             "accepted against 1 − loss over accepted"}}
+    return finish("c28", metrics, rows, [p.id, q.id], "design formulas (10 GHz); the run's own two efficiencies",
+                  "PEC patch and ground (zero thickness), substrate 40 × 40 mm with tan δ 9·10⁻⁴; probe as a 50 Ω "
+                  "discrete port 1.5 mm off center along L. Copper loss left out: the substrate's is the loss. The "
+                  "resonance on the GPU at three meshes, the substrate lossless; the efficiencies on the CPU at "
+                  "the middle one.")
+
+
+CASES["c28"] = c28
+
 def c30(levels=(15, 20, 30)):
     """An axial-mode helix at 10 GHz: circumference λ, pitch angle 13°, 10
     turns, over a 30 mm ground plane, fed by a discrete port across its
