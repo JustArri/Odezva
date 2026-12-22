@@ -63,7 +63,7 @@
     import LimitHandles from './LimitHandles.svelte';
     import boxIcon from '@iconify-icons/lucide/box';
     import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-    import { FieldGeometry, Lane } from '$lib/fieldGeometry';
+    import { FieldGeometry, Lane, type FieldValue, type IsoSurface } from '$lib/fieldGeometry';
     import { isolineLevels, isolines } from '$lib/isolines';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
@@ -169,6 +169,14 @@
             values: () => ArrayLike<number>;
             skip?: (node: number) => boolean;
             key?: string;
+            /** A snapshot's field, which the worker reads the values from itself, at `phase`
+             * of `value`; its other `phases` are made ahead, keyed by `key` and the phase. */
+            field?: {
+                fields: ({ data: ArrayLike<number>; complex: boolean } | null)[];
+                value: FieldValue;
+                phases?: ArrayLike<number>;
+                key: string;
+            };
         } | null;
         /** The value as fog through the whole volume, `density` thick; with `key`, what it
          * shows, so the same values are not sent again. */
@@ -323,7 +331,13 @@
     const CACHED = 120;
     let worker: FieldGeometry | null = null;
     const geometryWorker = () => (worker ??= new FieldGeometry());
-    $effect(() => () => worker?.destroy());
+    // Isosurfaces have a worker of their own, so field lines do not hold them up.
+    let surfaceWorker: FieldGeometry | null = null;
+    const isoWorker = () => (surfaceWorker ??= new FieldGeometry());
+    $effect(() => () => {
+        worker?.destroy();
+        surfaceWorker?.destroy();
+    });
 
     const streamMaterial = new THREE.LineBasicMaterial({ vertexColors: true });
     let streamShown: THREE.BufferGeometry | null = null;
@@ -403,11 +417,10 @@
     function buildIso() {
         if (!iso || !isoLevels.length) return isoLane.stop();
         const levels = [...isoLevels];
-        const { values, skip, key } = iso;
+        const { values, skip, key, field } = iso;
         const at = grid;
-        isoLane.want(key ? `${key}:${levels.join(',')}` : '~', async () => {
-            const surfaces = await geometryWorker().iso(at, values(), skip, levels);
-            return surfaces.map(({ positions, index, normals }) => {
+        const meshes = (surfaces: IsoSurface[]) =>
+            surfaces.map(({ positions, index, normals }) => {
                 const geometry = new THREE.BufferGeometry();
                 if (!index.length) return geometry;
                 geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -415,7 +428,34 @@
                 geometry.setIndex(new THREE.BufferAttribute(index, 1));
                 return geometry;
             });
-        });
+        if (!field) {
+            isoLane.want(key ? `${key}:${levels.join(',')}` : '~', async () =>
+                meshes(await isoWorker().iso(at, values(), skip, levels))
+            );
+            return;
+        }
+        // The worker holds the field and works each phase out itself, the next ones ahead.
+        const make = (phase: number) => async () => {
+            const made = isoWorker();
+            const surfaces = await made.isoField(
+                made.volume(at, field.fields, skip),
+                { ...field.value, phase },
+                levels
+            );
+            return surfaces && meshes(surfaces);
+        };
+        const keyOf = (phase: number) => `${field.key}:${phase}:${levels.join(',')}`;
+        const phase = field.value.phase;
+        const phases = field.value.part === 'phase' ? Array.from(field.phases ?? []) : [];
+        const from = phases.indexOf(phase);
+        const ahead =
+            from < 0
+                ? []
+                : [...phases.slice(from + 1), ...phases.slice(0, from)].map((later) => ({
+                      key: keyOf(later),
+                      make: make(later)
+                  }));
+        isoLane.want(keyOf(phase), make(phase), ahead);
     }
 
     /** The isosurfaces made last, colored at the levels shown. */

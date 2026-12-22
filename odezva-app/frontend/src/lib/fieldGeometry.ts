@@ -12,6 +12,16 @@ export type Volume = {
     skip: Uint8Array | null;
 };
 
+/** What value of a volume's field an isosurface follows: a component or the magnitude, at
+ * an instant of the period (`phase`, degrees) or over it, linear or in dB under
+ * `reference` down to `floor`. */
+export type FieldValue = {
+    component: 'x' | 'y' | 'z' | 'magnitude';
+    part: 'phase' | 're' | 'im' | 'abs' | 'peak' | 'rms';
+    phase: number;
+    db?: { reference: number; floor: number };
+};
+
 export type GeometryRequest =
     | { kind: 'volume'; id: number; volume: Volume }
     | {
@@ -24,6 +34,7 @@ export type GeometryRequest =
           colormap: ColormapId;
           dark: boolean;
       }
+    | { kind: 'isoField'; id: number; volume: number; value: FieldValue; levels: number[] }
     | {
           kind: 'iso';
           id: number;
@@ -161,6 +172,22 @@ export class FieldGeometry {
             return null;
         }
         return reply.streams ?? null;
+    }
+
+    /** Isosurfaces of a value of a volume the worker holds; null when it no longer does. */
+    async isoField(
+        volume: number,
+        value: FieldValue,
+        levels: number[]
+    ): Promise<IsoSurface[] | null> {
+        const id = this.next++;
+        const reply = await this.ask({ kind: 'isoField', id, volume, value, levels });
+        if (reply.missing) {
+            for (const [key, known] of this.volumes)
+                if (known.id === volume) this.volumes.delete(key);
+            return null;
+        }
+        return reply.surfaces ?? [];
     }
 
     async iso(

@@ -46,10 +46,11 @@ export function isosurfaceMesh(grid: NodeGrid, level: number): Surface {
     const values = grid.values;
     // Each corner's node from the cell's first, and its offsets along x, y and z.
     const offsets = corners.map(([a, b, d]) => (a * ny + b) * nz + d);
-    const march = new Marcher(nx * ny * nz, values, level);
+    const march = new Marcher(ny, nz, values, level);
     const v = new Float64Array(8);
     const skip = grid.skip;
     for (let i = 0; i + 1 < nx; i++) {
+        march.layer(i);
         for (let j = 0; j + 1 < ny; j++) {
             const row = (i * ny + j) * nz;
             cells: for (let k = 0; k + 1 < nz; k++) {
@@ -65,14 +66,14 @@ export function isosurfaceMesh(grid: NodeGrid, level: number): Surface {
                 if (below === 0 || below === 8) continue;
                 if (skip) for (let c = 0; c < 8; c++) if (skip(first + offsets[c])) continue cells;
                 for (let c = 0; c < 8; c++) {
-                    const [a, b, d] = corners[c];
                     const at = 3 * c;
-                    march.p[at] = grid.x[i + a];
-                    march.p[at + 1] = grid.y[j + b];
-                    march.p[at + 2] = grid.z[k + d];
+                    march.p[at] = grid.x[i + (c & 1)];
+                    march.p[at + 1] = grid.y[j + ((c >> 1) & 1)];
+                    march.p[at + 2] = grid.z[k + (c >> 2)];
                     march.nodes[c] = first + offsets[c];
                 }
-                for (const tet of tetrahedra) march.tetrahedron(tet, v);
+                march.cell(j, k);
+                for (let t = 0; t < 6; t++) march.tetrahedron(tetrahedra[t], v);
             }
         }
     }
@@ -83,7 +84,9 @@ export function isosurfaceMesh(grid: NodeGrid, level: number): Surface {
 export function vertexNormals({ positions, index }: Surface): Float32Array {
     const normals = new Float32Array(positions.length);
     for (let t = 0; t < index.length; t += 3) {
-        const [a, b, c] = [3 * index[t], 3 * index[t + 1], 3 * index[t + 2]];
+        const a = 3 * index[t];
+        const b = 3 * index[t + 1];
+        const c = 3 * index[t + 2];
         const u0 = positions[b] - positions[a];
         const u1 = positions[b + 1] - positions[a + 1];
         const u2 = positions[b + 2] - positions[a + 2];
@@ -93,11 +96,15 @@ export function vertexNormals({ positions, index }: Surface): Float32Array {
         const n0 = u1 * w2 - u2 * w1;
         const n1 = u2 * w0 - u0 * w2;
         const n2 = u0 * w1 - u1 * w0;
-        for (const at of [a, b, c]) {
-            normals[at] += n0;
-            normals[at + 1] += n1;
-            normals[at + 2] += n2;
-        }
+        normals[a] += n0;
+        normals[a + 1] += n1;
+        normals[a + 2] += n2;
+        normals[b] += n0;
+        normals[b + 1] += n1;
+        normals[b + 2] += n2;
+        normals[c] += n0;
+        normals[c + 1] += n1;
+        normals[c + 2] += n2;
     }
     for (let at = 0; at < normals.length; at += 3) {
         const length = Math.hypot(normals[at], normals[at + 1], normals[at + 2]) || 1;
@@ -134,15 +141,39 @@ class Marcher {
     readonly nodes = new Float64Array(8);
     private positions = new Growing(new Float32Array(1 << 16));
     private index = new Growing(new Uint32Array(1 << 16));
-    /** The vertex on each edge crossed so far, by its two nodes. */
-    private vertices = new Map<number, number>();
+    /**
+     * The vertex on each edge crossed so far, by the edge's lower node and its direction, one
+     * of the seven toward the corners above it; −1 for none yet. A cell's edges start at its
+     * own x layer or the next, so two layers are kept, rolled as the cells move along x.
+     */
+    private here: Int32Array;
+    private next: Int32Array;
+    private j = 0;
+    private k = 0;
     private corner = new Int32Array(4);
 
     constructor(
-        private total: number,
+        private ny: number,
+        private nz: number,
         private values: ArrayLike<number>,
         private level: number
-    ) {}
+    ) {
+        this.here = new Int32Array(7 * ny * nz).fill(-1);
+        this.next = new Int32Array(7 * ny * nz).fill(-1);
+    }
+
+    /** Moves to the cells from x layer `i`: the next layer's edges become this one's. */
+    layer(i: number) {
+        if (i === 0) return;
+        [this.here, this.next] = [this.next, this.here];
+        this.next.fill(-1);
+    }
+
+    /** The cell at `j` and `k` of the layer, whose corners `p` and `nodes` hold. */
+    cell(j: number, k: number) {
+        this.j = j;
+        this.k = k;
+    }
 
     surface(): Surface {
         return { positions: this.positions.array(), index: this.index.array() };
@@ -151,17 +182,19 @@ class Marcher {
     /** The vertex where the level crosses the edge from corner `a` to `b`, from the lower
      * node, so both cells sharing the edge place it alike. */
     private cross(a: number, b: number): number {
-        if (this.nodes[a] > this.nodes[b]) [a, b] = [b, a];
-        const key = this.nodes[a] * this.total + this.nodes[b];
-        const known = this.vertices.get(key);
-        if (known !== undefined) return known;
+        // Every tetrahedron's edge runs from a corner to one with more offsets set.
+        if (a > b) [a, b] = [b, a];
+        const layer = a & 1 ? this.next : this.here;
+        const key = 7 * ((this.j + ((a >> 1) & 1)) * this.nz + this.k + (a >> 2)) + ((a ^ b) - 1);
+        const known = layer[key];
+        if (known >= 0) return known;
         const [va, vb] = [this.values[this.nodes[a]], this.values[this.nodes[b]]];
         const t = (this.level - va) / (vb - va);
         const p = this.p;
         for (let e = 0; e < 3; e++)
             this.positions.push(p[3 * a + e] + t * (p[3 * b + e] - p[3 * a + e]));
         const vertex = this.positions.size / 3 - 1;
-        this.vertices.set(key, vertex);
+        layer[key] = vertex;
         return vertex;
     }
 
