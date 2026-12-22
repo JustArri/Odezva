@@ -83,26 +83,62 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         return [low, (value - axis[low]) / (axis[high] - axis[low] || 1)];
     };
 
+    // The cell a point is in along each axis, and where in it, found from the last one, as
+    // a line's next point is nearly always in the same cell or the next.
+    const cell = new Int32Array(3);
+    const fraction = new Float64Array(3);
+    const find = (a: number, value: number): boolean => {
+        const axis = axes[a];
+        const last = axis.length - 1;
+        if (!(value >= axis[0] && value <= axis[last])) return false;
+        let low = Math.min(cell[a], last - 1);
+        if (value < axis[low] || value > axis[low + 1]) {
+            if (low + 2 <= last && value >= axis[low + 1] && value <= axis[low + 2]) low++;
+            else if (low > 0 && value >= axis[low - 1] && value <= axis[low]) low--;
+            else {
+                low = 0;
+                let high = last;
+                while (high - low > 1) {
+                    const mid = (low + high) >> 1;
+                    if (axis[mid] <= value) low = mid;
+                    else high = mid;
+                }
+            }
+        }
+        cell[a] = low;
+        fraction[a] = (value - axis[low]) / (axis[low + 1] - axis[low] || 1);
+        return true;
+    };
+
     const out = [0, 0, 0];
     /** The field at a point, into `out`; false outside or in a skipped cell. */
     const sample = (p: number[]): boolean => {
-        const cx = locate(grid.x, p[0]);
-        const cy = locate(grid.y, p[1]);
-        const cz = locate(grid.z, p[2]);
-        if (!cx || !cy || !cz) return false;
+        if (!find(0, p[0]) || !find(1, p[1]) || !find(2, p[2])) return false;
+        const [i, j, k] = [cell[0], cell[1], cell[2]];
+        const [fx, fy, fz] = [fraction[0], fraction[1], fraction[2]];
         local = Math.min(
-            grid.x[cx[0] + 1] - grid.x[cx[0]],
-            grid.y[cy[0] + 1] - grid.y[cy[0]],
-            grid.z[cz[0] + 1] - grid.z[cz[0]]
+            grid.x[i + 1] - grid.x[i],
+            grid.y[j + 1] - grid.y[j],
+            grid.z[k + 1] - grid.z[k]
         );
-        out[0] = out[1] = out[2] = 0;
+        let o0 = 0;
+        let o1 = 0;
+        let o2 = 0;
+        const first = node(i, j, k);
         for (let corner = 0; corner < 8; corner++) {
-            const [a, b, d] = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
-            const id = node(cx[0] + a, cy[0] + b, cz[0] + d);
+            const a = corner & 1;
+            const b = (corner >> 1) & 1;
+            const d = corner >> 2;
+            const id = first + (a * ny + b) * nz + d;
             if (skipped[id]) return false;
-            const w = (a ? cx[1] : 1 - cx[1]) * (b ? cy[1] : 1 - cy[1]) * (d ? cz[1] : 1 - cz[1]);
-            for (let c = 0; c < 3; c++) out[c] += w * field[3 * id + c];
+            const w = (a ? fx : 1 - fx) * (b ? fy : 1 - fy) * (d ? fz : 1 - fz);
+            o0 += w * field[3 * id];
+            o1 += w * field[3 * id + 1];
+            o2 += w * field[3 * id + 2];
         }
+        out[0] = o0;
+        out[1] = o1;
+        out[2] = o2;
         return true;
     };
 
@@ -132,9 +168,10 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         };
         return { at, marks: new Uint8Array(cx * cy * cz) };
     };
-    const block = Math.max(1, Math.round(Math.cbrt(total / count)));
-    const seeded = voxels(block);
-    const passed = voxels(Math.max(1, Math.round(block / 2)));
+    // Seed blocks are two passing blocks across, so each passing block lies in one of them.
+    const fine = Math.max(1, Math.round(Math.cbrt(total / count) / 2));
+    const seeded = voxels(2 * fine);
+    const passed = voxels(fine);
 
     // Runge–Kutta's four slopes and the point each is taken at, reused by every step.
     const k = [new Float64Array(3), new Float64Array(3), new Float64Array(3), new Float64Array(3)];
@@ -170,11 +207,24 @@ export function streamlines(grid: VectorGrid, options: StreamOptions = {}): Stre
         return points;
     };
 
-    // Strongest first, of the nodes strong enough to seed a line.
-    const candidates: number[] = [];
-    for (let i = 0; i < total; i++)
-        if (!skipped[i] && strength[i] >= 4 * floor * top) candidates.push(i);
-    const order = Int32Array.from(candidates).sort((a, b) => strength[b] - strength[a]);
+    // Strongest first, of the nodes strong enough to seed a line: only the strongest of each
+    // block a passing line marks, as a line through it would rule out the rest of it, and
+    // sorting most of a large volume's nodes would take longer than tracing the lines.
+    const weakest = 4 * floor * top;
+    const [bx, by, bz] = [nx, ny, nz].map((n) => Math.ceil(n / fine));
+    const best = new Int32Array(bx * by * bz).fill(-1);
+    for (let i = 0; i < nx; i++)
+        for (let j = 0; j < ny; j++) {
+            const row = (i * ny + j) * nz;
+            const blocks = (Math.floor(i / fine) * by + Math.floor(j / fine)) * bz;
+            for (let k = 0; k < nz; k++) {
+                const at = row + k;
+                if (skipped[at] || strength[at] < weakest) continue;
+                const b = blocks + Math.floor(k / fine);
+                if (best[b] < 0 || strength[at] > strength[best[b]]) best[b] = at;
+            }
+        }
+    const order = best.filter((node) => node >= 0).sort((a, b) => strength[b] - strength[a]);
 
     const lines: Streamline[] = [];
     for (const seedNode of order) {

@@ -1029,6 +1029,15 @@ sit in arrays per grid layer and edge direction, two layers kept, and
 the period's other phases are made ahead: about 40 ms a phase instead of
 300–400 ms.
 
+Field lines spent most of their 0.3–0.5 s a phase choosing seeds, not
+tracing: every node strong enough to seed was sorted by strength, some
+800,000 of them, and each tried in turn, though a few dozen lines rule
+out nearly all. Only the strongest node of each block a passing line
+marks is a candidate now, the seed blocks two such blocks across so
+each lies in one; and the lookups along a line start from its last
+cell. A phase takes about 100 ms, and a few workers make phases side by
+side.
+
 ## A ferrite that lost its edges in a periodic cell
 
 **Symptom.** A ferrite slab filling a periodic unit cell, biased along

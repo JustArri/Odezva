@@ -501,7 +501,10 @@ with a color bar and the value under the mouse below it:
   in step. Isosurfaces have a worker of their own, which holds the
   snapshot's field and works each phase's values out itself; on a
   150 × 84 × 63 grid a phase takes about 40 ms, so a period of 36 frames
-  is ready in under two seconds.
+  is ready in under two seconds. Field lines take about 100 ms a phase
+  there, so up to three workers make phases side by side, each holding
+  the field: the first lines show in about 0.3 s, the period in about
+  3 s.
 - A time monitor plays its frames with the same player as in 1D, on one
   color scale for the whole run, so frames compare. **Smooth** (on by
   default) plays between frames too, blending the two around each moment

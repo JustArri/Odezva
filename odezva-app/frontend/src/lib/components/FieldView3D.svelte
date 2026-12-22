@@ -334,9 +334,20 @@
     // Isosurfaces have a worker of their own, so field lines do not hold them up.
     let surfaceWorker: FieldGeometry | null = null;
     const isoWorker = () => (surfaceWorker ??= new FieldGeometry());
+    // Field lines take about 100 ms a phase over a large volume, more than a frame: a few
+    // workers make the period's phases side by side, each holding the field.
+    const LINE_WORKERS = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 2));
+    const lineWorkers: FieldGeometry[] = [];
+    let nextLineWorker = 0;
+    const lineWorker = () => {
+        const n = nextLineWorker++ % LINE_WORKERS;
+        if (n === 0) return geometryWorker();
+        return (lineWorkers[n] ??= new FieldGeometry());
+    };
     $effect(() => () => {
         worker?.destroy();
         surfaceWorker?.destroy();
+        lineWorkers.forEach((other) => other?.destroy());
     });
 
     const streamMaterial = new THREE.LineBasicMaterial({ vertexColors: true });
@@ -352,7 +363,8 @@
                 streamGroup.add(new THREE.LineSegments(geometry, streamMaterial));
             render();
         },
-        (geometry) => geometry !== streamShown && geometry.dispose()
+        (geometry) => geometry !== streamShown && geometry.dispose(),
+        LINE_WORKERS
     );
 
     let isoShown: THREE.BufferGeometry[] | null = null;
@@ -385,7 +397,7 @@
         const shade = dark;
         const at = grid;
         const make = (phase: number) => async () => {
-            const made = geometryWorker();
+            const made = lineWorker();
             const segments = await made.streams(
                 made.volume(at, fields, skip),
                 phase,
