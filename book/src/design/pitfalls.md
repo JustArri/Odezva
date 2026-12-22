@@ -1265,3 +1265,71 @@ Guarded by
 `lossy_layers_across_e_take_the_harmonic_mean_of_their_complex_permittivity`.
 The sphere now reads +2.3 %, still first order, as the lossless spheres
 of c32 do (the averaging keeps only the tensor's diagonal).
+
+## A thin wire's free end that rang half a cell long
+
+**Symptom.** The validation's thin-wire dipole (`c26`, 142 mm, radius
+0.5 mm) resonated at 0.941, 0.959 and 0.976 GHz at 20, 40 and 80 cells
+per wavelength, against 0.9964 GHz from the moment method: low, and
+rising by half a cell's worth with every halving. The same dipole cut
+half a cell shorter at each end read 0.9990 and 0.9954 GHz.
+
+**Cause.** A wire's end node sits in the middle of its dual cell. The E
+edges across the wire at that node hold the charge the wire gathers
+there, and the half of their cell past the end stored it as though the
+wire went on: each free end acted half a cell long.
+
+**Fix.** At a free end (one whose next edge along the wire is not held),
+the E edges across the wire at the end's node take half their cell's
+permittivity and conductivity. An end that a device (a port, source or
+element) or another wire's run meets is not free: the first version
+halved the cell where a helix began at its feed's top. Guarded too by
+`a_wire_that_starts_at_its_feed_resonates_as_one_through_it`. Guarded by
+`a_thin_wire_dipole_resonates_by_its_length_and_radius`, which now
+compares three radii against the moment method within 2 % and the 60
+cells per wavelength run within 0.5 % of the 40. The dipole now reads
+1.0108, 0.9907, 0.9905 GHz.
+
+## A port mode solve whose last retry lost the modes it had found
+
+**Symptom.** A TEM port on a periodic cell, or the plane-wave ports of a
+ferrite slab, refused to start on some meshes and not others: "the TEM
+mode at 0° does not propagate at 10.440491 GHz, inside the band" on an
+empty 10 mm air cell at 25 cells per wavelength, while 20, 30 and 40 ran.
+
+**Cause.** The shift-and-invert solver retries in a space twice as large
+when an attempt has not converged, and each retry's pairs replaced the
+last ones. The two degenerate pairs nearest the shift converge slowly, so
+it retried up to its fifth attempt, whose space of several hundred vectors
+the dense QR gave up on after its 60 iterations; the values it had not
+yet deflated, those nearest the shift, were dropped, and the solve
+returned four far modes without the TEM pair.
+
+Keeping the attempt with the smallest residual instead is not enough: on
+the same cell with a patch's mesh lines, at 30 cells per wavelength, the
+fifth attempt returned four far pairs that had converged to 3·10⁻¹¹, while
+the right ones stood at 3·10⁻⁹.
+
+**Fix.** The solver keeps the attempt with the most pairs, then the
+largest Ritz values of (A − σ)⁻¹ (which never exceed the values they tend
+to, so the largest are the nearest the shift), then the smallest residual.
+Guarded by `a_periodic_cell_finds_its_tem_pair_at_any_mesh`.
+
+## A GPU binding past the device's limit that aborted the solver
+
+**Symptom.** A probe-fed patch on a substrate with a loss tangent, at
+0.1 mm cells on the patch, ended "the solver process ended without a
+result: exit status: 134"; the runtime's log held a wgpu validation
+error, "Buffer binding 16 range 569109888 exceeds
+`max_*_buffer_binding_size` limit 536870912".
+
+**Cause.** The GPU solver checked the fields, the PML and the gathered
+reads against the device's binding limit, but not its other bindings.
+Every point of a dispersive material is a general point of 12 words, so a
+lossy substrate's general points can be the largest binding of all; wgpu
+handles a validation error as fatal and aborts.
+
+**Fix.** Every binding is checked against the limit before the bind
+groups are made, and the run fails with the binding's name and size.
+Guarded by `a_binding_larger_than_the_gpu_takes_fails_the_run_with_its_name`.
+

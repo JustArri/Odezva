@@ -165,6 +165,20 @@ pub(super) struct Opened {
 /// buffer, which took a fifth of the 3D update's time: every index the
 /// kernels form is in range by construction, as a run with the checks,
 /// `ODEZVA_GPU_CHECKED` set, shows when one is suspected.
+/// Whether each of `bindings` (label, bytes) fits the GPU `name`'s `most`
+/// bytes in one binding: wgpu aborts the process on one that does not.
+pub(super) fn bindings_fit(bindings: &[(&str, u64)], most: u64, name: &str) -> Result<(), String> {
+    match bindings.iter().find(|&&(_, bytes)| bytes > most) {
+        Some(&(label, bytes)) => Err(format!(
+            "the grid needs {} MB for its {label} in one buffer, more than the GPU {name} \
+             takes ({} MB); run the setup with the 3D FDTD",
+            bytes >> 20,
+            most >> 20
+        )),
+        None => Ok(()),
+    }
+}
+
 fn shader_module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderModule {
     let descriptor = wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -1096,6 +1110,24 @@ impl Gpu {
                 count: None,
             }
         };
+        bindings_fit(
+            &[
+                ("coefficients", coef.size()),
+                ("table", table.size()),
+                ("axes", axes.size()),
+                ("targets", targets_buffer.size()),
+                ("terms", terms.size()),
+                ("copies", copies_buffer.size()),
+                ("aux", aux.size()),
+                ("records", records.size()),
+                ("walls", walls_buffer.size()),
+                ("general points", general_buffer.size()),
+                ("general state", state_bytes as u64),
+                ("lumped elements", lumped_bytes as u64),
+            ],
+            most,
+            &name,
+        )?;
         let read = wgpu::BufferBindingType::Storage { read_only: true };
         let write = wgpu::BufferBindingType::Storage { read_only: false };
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

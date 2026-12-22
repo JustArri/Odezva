@@ -181,11 +181,26 @@ pub(super) fn nearest(matrix: &Sparse, shift: f64, count: usize) -> Vec<Pair> {
         .map(|_| (0..n).map(|_| random.next()).collect())
         .collect();
     let mut dimension = (8 * block).max(3 * count + 20).min(n);
-    let mut best = Vec::new();
+    // An attempt can do worse than the last: a larger space's QR may give
+    // up and leave out the very values nearest the shift, and return far
+    // pairs that converged. A Ritz value of (A − σ)⁻¹ is never larger than
+    // the one it tends to, so the attempt whose values are the largest is
+    // the nearest; between equal ones, the smaller residual.
+    let reach = |pairs: &[Pair]| pairs.iter().map(|pair| pair.value.abs()).sum::<f64>();
+    let mut best: Vec<Pair> = Vec::new();
+    let mut best_residual = f64::INFINITY;
     for _attempt in 0..5 {
-        let (pairs, converged) = krylov(&lu, &start, dimension, count);
-        best = pairs;
-        if converged {
+        let (pairs, residual) = krylov(&lu, &start, dimension, count);
+        let (new, old) = (reach(&pairs), reach(&best));
+        let better = pairs.len() > best.len()
+            || (pairs.len() == best.len()
+                && (new > old * (1.0 + 1e-6)
+                    || (new >= old * (1.0 - 1e-6) && residual < best_residual)));
+        if better {
+            best = pairs;
+            best_residual = residual;
+        }
+        if best.len() == count && best_residual <= CONVERGED {
             break;
         }
         // Again from the best vectors so far, with a larger space.
@@ -205,10 +220,14 @@ pub(super) fn nearest(matrix: &Sparse, shift: f64, count: usize) -> Vec<Pair> {
         .collect()
 }
 
+/// The largest relative residual a Ritz pair may keep and count as
+/// converged.
+const CONVERGED: f64 = 1e-9;
+
 /// Rayleigh–Ritz of (A − σ)⁻¹ on the block Krylov space of `start` up to
 /// `dimension` vectors: the `count` real Ritz pairs of largest magnitude,
-/// and whether all of them converged.
-fn krylov(lu: &BandLu, start: &[Vec<f64>], dimension: usize, count: usize) -> (Vec<Pair>, bool) {
+/// and their largest relative residual.
+fn krylov(lu: &BandLu, start: &[Vec<f64>], dimension: usize, count: usize) -> (Vec<Pair>, f64) {
     let n = start[0].len();
     let mut basis: Vec<Vec<f64>> = Vec::with_capacity(dimension);
     let mut images: Vec<Vec<f64>> = Vec::with_capacity(dimension);
@@ -269,7 +288,7 @@ fn krylov(lu: &BandLu, start: &[Vec<f64>], dimension: usize, count: usize) -> (V
     real.truncate(count);
     let mut ys: Vec<Vec<f64>> = Vec::with_capacity(real.len());
     let mut pairs = Vec::with_capacity(real.len());
-    let mut converged = real.len() == count;
+    let mut worst: f64 = 0.0;
     for (k, &theta) in real.iter().enumerate() {
         let near: Vec<usize> = (0..k)
             .filter(|&j| (real[j] - theta).abs() <= 1e-7 * span)
@@ -290,16 +309,14 @@ fn krylov(lu: &BandLu, start: &[Vec<f64>], dimension: usize, count: usize) -> (V
         scale(&mut x, 1.0 / size);
         scale(&mut tx, 1.0 / size);
         axpy(-theta, &x, &mut tx);
-        if norm(&tx) > 1e-9 * theta.abs() {
-            converged = false;
-        }
+        worst = worst.max(norm(&tx) / theta.abs());
         ys.push(y);
         pairs.push(Pair {
             value: theta,
             vector: x,
         });
     }
-    (pairs, converged)
+    (pairs, worst)
 }
 
 /// A unit vector y with H y = θ y, by inverse iteration, kept apart from

@@ -3293,9 +3293,11 @@ fn wire_dipole(radius: &str, cells: &str) -> f64 {
 
 #[test]
 fn a_thin_wire_dipole_resonates_by_its_length_and_radius() {
-    // Its first resonance near 0.47 c/L, not c/2L, and higher the thinner
-    // the wire, as the antenna's theory has it; at 20 cells per
-    // wavelength it sits some 2 % lower.
+    // The 150 mm dipole's first resonance against a moment method's
+    // (Pocklington, exact kernel, delta gap): 0.9604, 0.9448 and 0.9415 of
+    // c/2L at radii 0.1, 0.5 and 1.5 mm. A free end's dual cell once held
+    // charge half a cell past it, so the wire rang as though half a cell
+    // longer at each end: 3 to 4 % low, and rising as the cells shrank.
     let (thin, medium, thick) = (
         wire_dipole("0.1", "40"),
         wire_dipole("0.5", "40"),
@@ -3303,12 +3305,20 @@ fn a_thin_wire_dipole_resonates_by_its_length_and_radius() {
     );
     let finer = wire_dipole("0.5", "60");
     eprintln!("of c/2L: {thin:.4}, {medium:.4}, {thick:.4}; finer {finer:.4}");
-    for f in [thin, medium, thick, finer] {
-        assert!((0.90..0.95).contains(&f), "{f} of c/2L");
+    for (f, reference) in [
+        (thin, 0.9604),
+        (medium, 0.9448),
+        (thick, 0.9415),
+        (finer, 0.9448),
+    ] {
+        assert!(
+            (f / reference - 1.0).abs() < 0.02,
+            "{f} of c/2L against {reference}"
+        );
     }
     assert!(thin > medium && medium > thick, "{thin} {medium} {thick}");
     assert!(
-        (finer / medium - 1.0).abs() < 0.01,
+        (finer / medium - 1.0).abs() < 0.005,
         "{finer} against {medium}"
     );
 }
@@ -3366,6 +3376,68 @@ fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     assert!(
         (monopole / dipole - 1.0).abs() < 0.01,
         "{monopole} against {dipole}"
+    );
+}
+
+/// The 150 mm monopole on an electric z_min, fed across its lowest 1 mm,
+/// whose wire runs through the feed or starts where the feed ends:
+/// the first resonance (of c/2L) at 40 cells per wavelength.
+fn fed_monopole(through: bool) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("200", "200", "150"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let foot = if through { "0" } else { "1" };
+    project
+        .create_node(NodeInput::new(
+            "monopole",
+            NodeKind::Wire {
+                material: PEC,
+                path: vec![point("100", "100", foot), point("100", "100", "75")],
+                radius: "0.5".into(),
+            },
+        ))
+        .unwrap();
+    dipole(&mut project, "feed", ("100", "100"), ("0", "1"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with("frequency_points", "401")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    first_resonance(&results) / (C_0 / 0.3)
+}
+
+#[test]
+fn a_wire_that_starts_at_its_feed_resonates_as_one_through_it() {
+    // A wire's end is free, and its dual cell's half past it taken away,
+    // unless something joins it there: a feed that ends on it must leave
+    // its charge whole, as when the wire runs on through the feed.
+    let (through, joined) = (fed_monopole(true), fed_monopole(false));
+    eprintln!("of c/2L: through the feed {through:.4}, starting at it {joined:.4}");
+    assert!(
+        (joined / through - 1.0).abs() < 0.001,
+        "{joined} against {through}"
     );
 }
 
@@ -6315,5 +6387,106 @@ fn a_ferrite_biased_off_the_axes_stays_stable() {
     assert!(
         largest.is_finite() && largest < 1.0 + 1e-3,
         "|S11| reaches {largest}"
+    );
+}
+
+/// A 10 × 10 mm periodic cell 30 mm long, 10–28 GHz, with a TEM port of
+/// both polarizations on each end, and a 6 × 4 mm PEC patch across its
+/// middle or none.
+fn periodic_tem_cell(patch: bool) -> Project {
+    let mut project = project_in(
+        ("10", "10", "30"),
+        Boundary::Periodic,
+        Boundary::Open,
+        ("10", "28"),
+    );
+    if patch {
+        project
+            .create_object(ObjectInput::new(
+                "patch",
+                PEC,
+                cuboid(("2", "3", "15"), ("8", "7", "15.1")),
+            ))
+            .unwrap();
+    }
+    for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    direction: None,
+                    face,
+                    region: None,
+                    modes: ["0", "90"]
+                        .map(|angle| Mode::Tem {
+                            voltage: None,
+                            current: None,
+                            polarization: Polarization {
+                                angle: angle.into(),
+                            },
+                        })
+                        .to_vec(),
+                    reference_impedance: None,
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    s_parameters(&mut project);
+    project
+}
+
+#[test]
+fn a_periodic_cell_finds_its_tem_pair_at_any_mesh() {
+    // The mode solver retries in a larger space when an attempt has not
+    // converged. Its last retry, whose QR gave up, once replaced the TEM
+    // pair the earlier ones had found (the empty cell at 25 cells per
+    // wavelength), and the retry kept by its residual alone returned far
+    // pairs that had converged (the patch's mesh at 30): either way the
+    // port refused to run.
+    let mut empty = periodic_tem_cell(false);
+    let results = port_run(&mut empty, "25");
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 4);
+    let mut worst: f64 = 0.0;
+    for k in 0..frequencies.len() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j].abs();
+        worst = worst
+            .max((at(2, 0) - 1.0).abs())
+            .max((at(3, 1) - 1.0).abs())
+            .max(at(3, 0))
+            .max(at(0, 0));
+    }
+    eprintln!("the empty cell off by up to {worst:.2e}");
+    assert!(worst < 0.01, "the empty cell off by up to {worst}");
+    let mut patch = periodic_tem_cell(true);
+    let results = port_run(&mut patch, "30");
+    let (frequencies, n, s) = s_matrix(&results);
+    let mut lost: f64 = 0.0;
+    for k in 0..frequencies.len() {
+        let power: f64 = (0..n).map(|i| s[(k * n + i) * n].abs().powi(2)).sum();
+        lost = lost.max((power - 1.0).abs());
+    }
+    eprintln!("the patch's power off by up to {lost:.2e}");
+    assert!(lost < 0.01, "the patch's power off by up to {lost}");
+}
+
+#[test]
+fn a_binding_larger_than_the_gpu_takes_fails_the_run_with_its_name() {
+    // A lossy substrate's general points once took 569 MB in one binding
+    // against the GPU's 512 MiB, and wgpu aborted the solver process.
+    let most = 512 << 20;
+    assert!(super::gpu::bindings_fit(&[("table", 1 << 20), ("walls", most)], most, "GPU").is_ok());
+    let error = super::gpu::bindings_fit(
+        &[("table", 1 << 20), ("general points", 569_109_888)],
+        most,
+        "RTX",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("general points") && error.contains("542 MB") && error.contains("512 MB"),
+        "{error}"
     );
 }

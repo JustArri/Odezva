@@ -131,6 +131,7 @@ impl Walls {
         conformal: bool,
         courant: f64,
         max_frequency: f64,
+        joints: &[[f64; 3]],
     ) -> Result<Self, String> {
         let geometry = Geometry::new(materials);
         // On the staircase a lossy metal's faces still carry its
@@ -140,7 +141,7 @@ impl Walls {
         } else {
             (geometry.staircase(space), HashMap::new())
         };
-        let wires = geometry.wires(space)?;
+        let wires = geometry.wires(space, joints)?;
         let size = space.layout.size();
         let mut walls_at: HashMap<usize, usize> = list
             .iter()
@@ -264,6 +265,20 @@ impl Walls {
             held.insert(place, space.places[place]);
             space.places[place] = 0;
         }
+        // A free end's node sits mid-way in its dual cell, whose half past
+        // the end would hold the wire's charge as though it went on: its E
+        // edges across the wire take half the cell's permittivity.
+        for &(beyond, ref across) in &wires.ends {
+            if space.places[beyond] == 0 {
+                continue;
+            }
+            for &(component, index) in across {
+                let entry = *space.entry(component, index);
+                if entry.b != 0.0 {
+                    space.set_entry(component, index, entry.value / 2.0, entry.sigma / 2.0);
+                }
+            }
+        }
         Ok(Self {
             list,
             surfaces,
@@ -374,6 +389,9 @@ struct WireGrid {
     /// The H faces beside their edges: component, p, the wire's axis and
     /// the weight of the face's edges along it.
     faces: Vec<(Component, [usize; 3], usize, f64)>,
+    /// Each free end of a wire's path: the place of the E edge past it
+    /// along the wire, and the E edges across the wire at the end's node.
+    ends: Vec<(usize, Vec<(Component, usize)>)>,
 }
 
 /// Where conductors are, sampled.
@@ -530,7 +548,10 @@ impl<'a> Geometry<'a> {
     /// radial edges as before (Umashankar, Taflove and Beker's thin wire).
     /// The wire's own edges are held; an element's device on one keeps
     /// its E, and the weight.
-    fn wires(&self, space: &Space) -> Result<WireGrid, String> {
+    ///
+    /// A wire's end is free unless a device ends at it (`joints`) or
+    /// another wire's run passes through it.
+    fn wires(&self, space: &Space, joints: &[[f64; 3]]) -> Result<WireGrid, String> {
         let size = space.layout.size();
         let mut grid = WireGrid::default();
         let mut seen = HashSet::new();
@@ -553,6 +574,60 @@ impl<'a> Geometry<'a> {
                 }
                 Ok(k)
             };
+            let ends = [
+                runs.first()
+                    .map(|&(a, from, to)| (a, from, from[a] > to[a])),
+                runs.last().map(|&(a, from, to)| (a, to, to[a] > from[a])),
+            ];
+            let on_run = |&(axis, from, to): &(usize, [f64; 3], [f64; 3]), at: [f64; 3]| {
+                let (lo, hi) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
+                (0..3).all(|b| {
+                    let tolerance = 1e-9 * (1.0 + at[b].abs());
+                    if b == axis {
+                        at[b] >= lo - tolerance && at[b] <= hi + tolerance
+                    } else {
+                        (at[b] - from[b]).abs() <= tolerance
+                    }
+                })
+            };
+            for (a, at, upward) in ends.into_iter().flatten() {
+                let close = |point: &[f64; 3]| {
+                    (0..3).all(|b| (point[b] - at[b]).abs() <= 1e-9 * (1.0 + at[b].abs()))
+                };
+                let joined = joints.iter().any(close)
+                    || self.materials.wires.iter().any(|other| {
+                        !std::ptr::eq(&other.runs, runs)
+                            && other.runs.iter().any(|run| on_run(run, at))
+                    });
+                if joined {
+                    continue;
+                }
+                let mut p = [0; 3];
+                for axis in 0..3 {
+                    p[axis] = node(axis, at[axis])? + 1;
+                }
+                // An E edge's p is its upper node's, plus one on its axis.
+                let mut beyond = p;
+                if !upward {
+                    beyond[a] -= 1;
+                }
+                if beyond[a] < 1 || beyond[a] >= space.lines[a].len() {
+                    continue;
+                }
+                let place = Component::along(true, a).index() * size + space.layout.at(beyond);
+                let mut across = Vec::new();
+                for b in [(a + 1) % 3, (a + 2) % 3] {
+                    for qb in [p[b] - 1, p[b]] {
+                        if qb < 1 || qb >= space.lines[b].len() {
+                            continue;
+                        }
+                        let mut q = p;
+                        q[b] = qb;
+                        across.push((Component::along(true, b), space.layout.at(q)));
+                    }
+                }
+                grid.ends.push((place, across));
+            }
             for &(a, from, to) in runs {
                 let mut p = [0; 3];
                 for axis in 0..3 {
