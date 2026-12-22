@@ -118,7 +118,7 @@ the solver's wall-clock seconds over all levels.
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
 | c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | the lines in their boxes, quasi-static (see [Setup corrections](#setup-corrections)) | Richardson limits: stripline 57.456 vs 57.378 Ω; microstrip 50.046 vs 49.770 Ω, εeff 3.2726 vs 3.2543 (finest: 55.85, 49.27 Ω, 3.275). Before: finest against the open microstrip's 50.62 Ω, −2.6 % | +0.56 % / 2 % | 0.95 | 1790 | PASS |
-| c14 | c13's stripline with a second strip | even 66.168, odd 45.665 Ω | – | – | – | – | not run |
+| c14 | c13's stripline with a second strip 0.5 mm off: odd mode, mode conversion | Cohn, zero thickness: even 66.168, odd 45.665 Ω | odd mode's Richardson limit 45.587 vs 45.665 Ω (40.69, 43.24, 44.46 Ω at 0.25, 0.125, 0.0625 mm cells); the pair's two modes convert into each other at −140.6 dB. Even mode not run: open issue 10 | −0.17 % / 1 % | 1.06 | 1761 | PASS |
 | c15 | WR-90 magic tee | symmetry, unitarity | – | – | – | – | not run |
 | c16 | 3-pole iris filter | c12's mode matching | – | – | – | – | NO_REFERENCE |
 | c17 | 6 mm slab at 10 GHz: normal incidence (1D) and 45°, 63.4° (2D Bloch) | transfer matrix | normal: all rows within 5·10⁻⁵ and 0.01°; oblique: all rows within 0.0016 and 0.06°, worst 63.4° TM \|T\| 1.0016 vs 1. Before the fix: 63.4° TM \|R\| 0.335 vs 0, 45° TE \|T\| 0.725 vs 0.779 | 0.0016 / 0.01 (was 0.335) | 1.9 (normal), 0.8 (oblique) | 34 | PASS |
@@ -209,6 +209,19 @@ a local change.
 9. Minor: the circular guide's TE11 cutoff (port mode solver, c11)
    converges at second order but extrapolates 0.2 % low (7.3060 against
    7.3208 GHz), while TM01 extrapolates within 0.007 %.
+10. **A waveguide port beside a magnetic wall** (3D, c14). The even mode
+    of a coupled stripline needs a magnetic wall on the symmetry plane.
+    With a port on a face that meets it, the half model's mode reflected
+    totally (|S11| −0.01 dB) and gave the same impedance as the electric
+    wall's half model; a plain parallel-plate line between magnetic walls
+    diverged at 0.04 ns. Neither was traced. c14 measures the odd mode
+    from the electric half model and the coupling from the whole pair.
+11. **Degenerate TEM modes in a closed box** (3D ports, c14). Two strips
+    in one shielded box carry two TEM modes of nearly one index, and a
+    TEM pick by polarization cannot tell them apart: in a closed PEC box
+    every TEM mode's mean transverse E is 0, so 0° and 90° picked the same
+    one. Eigenmodes 1 and 2 of the pair are a mix of even and odd. c14
+    uses the pair only for how little one mode turns into the other.
 
 ## Bugs found and fixed
 

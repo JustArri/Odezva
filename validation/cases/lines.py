@@ -208,6 +208,88 @@ def c13():
     print("c13", res["status"], json.dumps(metrics, default=float))
 
 
+def c14():
+    """c13's stripline with a second strip 0.5 mm off: the odd mode's
+    impedance from a half model, strip 1 beside an electric wall on the
+    symmetry plane, and how little the whole pair turns one mode into the
+    other. The even mode's half model needs a magnetic wall, beside which a
+    waveguide port diverges (see the report): not run."""
+    w, gap, b, eps = 2.0, 0.5, 3.0, 2.2
+    z_even, z_odd = A.coupled_stripline(w * 1e-3, gap * 1e-3, b * 1e-3, eps)
+    line = {"voltage": {"position": {"x": oz.s(gap / 2 + w / 2), "y": "1.5"},
+                        "end": {"x": oz.s(gap / 2 + w / 2), "y": "0"}},
+            "current": {"min": {"x": oz.s(gap / 4), "y": "0.75"}, "max": {"x": "4", "y": "2.25"}}}
+
+    def project(kind):
+        p = oz.Project(f"c14 coupled stripline, {kind}", f=(0.5, 1.5))
+        p.domain(boundaries={f: "electric" for f in ("x_min", "x_max", "y_min", "y_max")})
+        x0 = 0.0 if kind == "odd" else -8.0
+        p.box("substrate", (x0, 0, 0), (8, 3, 8), p.material("εr 2.2", epsilon_r=eps))
+        strips = [("strip 1", gap / 2)] + ([("strip 2", -gap / 2 - w)] if kind == "pair" else [])
+        for name, start in strips:
+            p.node({"name": name, "kind": "sheet", "axis": "y", "at": "1.5", "material": 1,
+                    "profile": {"type": "box", "min": oz.pt(start, 0, axes="xz"),
+                                "max": oz.pt(start + w, 8, axes="xz")}})
+        if kind == "pair":
+            modes = [{"type": "eigenmode", "number": k} for k in (1, 2)]
+        else:
+            modes = [dict({"type": "eigenmode", "number": 1}, **line)]
+        for nm, face in (("port 1", "z_min"), ("port 2", "z_max")):
+            p.excitation(nm, {"type": "waveguide_port", "face": face, "modes": modes})
+        return p, p.output("S", {"type": "s_parameters"})
+
+    lam = A.C0 / 1.5e9 * 1e3
+    # Cells of 0.25, 0.125 and 0.0625 mm: 1, 2 and 4 from strip to wall.
+    cells = {n: 0.25 / 2 ** k for k, n in enumerate(LEVELS)}
+    rows, jobs, wall, projects = {}, [], 0.0, []
+    for kind in ("odd", "pair"):
+        p, s = project(kind)
+        setups = {n: p.setup(f"cells {cells[n]:g} mm in the substrate", "fdtd_3d_gpu",
+                             {"cells_per_wavelength": lam / (cells[n] * np.sqrt(eps)) * 0.9995,
+                              "frequency_points": 101}) for n in LEVELS}
+        p.save()
+        projects.append(p.id)
+        rows[kind] = []
+        for n, st in setups.items():
+            job = oz.run(p, st)
+            jobs.append(job.id)
+            wall += job.wall
+            f = job.data(s, "frequencies")
+            S = job.data(s, "values")
+            i = int(np.argmin(abs(f - 1e9)))
+            row = {"n": n, "cell_mm": cells[n], "job": job.id, "wall_s": job.wall}
+            if kind == "pair":
+                # Terminals: port 1 modes 1, 2, then port 2's.
+                worst = max(abs(S[:, 1, 0]).max(), abs(S[:, 3, 0]).max(), abs(S[:, 2, 1]).max())
+                row["conversion_dB"] = float(20 * np.log10(worst))
+            else:
+                row["Z"] = abs(float(np.real(job.data(s, "line_impedances")[i, 0])))
+                row["S11_dB_max"] = float(20 * np.log10(abs(S[:, 0, 0]).max()))
+            rows[kind].append(row)
+            print("c14", kind, n, job.id, round(job.wall, 1), row)
+    h = [r["cell_mm"] for r in rows["odd"]]
+    vals = [r["Z"] for r in rows["odd"]]
+    ext, order = oz.richardson(h, vals)
+    metrics = {"odd Z Ω": {"value": ext, "reference": float(z_odd), "error": ext / z_odd - 1, "tolerance": 0.01,
+                           "per_level": vals, "extrapolated": ext, "observed_order": order,
+                           "criterion": "the Richardson limit of three levels, as c13's"}}
+    conv = [r["conversion_dB"] for r in rows["pair"]]
+    metrics["mode conversion dB"] = {"value": conv[-1], "reference": -40.0, "error": max(0.0, conv[-1] + 40),
+                                     "tolerance": 0.0, "per_level": conv,
+                                     "criterion": "largest |S| from one mode to the other, below −40 dB"}
+    ok = all(abs(m["error"]) <= m["tolerance"] for m in metrics.values())
+    res = {"status": "PASS" if ok else "FAIL", "metrics": metrics, "levels": rows, "project": projects, "jobs": jobs,
+           "mesh_levels": LEVELS, "runtime_s": wall,
+           "reference_source": f"Cohn's exact zero-thickness coupled stripline (even {z_even:.3f}, odd {z_odd:.3f} Ω)",
+           "notes": "Two zero-thickness PEC strips w 2 mm, gap 0.5 mm, mid-way in b 3 mm, εr 2.2, walls at x = ±8 mm, "
+                    "8 mm long. The pair's TEM modes are degenerate and any mix of them is a port mode; in a closed "
+                    "box every TEM mode's mean transverse E is 0, so a TEM port's polarization cannot pick one "
+                    "either. The odd mode's Z comes from a half model with an electric wall at x = 0. The even "
+                    "mode's needs a magnetic wall there, beside which a waveguide port diverges: not run."}
+    oz.save_result("c14", res)
+    print("c14", res["status"], json.dumps(metrics, default=float))
+
+
 if __name__ == "__main__":
     for c in sys.argv[1:]:
-        {"c11": c11, "c13": c13, "c13_reanalyze": c13_reanalyze, "c13_rejudge": c13_rejudge}[c]()
+        {"c11": c11, "c13": c13, "c14": c14, "c13_reanalyze": c13_reanalyze, "c13_rejudge": c13_rejudge}[c]()
