@@ -19,6 +19,7 @@ use super::{
     space::{Component, Entry, Lattice, Space, key, position, span},
 };
 use crate::data::material::lossy_metal;
+use odezva_fdtd::grid::End;
 use std::{
     collections::{HashMap, HashSet},
     sync::Mutex,
@@ -463,6 +464,28 @@ impl<'a> Geometry<'a> {
         })
     }
 
+    /// A conductor on the segment from `from` to `to` or on one a hair
+    /// beside it: on a conductor's face another object owns, the face's.
+    fn beside(&self, from: [f64; 3], to: [f64; 3]) -> Option<usize> {
+        self.along(from, to).or_else(|| {
+            let axis = (0..3)
+                .max_by(|&a, &b| (to[a] - from[a]).abs().total_cmp(&(to[b] - from[b]).abs()))
+                .expect("three axes");
+            let small = 1e-6 * (to[axis] - from[axis]).abs();
+            let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+            [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+                .into_iter()
+                .find_map(|(ob, oc): (f64, f64)| {
+                    let shift = |mut point: [f64; 3]| {
+                        point[b] += ob * small;
+                        point[c] += oc * small;
+                        point
+                    };
+                    self.along(shift(from), shift(to))
+                })
+        })
+    }
+
     /// The thin wires on the grid: the E edges along them, by their places,
     /// and the H faces beside those edges. A face takes the wire's in-cell
     /// inductance: with H and the radial E falling as 1/r from the wire's
@@ -717,27 +740,45 @@ impl<'a> Geometry<'a> {
                 shares,
             })
         });
+        let periodic = |axis: usize| matches!(space.lines[axis].ends, [End::Periodic, _]);
+        // An edge's place, an edge on a periodic axis' last node, which
+        // copies its first, at the first.
+        let edge_place = |edge: &Edge| -> usize {
+            let k = edge.component.axis();
+            let mut p: [usize; 3] = std::array::from_fn(|a| edge.index / strides[a] % layout.s[a]);
+            for a in (0..3).filter(|&a| a != k && periodic(a)) {
+                if p[a] == space.lines[a].len() {
+                    p[a] = 1;
+                }
+            }
+            place(edge.component, layout.at(p))
+        };
         // The four faces of an edge: of H along the next axis at p and one
         // back along the one after, and the other way round. An edge on a
-        // wall of the grid has only the faces inside it.
+        // wall of the grid has only the faces inside it; on a periodic
+        // axis' first node, the one back is the last cell.
         let faces_of = |edge: &Edge| -> Vec<(Component, [usize; 3])> {
             let k = edge.component.axis();
             let p: [usize; 3] = std::array::from_fn(|a| edge.index / strides[a] % layout.s[a]);
             let mut faces = Vec::with_capacity(4);
             for (h, back) in [((k + 1) % 3, (k + 2) % 3), ((k + 2) % 3, (k + 1) % 3)] {
                 let component = Component::along(false, h);
-                if p[back] < space.lines[back].len() {
+                let n = space.lines[back].len();
+                if p[back] < n {
                     faces.push((component, p));
                 }
-                if p[back] > 1 {
+                if p[back] > 1 || periodic(back) {
                     let mut q = p;
-                    q[back] -= 1;
+                    q[back] = if p[back] > 1 { p[back] - 1 } else { n - 1 };
                     faces.push((component, q));
                 }
             }
             faces
         };
-        let mut caps: HashMap<usize, f64> = HashMap::new();
+        // The cap on each edge a strip caps, and the strip's conductor: an
+        // edge the cap closes on a face another object owns has none of its
+        // own, and the face beyond takes that one's surface.
+        let mut caps: HashMap<usize, (f64, Option<usize>)> = HashMap::new();
         for cut in &cuts {
             let weights = cut.edges.map(|edge| edge.weight.abs());
             let uncut: f64 = weights.iter().sum();
@@ -745,7 +786,7 @@ impl<'a> Geometry<'a> {
             if cut.shares.iter().all(|&share| share == 0.0) {
                 continue;
             }
-            let (area, _) = self.area(&cut.face);
+            let (area, inside) = self.area(&cut.face);
             if open <= limit * uncut * area {
                 continue;
             }
@@ -772,8 +813,10 @@ impl<'a> Geometry<'a> {
                             || self.face_at(space, component, q).is_none()
                     });
                 if all && cut.shares[k] > cap {
-                    let entry = caps.entry(place(edge.component, edge.index)).or_insert(1.0);
-                    *entry = entry.min(cap);
+                    let entry = caps.entry(edge_place(edge)).or_insert((1.0, None));
+                    if cap < entry.0 {
+                        *entry = (cap, inside.or(entry.1));
+                    }
                 }
             }
         }
@@ -785,7 +828,7 @@ impl<'a> Geometry<'a> {
         let capped: Vec<Edge> = cuts
             .iter()
             .flat_map(|cut| cut.edges.iter())
-            .filter(|edge| caps.contains_key(&place(edge.component, edge.index)))
+            .filter(|edge| caps.contains_key(&edge_place(edge)))
             .cloned()
             .collect();
         for edge in capped {
@@ -817,11 +860,7 @@ impl<'a> Geometry<'a> {
             } = cut;
             let shares: [f64; 4] = std::array::from_fn(|k| {
                 let edge = &edges[k];
-                found[k].min(
-                    caps.get(&place(edge.component, edge.index))
-                        .copied()
-                        .unwrap_or(1.0),
-                )
+                found[k].min(caps.get(&edge_place(edge)).map_or(1.0, |&(cap, _)| cap))
             });
             for (edge, &share) in edges.iter().zip(&shares) {
                 if share < 1.0 {
@@ -833,13 +872,15 @@ impl<'a> Geometry<'a> {
             }
             let (area, inside) = self.area(&face);
             // A wall on a face's edge leaves no conductor inside it.
-            let conductor = inside.or_else(|| {
-                edges
-                    .iter()
-                    .zip(found)
-                    .filter(|&(_, share)| share < 1.0)
-                    .find_map(|(edge, _)| self.along(edge.from, edge.to))
-            });
+            let conductor = inside
+                .or_else(|| {
+                    edges
+                        .iter()
+                        .zip(found)
+                        .filter(|&(_, share)| share < 1.0)
+                        .find_map(|(edge, _)| self.along(edge.from, edge.to))
+                })
+                .or_else(|| edges.iter().find_map(|edge| caps.get(&edge_place(edge))?.1));
             // The edges' E lie in the medium outside, alike; the copies on
             // a periodic axis' last node are not stepped.
             let uncut: f64 = edges.iter().map(|edge| edge.weight.abs()).sum();
@@ -855,9 +896,9 @@ impl<'a> Geometry<'a> {
                 .map(|(edge, share)| (edge.component, edge.index, edge.weight * share / open))
                 .collect();
             // The wall closes the open part's boundary: its length is what
-            // the edges' open lengths leave unbalanced.
+            // the edges' open lengths, as capped, leave unbalanced.
             let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
-            let length = ((found[1] - found[0]) * hw).hypot((found[3] - found[2]) * hv);
+            let length = ((shares[1] - shares[0]) * hw).hypot((shares[3] - shares[2]) * hv);
             walls.push(Wall {
                 component,
                 index,
@@ -885,7 +926,7 @@ impl<'a> Geometry<'a> {
                 .iter()
                 .zip(&held)
                 .filter(|&(_, &h)| h)
-                .find_map(|(edge, _)| self.along(edge.from, edge.to));
+                .find_map(|(edge, _)| self.beside(edge.from, edge.to));
             let surface = self.surface(conductor, 0.0, 0.0)?;
             let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
             let side = |k: usize| f64::from(u8::from(held[k]));

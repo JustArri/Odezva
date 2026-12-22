@@ -1089,22 +1089,55 @@ fn point_fill(
         std::array::from_fn(|a| (unclamped[a] + shift[a]).clamp(extent[a][0], extent[a][1]));
     let own = materials.at(position);
     let pec = |material: usize| materials.values[material][axis].pec;
+    // An E's edge along its axis; H has none.
+    let (from, to) = if component.electric() {
+        let line = &lines[axis];
+        (
+            (line.nodes[p[axis] - 1] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
+            (line.nodes[p[axis]] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
+        )
+    } else {
+        (position[axis], position[axis])
+    };
+    let sample = |k: usize| {
+        let mut point = position;
+        point[axis] = from + k as f64 / EDGE_SAMPLES as f64 * (to - from);
+        point
+    };
+    // On the staircase a point on a conductor's face is the conductor's,
+    // whichever object the face belongs to: a wall another object cuts
+    // stays where it is drawn, as one drawn alone does, and its edges join
+    // nodes in the conductor.
+    let small: [f64; 3] = std::array::from_fn(|a| 1e-6 * (span[a][1] - span[a][0]).max(1e-12));
+    let closed = |point: [f64; 3]| -> Option<usize> {
+        let material = materials.at(point);
+        if pec(material) {
+            return Some(material);
+        }
+        if subpixel != 1 {
+            return None;
+        }
+        (0..6).find_map(|k| {
+            let mut near = point;
+            near[k % 3] += if k < 3 { small[k % 3] } else { -small[k % 3] };
+            let material = materials.at(near);
+            pec(material).then_some(material)
+        })
+    };
+    if subpixel == 1
+        && component.electric()
+        && !pec(own)
+        && let Some(conductor) = closed(position)
+        && (0..=EDGE_SAMPLES).all(|k| closed(sample(k)).is_some())
+    {
+        return (Fill::Conductor, position, conductor);
+    }
     // An E in a conductor whose edge, ends included, is partly outside it
     // stands for the open part, which the conformal walls take; on the
     // staircase too it stays free, so that every held edge joins nodes in
     // the conductor, where its surface charge sits.
     let mut edge = None;
     if component.electric() && pec(own) {
-        let line = &lines[axis];
-        let (from, to) = (
-            (line.nodes[p[axis] - 1] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
-            (line.nodes[p[axis]] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
-        );
-        let sample = |k: usize| {
-            let mut point = position;
-            point[axis] = from + k as f64 / EDGE_SAMPLES as f64 * (to - from);
-            point
-        };
         let mut ranges = position.map(|x| [x, x]);
         for k in 0..=EDGE_SAMPLES {
             let x = sample(k)[axis];
@@ -1113,8 +1146,8 @@ fn point_fill(
         edge = match regions.filled(ranges) {
             Some(material) => (!pec(material)).then_some(material),
             None => (0..=EDGE_SAMPLES)
-                .map(|k| materials.at(sample(k)))
-                .find(|&material| !pec(material)),
+                .find(|&k| closed(sample(k)).is_none())
+                .map(|k| materials.at(sample(k))),
         };
         if edge.is_none() {
             return (Fill::Conductor, position, own);

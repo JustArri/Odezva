@@ -58,7 +58,7 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 29 were run: **19 PASS** and **10 FAIL**. Ten are
+Of the 52 cases, 29 were run: **20 PASS** and **9 FAIL**. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and twelve
 were **not run** in this session (below). No case was UNSUPPORTED as a
@@ -72,18 +72,22 @@ the tolerance; below that the fits' own scatter dominates. Within
 tolerance but not converging is a FAIL (c26, c32), as the checklist
 says.
 
+The counts and rows here are after the fixes the first run led to (see
+[Bugs found and fixed](#bugs-found-and-fixed)); each fixed row says what
+it was before.
+
 The three most important findings:
 
-1. **Curved copper walls lose about 21 % too little** (c10). A copper
-   coax's loss converges to 0.268 dB/m against 0.340 dB/m. Splitting the
-   loss by conductor shows both the inner and the outer conductor about
-   20 % low. Flat lossy walls are right: c05's cavity Q converges to the
-   analytic value within 0.1 %.
-2. **Overlapping solids silently drop a lossy wall's loss** (c46). A
-   WR-90 made of air cut out of a copper block loses nothing; the same
-   guide made of four copper slabs loses 0.103 dB/m (analytic
-   0.108 dB/m). With `subpixel` 1 the cut-out guide's walls also move a
-   cell outward.
+1. **Curved copper walls lose about 22 % too little** (c10). A copper
+   coax's loss is 0.265 dB/m at the finest mesh against 0.340 dB/m.
+   Splitting the loss by conductor shows both the inner and the outer
+   conductor about 20 % low. Flat lossy walls are right: c05's cavity Q
+   converges to the analytic value within 0.1 %.
+2. **Overlapping solids silently dropped a lossy wall's loss** (c46,
+   fixed). A WR-90 made of air cut out of a copper block lost nothing; the
+   same guide made of four copper slabs loses 0.103 dB/m (analytic
+   0.108 dB/m). With `subpixel` 1 the cut-out guide's walls also moved a
+   cell outward. Both constructions now agree to every digit.
 3. **Oblique incidence on a dielectric in the 2D Bloch cell is wrong**
    (c17). Normal incidence matches to 2·10⁻⁴, but at 45° and 63.4° |R|
    and |T| miss by up to 0.1. The error grows as the mesh is refined, and
@@ -106,7 +110,7 @@ the solver's wall-clock seconds over all levels.
 | c07 | Rod εr 36, tan δ 10⁻⁴, in a PEC cylinder: TM010 and Q | file: 1.900919 GHz, Q 10258 | 1.90244 GHz; Q 10261 | +8.0·10⁻⁴ / 5·10⁻³ | – (errors below the fit's scatter) | 751 | PASS |
 | c08 | Straight WR-90, 50 mm: ports, phase, decay below cutoff | analytic | arg S21 at 10 GHz −453.37° vs −453.32°; S11 < −72 dB; decay at 5 GHz 38.54 dB (extrapolated 38.61) vs 38.61 dB from the fields | 0.12° / 1° | 2.0 | 10 | PASS |
 | c09 | WR-90 with a 6 mm εr 4 plug | analytic (mode match of a full plug) | 12 GHz \|S11\| 0.2011 vs 0.2147 (extrapolated 0.2123); with uniform cells 0.2130 | −0.0136 / 0.01 | 1.2 (graded), 2.5 (uniform) | 48 | FAIL |
-| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss 0.268 vs 0.340 dB/m, not converging | −21 % / 5 % (loss) | 2.7 (Z0) | – | FAIL |
+| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss 0.265 vs 0.340 dB/m (0.259, 0.262, 0.265 per level) | −22 % / 5 % (loss) | 2.7 (Z0) | – | FAIL |
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
 | c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | exact (stripline); Hammerstad–Jensen | stripline 55.85 vs 57.37 Ω (extrapolated 57.46); microstrip 49.20 vs 50.62 Ω (extrapolated 50.06), εeff 3.284 vs 3.325 | −2.6 % / 1 % | 0.95 | 1790 | FAIL |
@@ -142,7 +146,7 @@ the solver's wall-clock seconds over all levels.
 | c43 | Square spiral on silicon | Tier 3 | – | – | – | – | not run |
 | c44 | MIM capacitor 20 × 20 µm, 0.2 µm | 124.0 fF | – | – | – | – | not run |
 | c45 | c01 lossless for 10⁶ steps | no drift | mean-square drift −4·10⁻⁶ (Ex), 4.3·10⁻⁴ (Ey), 2·10⁻⁶ (Ez) | 4.3·10⁻⁴ / 10⁻³ | – | 230 | PASS |
-| c46 | Overlapping solids: WR-90 cut out of copper vs four copper slabs | the clean construction | loss 0 vs 0.1027 dB/m (subpixel 4), 0.0909 vs 0.1027 (subpixel 1); \|S21\| = ½ at 6.5551 GHz both (subpixel 4), 6.2851 vs 6.5551 (subpixel 1) | −100 % / 0.5 % | – (one level) | 1280 | FAIL |
+| c46 | Overlapping solids: WR-90 cut out of copper vs four copper slabs | the clean construction | loss 0.10266 vs 0.10266 dB/m, \|S21\| = ½ at 6.55509 vs 6.55509 GHz, at subpixel 4 and 1. Before the fix: loss 0 (subpixel 4), 0.0909 and 6.2851 GHz (subpixel 1) | 0 / 0.5 % (was −100 %) | – (one level) | 197 | PASS |
 | c47 | Air coax 50–25–50 Ω, 30 mm middle | TEM sections from the radii | \|S11\| 0.6000, 0.5963 vs 0.6003 at 2.50, 7.49 GHz; passive, reciprocal | −0.004 / 0.02 | 2.7 | 1100 | PASS |
 | c48 | Multilayer via | cross-solver | – | – | – | – | NO_REFERENCE |
 | c49 | SMA edge launch | cross-solver | – | – | – | – | NO_REFERENCE |
@@ -165,21 +169,12 @@ a local change.
    reproduce it. The likely place is where `walls.rs`'s conformal cut
    coefficients meet the CPML update. c10 and c47 stop at 10 ns, when the
    fields are some 10⁻⁶ of their peak.
-2. **A surface cut into a conductor is the later object's** (c46). A point
-   on a face shared by a copper block and the air cut out of it takes the
-   air's medium, so the wall has no metal on its surface:
-   - with conformal walls the lossy metal's surface impedance is lost (a
-     cut-out copper WR-90 loses nothing);
-   - with `subpixel` 1 the staircase moves the wall a cell outward (cutoff
-     6.2851 GHz against 6.5551 GHz), and the loss is 11 % low.
-
-   Building walls as slabs avoids it (c05 does). The tie-break is in the
-   point classification `walls.rs` uses (`Geometry::conductor`,
-   `materials.at` on a boundary). A fix must choose which object owns a
-   shared face, which is a design decision.
-3. **Copper loss on curved walls is about 21 % low** (c10). It does not
-   change with the mesh: 0.2689, 0.2699, 0.2680 dB/m at 4, 8 and 16 cells
-   per radius, against 0.3403 dB/m. A tube and a block with a bore give
+2. Fixed: **a surface cut into a conductor** (c46); see
+   [Bugs found and fixed](#bugs-found-and-fixed).
+3. **Copper loss on curved walls is about 22 % low** (c10). It hardly
+   changes with the mesh: 0.2595, 0.2623, 0.2648 dB/m at 4, 8 and 16 cells
+   per radius, against 0.3403 dB/m (0.2689, 0.2699, 0.2680 before the c46
+   fix, which changed the caps' wall lengths). A tube and a block with a bore give
    identical numbers. With the two conductors as separate materials, the
    inner one absorbs 0.190 dB/m against 0.237 and the outer 0.082 against
    0.103: both about 20 % low. Flat walls are right (c05 within 0.1 %
@@ -221,7 +216,7 @@ a local change.
 
 ## Bugs found and fixed
 
-Both are recorded in [Quirks and pitfalls](pitfalls.md), each with a test:
+Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
 
 - **Lossless modes the resonance fit left out** (`odezva-core`,
   `jobs/resonances.rs`). The fit took only roots inside the unit circle,
@@ -231,6 +226,11 @@ Both are recorded in [Quirks and pitfalls](pitfalls.md), each with a test:
   `fdtd_3d/port.rs`). A coax filled up to its port faces failed the
   port's "structure changes" check because held E points inside the
   conductors were compared too. Found by c10.
+- **A wall another object's face cut lost its loss** (`odezva-solvers-3d`,
+  `fdtd_3d/walls.rs`, `space.rs`). On a face the air cut out of copper
+  owned, the conformal wall took no surface impedance, and the staircase
+  put the wall a node into the metal. Found by c46: loss 0 against
+  0.1027 dB/m before, equal now.
 
 ## Setup corrections
 

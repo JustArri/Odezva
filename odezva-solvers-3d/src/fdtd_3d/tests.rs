@@ -1609,6 +1609,102 @@ fn a_lossy_metal_plate_reflects_what_its_surface_impedance_says() {
 }
 
 #[test]
+fn a_lossy_metal_face_another_object_cuts_keeps_its_loss() {
+    // The plate's lit face at z = 40 mm belongs to the air box placed
+    // after it, as overlapping solids leave it. Its wall must absorb and
+    // reflect as the plate drawn alone does, conformal and on the
+    // staircase, where it must not move a cell into the metal either; the
+    // conformal one as the surface impedance says.
+    let eta = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+    for subpixel in ["4", "1"] {
+        let mut runs = Vec::new();
+        for cut in [false, true] {
+            let mut project = project(("2", "2", "60"), Boundary::Periodic, Boundary::Open);
+            let metal = lossy_metal(&mut project, "100");
+            let air = material(&mut project, "1", "0");
+            let objects = if cut {
+                vec![("block", metal, "30", "50"), ("cut", air, "20", "40")]
+            } else {
+                vec![("plate", metal, "40", "50")]
+            };
+            for (name, material, from, to) in objects {
+                project
+                    .create_object(ObjectInput::new(
+                        name,
+                        material,
+                        cuboid(("0", "0", from), ("2", "2", to)),
+                    ))
+                    .unwrap();
+            }
+            plane_wave(&mut project, "0", "0", "0");
+            line_monitor(&mut project, "5", "1", "60");
+            energy_balance(&mut project);
+            let results = run_setup(
+                &mut project,
+                SolverSetup::new("fdtd_3d")
+                    .with("cells_per_wavelength", "60")
+                    .with("min_cell_size", "0.01")
+                    .with("subpixel", subpixel)
+                    .with_choice("stop", "energy_decay")
+                    .with("level_db", "-60"),
+            )
+            .unwrap();
+            let balance = balance_of(&results);
+            let frequencies = real(&balance.frequencies.data).to_vec();
+            let incident = real(&balance.incident.data);
+            let absorbed: Vec<f64> = row(&balance.materials, 0)
+                .iter()
+                .zip(incident)
+                .map(|(a, i)| a / i)
+                .collect();
+            // The standing wave before the face at 5 GHz, off the one a
+            // wall at 40 mm makes.
+            let k = 2.0 * PI * 5e9 / C_0;
+            let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, 5e9);
+            let r = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+            let field = along_z(&results, 0, 0)
+                .into_iter()
+                .filter(|(z, _)| (21e-3..39e-3).contains(z))
+                .map(|(z, value)| {
+                    let expected = Complex::cis(-k * z) + r * Complex::cis(-k * (80e-3 - z));
+                    (value - expected).abs()
+                })
+                .fold(0.0, f64::max);
+            runs.push((frequencies, absorbed, field));
+        }
+        let ((frequencies, alone, alone_field), (_, cut, cut_field)) = (&runs[0], &runs[1]);
+        let mut apart: f64 = 0.0;
+        let mut analytic: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            if !(2e9..=9e9).contains(&frequency) {
+                continue;
+            }
+            let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, frequency);
+            let r = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+            apart = apart.max((cut[k] - alone[k]).abs());
+            analytic = analytic.max((cut[k] - (1.0 - r.abs().powi(2))).abs());
+        }
+        eprintln!(
+            "subpixel {subpixel}: absorption {apart:.2e} from the plate alone's, {analytic:.2e} \
+             from the analytic; the field {cut_field:.2e} from a wall at 40 mm, the plate \
+             alone's {alone_field:.2e}"
+        );
+        // The cut adds mesh lines, so the two staircases differ a little.
+        assert!(
+            apart < 2e-3,
+            "subpixel {subpixel}: absorption {apart} apart"
+        );
+        assert!(
+            *cut_field < 0.015,
+            "subpixel {subpixel}: the field {cut_field} off"
+        );
+        if subpixel == "4" {
+            assert!(analytic < 2e-3, "absorption {analytic} from the analytic");
+        }
+    }
+}
+
+#[test]
 fn curved_walls_stay_stable_over_a_long_run() {
     // A perfectly conducting and a lossy metal sphere cut faces at every
     // share; their floors keep the uncut time step. Over some 3·10⁴ steps

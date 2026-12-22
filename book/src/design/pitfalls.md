@@ -1127,3 +1127,29 @@ held point's coefficients are never used.
 
 **Fix.** Only the free points' media must match. Guarded by
 `a_filled_coaxial_line_crosses_its_ports`.
+
+## A wall another object's face cut lost its loss
+
+**Symptom.** In the validation's WR-90 of copper (`c46`), the guide built
+as air cut out of a copper block lost nothing at the default `subpixel`
+4, against 0.1027 dB/m when built as four copper slabs. With `subpixel` 1
+it lost 11 % too little, and its cutoff fell from 6.555 to 6.285 GHz.
+
+**Cause.** A point on a face two objects share is the later object's, so
+the guide's walls on the mesh lines were the air's. Conformal walls: the
+copper beside each wall is a strip of no area, so the step's cap closed
+the E edge on the wall. That moves the wall onto the edge, but the face
+in front, which then holds the wall, looked for its conductor only along
+that edge, found air and took no surface impedance; its wall length came
+from the uncapped edges too, and was 0. On a periodic axis' first node
+the cap was skipped, as the edge seemed to have three faces. Staircase:
+the wall's E stayed free, so the metal began a node further in.
+
+**Fix.** A cap keeps the strip's conductor, which the face in front takes
+when its own edges show none, and the wall's length comes from the capped
+edges. An edge on a periodic axis' first node has its fourth face a
+period back, and its copy on the last node shares its cap. On the
+staircase a point on a conductor's face counts as in the conductor, so
+the face's E is held and its edges into the metal join it; the lossy
+wall finder looks a hair beside the edge too. Guarded by
+`a_lossy_metal_face_another_object_cuts_keeps_its_loss`.
