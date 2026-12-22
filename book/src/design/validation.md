@@ -134,7 +134,7 @@ the solver's wall-clock seconds over all levels.
 | c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.27 + j0.12 Ω vs 36.25 Ω (half c26's R, 80 cells per wavelength); resonances 0.941, 0.959, 0.976 GHz as c26's; +3.009 dB over c26 (3.010). Before the fix: 13.6 − j500 Ω, no resonance | 0.0034 / 0.02 (was −14) | – | 7 | PASS |
 | c28 | Probe-fed patch | design formulas | – | – | – | – | not run |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
-| c30 | Axial helix | axial ratio, handedness | – | – | – | – | not run |
+| c30 | Axial helix: C = λ at 10 GHz, pitch 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio 4.02, 4.11, 6.96 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror; but 1.96 dBi on axis against 6.75 dBi at most, and no axial mode anywhere from 6.5 to 11 GHz: open issue 12. Stopped at 12 ns, as the wire grows later | 7.0 / 1.5 dB | – | 85 | FAIL |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
 | c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. Before, stopping at −40 dB: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 524 | PASS |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
@@ -222,6 +222,16 @@ a local change.
     every TEM mode's mean transverse E is 0, so 0° and 90° picked the same
     one. Eigenmodes 1 and 2 of the pair are a mix of even and odd. c14
     uses the pair only for how little one mode turns into the other.
+12. **A staircased oblique thin wire** (3D, c30). The helix, a thin
+    wire on 12 straight runs per turn, each staircased along the axes,
+    radiates nearly linear polarization (axial ratio 10–42 dB) with its
+    largest lobe down or sideways, from 6.5 to 11 GHz, where an axial
+    helix gives some 15 dBi on its axis. A staircase is 4/π as long as
+    the arc on average, which alone would move the axial mode, not remove
+    it. The same model also grows late: at 15 cells per wavelength it
+    diverges at 154.8 ns in a unit test, with or without the free end's fix, while
+    straight wires up to a weight of 1.9 stay stable for 300 ns. c30
+    stops at 12 ns. Not traced.
 
 ## Bugs found and fixed
 
