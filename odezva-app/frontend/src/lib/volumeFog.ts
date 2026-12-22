@@ -114,7 +114,7 @@ export class VolumeFog {
                 boxMin: { value: new THREE.Vector3() },
                 boxMax: { value: new THREE.Vector3() },
                 density: { value: 1 },
-                threshold: { value: 0.25 },
+                threshold: { value: 0.1 },
                 signedValues: { value: false },
                 ortho: { value: false },
                 forward: { value: new THREE.Vector3() }
