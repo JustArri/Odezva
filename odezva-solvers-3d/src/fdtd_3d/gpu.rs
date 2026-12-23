@@ -370,8 +370,10 @@ struct Pipelines {
     update_e: wgpu::ComputePipeline,
     correct_h: Option<wgpu::ComputePipeline>,
     correct_e: Option<wgpu::ComputePipeline>,
-    /// Conductors' walls, with their count.
+    /// Conductors' walls, with their count; and the E points borrowing
+    /// faces add to.
     walls_h: Option<(wgpu::ComputePipeline, usize)>,
+    walls_e: Option<(wgpu::ComputePipeline, usize)>,
     /// Lossy metals' surfaces' state after H's corrections, and the
     /// sheets after E's update, with their counts.
     surfaces_h: Option<(wgpu::ComputePipeline, usize)>,
@@ -961,6 +963,24 @@ impl Gpu {
                 ]);
             }
         }
+        // The borrowing faces' E points after them, alike without a
+        // surface, each with its medium's b as the run has it.
+        for lent in &space.walls.electric {
+            words.extend([
+                (lent.component.index() * size + lent.index) as u32,
+                (wall_terms.len() / 2) as u32,
+                lent.terms.len() as u32,
+                (space.entry(lent.component, lent.index).b as f32).to_bits(),
+                NONE,
+                0,
+            ]);
+            for &(component, index, weight) in &lent.terms {
+                wall_terms.extend([
+                    (component.index() * size + index) as u32,
+                    (weight as f32).to_bits(),
+                ]);
+            }
+        }
         words.extend(wall_terms);
         let surfaces_at = lumped_words.len();
         lumped_words.extend(&surfaces);
@@ -1086,7 +1106,7 @@ impl Gpu {
             wraps: (&wraps_h, &wraps_e),
             bloch: bloch.is_some(),
             samples_at: row - sample_count,
-            walls: walls.len(),
+            walls: (walls.len(), space.walls.electric.len()),
             general: (counts[0], counts[1]),
             values,
             sheets: sheet_count,
@@ -1271,6 +1291,8 @@ impl Gpu {
             correct_h: some(jh, "correct_h"),
             correct_e: some(je, "correct_e"),
             walls_h: some(walls.len(), "walls_h").map(|pipeline| (pipeline, walls.len())),
+            walls_e: some(space.walls.electric.len(), "walls_e")
+                .map(|pipeline| (pipeline, space.walls.electric.len())),
             surfaces_h: some(surfaces.len(), "surfaces_h")
                 .map(|pipeline| (pipeline, surfaces.len())),
             sheets_e: some(sheet_count, "sheets_e").map(|pipeline| (pipeline, sheet_count)),
@@ -1743,6 +1765,11 @@ impl Gpu {
                     pass.set_pipeline(&p.update_e);
                     pass.dispatch_workgroups(grid[0], grid[1], z_e);
                     stamp(&mut pass, "update_e");
+                    if let Some((pipeline, count)) = &p.walls_e {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "walls_e");
+                    }
                     if let Some(pipeline) = &p.correct_e {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(je), 1, 1);
@@ -2087,7 +2114,8 @@ struct ShaderSpec<'a> {
     /// which lie from `samples_at` in a step's drives.
     bloch: bool,
     samples_at: usize,
-    walls: usize,
+    /// The walls of H, then the E points borrowing faces add to.
+    walls: (usize, usize),
     /// The general points of E and of H.
     general: (usize, usize),
     /// The values per step that change in time.
@@ -2320,7 +2348,8 @@ fn wrap_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
         .replace("{AH}", &spec.aux.1.to_string())
         .replace("{WAVES}", &spec.waves.to_string())
         .replace("{EW}", &spec.groups.to_string())
-        .replace("{WALLS}", &spec.walls.to_string())
+        .replace("{WALLS}", &(spec.walls.0 + spec.walls.1).to_string())
+        .replace("{WALLS_H}", &spec.walls.0.to_string())
         .replace("{GE}", &spec.general.0.to_string())
         .replace("{GV}", &spec.values.to_string())
         .replace("{GH}", &spec.general.1.to_string())

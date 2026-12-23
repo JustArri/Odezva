@@ -217,20 +217,41 @@ contour is four E edges, so one update covers all three.
   face it bounds, so in e = (ℓ/Δ) E the update is Yee's with ε Δ/ℓ on
   each edge and μ A/(ΔΔ) on each face: it keeps its energy, and a port's
   mode solver takes these media and is exact on the walls.
-- **The floor.** Gershgorin's bound is looser in 3D than in 2D (an
-  uncut cube's row at the Courant limit is 16/3, not 4), so it cannot
-  floor A directly. A cut face's row is held instead to its uncut row
-  times 0.95 / Courant², the share of the step the run leaves, which is
-  2D's margin. A face too small for its edges is first asked whether it
-  is a strip: two opposite edges' shares equal to its area, as where a
-  conductor runs along it unchanged. Then the other two edges, which run
-  along the conductor, take less, down to what the row allows, in all
-  their faces, and the face keeps its area; their E carries none of a
-  guide's TEM mode, which so keeps its speed exactly. Any other face
-  counts as larger, its open edges' weighted share over that factor.
-  Faces within one and a half cells of a conductor's bounds are sampled,
-  so every face of a capped edge is known. An edge with a face in the
-  PML is capped too: the PML continues the face's walls.
+- **Small faces borrow area.** Gershgorin's bound is looser in 3D than
+  in 2D (an uncut cube's row at the Courant limit is 16/3, not 4), so a
+  cut face's row is held instead to its uncut row times 0.95 / Courant²,
+  the share of the step the run leaves, which is 2D's margin. A face too
+  small for its edges is first asked whether it is a strip: two opposite
+  edges' shares equal to its area, as where a conductor runs along it
+  unchanged. Then the other two edges, which run along the conductor,
+  take less, down to what the row allows, in all their faces, and the
+  face keeps its area; their E carries none of a guide's TEM or TE mode,
+  which so keeps its speed exactly. Faces within one and a half cells of
+  a conductor's bounds are sampled, so every face of a capped edge is
+  known; the faces are planned again with the caps. Any other face
+  borrows area from its neighbors in the same plane (the enlarged-cell
+  technique), across its most open edges first: a share β of a
+  neighbor's area joins the face's, and its H stands for the circulation
+  around both, the neighbor's edges weighted by β. A neighbor lends at
+  most half its area, and only one that needs none itself and whose E
+  all take the main update (not a dispersive or varying medium's). To keep the
+  update's energy, the lender's E edges see β of the borrower's H in
+  place of as much of the lender's, the transpose of the borrower's row,
+  so the lender's mass is its area less what it lent; charge stays
+  conserved too, as the update is still a curl and its transpose. These
+  terms are a list stepped after E, as the walls are after H, each with
+  its E's medium as the run has it (an E that some later stage holds at
+  0 takes none). A face on the domain's face neither borrows nor lends,
+  as faces in the PML do not: its edges step in the PML, which the
+  borrowed terms do not follow, and a coax into the PML grew. What no
+  neighbor can lend, the face still counts as larger, its open edges'
+  weighted share over the factor. Before, every small face counted as
+  larger, which made the walls first order: a circular guide's TE11 was
+  off by −0.87, −0.37, −0.25 % at 15, 30, 60 cells per wavelength; now
+  −0.25, −0.069, −0.017 %. The port's mode solver takes the borrowing in
+  its plane: the lender's H as the E see it is (1 − B) H_n + Σ β H_s.
+  An edge with a face in the PML is capped too: the PML continues the
+  face's walls.
 - **Walls into the PML.** The PML steps Yee's update, with its stretch,
   on every face, so it continues the walls as the media they are there:
   an E on an open face, or in the PML beyond it, takes its counterpart's

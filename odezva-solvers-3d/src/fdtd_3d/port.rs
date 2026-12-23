@@ -723,6 +723,34 @@ impl PortPlane {
         }
     }
 
+    /// The neighbors in the plane the wall at an H point of the plane, at
+    /// section indices `at` among `extent`, borrows from: their indices,
+    /// the share of their circulation it takes and of their area. A
+    /// structure straight along the normal never borrows across it; a
+    /// tilted port's may, which the plane leaves out.
+    fn borrowing(
+        &self,
+        walls: &super::walls::Walls,
+        h: Component,
+        index: usize,
+        at: [usize; 2],
+        extent: [usize; 2],
+    ) -> Vec<([usize; 2], f64, f64)> {
+        walls
+            .borrowed(h, index)
+            .iter()
+            .filter(|borrow| borrow.axis != self.axes[0])
+            .filter_map(|borrow| {
+                let t = usize::from(borrow.axis == self.axes[2]);
+                let mut p = at;
+                p[t] = p[t]
+                    .checked_add_signed(borrow.step)
+                    .filter(|&k| k < extent[t])?;
+                Some((p, borrow.share, borrow.beta))
+            })
+            .collect()
+    }
+
     /// The plane's section in the media the conformal walls make (see
     /// [`super::walls`]), and its points' shares.
     fn build(&self, space: &Space) -> (Section, [Vec<f64>; 2]) {
@@ -779,7 +807,14 @@ impl PortPlane {
                     built.held[c].push(held);
                     share[c].push(open);
                     let index = layout.at(self.grid_p(a, b, cell_p));
+                    let borrow = self.borrowing(walls, h, index, [a, b], [nu, nv]);
                     built.mu[c].push(space.entry(h, index).value * walls.open(h, index));
+                    built.borrow[c].push(
+                        borrow
+                            .into_iter()
+                            .map(|([a, b], share, beta)| (a + nu * b, share, beta))
+                            .collect(),
+                    );
                 }
             }
         }
@@ -801,8 +836,15 @@ impl PortPlane {
         for b in 0..cells[1] {
             for a in 0..cells[0] {
                 let index = layout.at(self.grid_p(a, b, node_p));
+                let borrow = self.borrowing(walls, hn, index, [a, b], cells);
                 let mu = space.entry(hn, index).value * walls.open(hn, index);
                 built.inverse_mu_n.push(1.0 / mu);
+                built.borrow_n.push(
+                    borrow
+                        .into_iter()
+                        .map(|([a, b], share, beta)| (a + cells[0] * b, share, beta))
+                        .collect(),
+                );
             }
         }
         (built, share)
@@ -889,7 +931,12 @@ impl PortPlane {
                     for pn in (lo..=hi).filter(|pn| straight && normal_span.contains(pn)) {
                         let entry = space.entry(component, index(pn));
                         let across = component.electric() || component.axis() != self.axes[0];
-                        let (x, y) = if across || inside(pn) {
+                        // An H along the normal on the domain's face takes
+                        // no area from its neighbors (see `Geometry::faces`),
+                        // so its medium is compared as in the PML.
+                        let on_face = lattice[self.axes[0]] == Lattice::Node
+                            && (pn == normal.first + 1 || pn == normal.last + 1);
+                        let (x, y) = if across || (inside(pn) && !on_face) {
                             (medium(index(pn), entry.value), reference_medium)
                         } else {
                             (entry.value, at.value)

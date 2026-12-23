@@ -113,8 +113,8 @@ the solver's wall-clock seconds over all levels.
 | Case | What it checks | Reference | Result (worst metric) | Error / tolerance | Order | Run time (s) | Status |
 |---|---|---|---|---|---|---|---|
 | c01 | Empty PEC box 30 × 20 × 40 mm: modes to 10.8 GHz and their counts | analytic | TE201 10.6719 vs 10.6726 GHz; every mode and degenerate pair found, none extra | −6.3·10⁻⁵ / 10⁻³ | 2.0 | 54 | PASS |
-| c02 | c01 turned 30° about z, then 20° about x | analytic | TE111+TM111 9.7378 vs 9.7561 GHz; error 29.6 × c01's (conformal walls) | −1.9·10⁻³ / 3·10⁻³ | 0.92 | 285 | PASS |
-| c03 | PEC cylinder R 20, H 30 mm; PEC sphere R 20 mm | analytic | cylinder TE111 6.6515 vs 6.6528, TM010 5.73706 vs 5.73713; sphere TM1 6.5409 vs 6.5456, TE1 10.7138 vs 10.7198 GHz | −7.2·10⁻⁴ / 5·10⁻³ | 1.0 (sphere), 2.3 (cylinder) | 1756 | PASS |
+| c02 | c01 turned 30° about z, then 20° about x | analytic | TE111+TM111 9.75564 vs 9.7561 GHz; error 0.67 × c01's, second order since issue 7 (before: 9.7378, 29.6 × c01's, order 0.92) | −4.3·10⁻⁵ / 3·10⁻³ | 2.03 | 331 | PASS |
+| c03 | PEC cylinder R 20, H 30 mm; PEC sphere R 20 mm | analytic | cylinder TE111 6.6515 vs 6.6528, TM010 5.73706 vs 5.73713; sphere TM1 6.54553 vs 6.54559, TE1 10.71946 vs 10.71980 GHz since issue 7 (before: 6.5409, 10.7138, order 1.0) | −2.0·10⁻⁴ / 5·10⁻³ | 2.07 (sphere), 2.3 (cylinder) | 1756 | PASS |
 | c04 | c01 half filled with εr 4: TE10p family | analytic (transcendental) | TE102 6.1682 vs 6.1700; TE104 10.3182 vs 10.3208 GHz | −2.9·10⁻⁴ / 5·10⁻³ | 1.2 | 1410 | PASS |
 | c05 | c01 with copper and 10⁶ S/m walls: Q of (1,0,1) | Pozar 6.46 | Q 10899 vs 10806 (extrapolated 10804); 1430.8 vs 1418.9 (extrapolated 1420.1) | +0.86 % / 3 % | 0.99 | 675 | PASS |
 | c06 | L-shaped prism (2D FDTD), E along it | file: 7.40701 GHz | 7.40796 GHz, extrapolated 7.40698 | +1.3·10⁻⁴ / 5·10⁻³ | 1.28 (expected ≈ 4/3) | 23 | PASS |
@@ -122,7 +122,7 @@ the solver's wall-clock seconds over all levels.
 | c08 | Straight WR-90, 50 mm: ports, phase, decay below cutoff | analytic | arg S21 at 10 GHz −453.37° vs −453.32°; S11 < −72 dB; decay at 5 GHz 38.54 dB (extrapolated 38.61) vs 38.61 dB from the fields | 0.12° / 1° | 2.0 | 10 | PASS |
 | c09 | WR-90 with a 6 mm εr 4 plug | analytic (mode match of a full plug) | 12 GHz \|S11\| 0.2137 vs 0.2147 (extrapolated 0.2148); with uniform cells 0.2134. Before the fix: 0.2011 graded | −0.0010 / 0.01 (was −0.0136) | 1.9 (graded), 1.7 (uniform) | 25 | PASS |
 | c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss per meter, a 60 mm line's less a 30 mm line's, 0.3295 vs 0.3403 dB/m (0.3172, 0.3319, 0.3295 per level). Runs stop at −80 dB (were 10 ns, issue 1), the same values to 10⁻⁵. Before: 0.265 over 30 mm alone, then 0.304 after the tilt fix | −3.2 % / 5 % (loss; was −22 %) | 2.7 (Z0) | – | PASS |
-| c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
+| c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.32015 vs 7.32077 GHz (both polarizations, orthogonal), TM01 9.55911 vs 9.56188 GHz, second order since issue 7 (before: TE11 7.3028, first order) | −2.9·10⁻⁴ / 5·10⁻³ | 1.99 | port solver only | PASS |
 | c12 | WR-90: an H-plane step 22.86 → 17 mm (one wall straight on, 9.5–12.4 GHz) and a centered inductive iris 10 mm wide, 2 mm thick (8.2–12.4 GHz); S at the discontinuities' faces | mode matching, 120 TE_m0 modes in WR-90 (references/mode_matching.py; converged, power and reciprocity to 10⁻¹⁵) | Richardson limits of \|S11\|, \|S21\| within 0.0014 and their phases within 0.15° at 10–12 GHz (step) and 9–12 GHz (iris); e.g. the iris at 10 GHz \|S11\| 0.9132 vs 0.9143, \|S21\| 0.4062 vs 0.4051. At the finest level (60 cells per wavelength) the step is within 0.0008 and 1.1°, the iris within 0.0115 and 1.1°: its edges converge at first order (1.2), as c13's strips do | −0.0014 / 0.01 (limit) | 1.2 | 996 | PASS |
 | c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | the lines in their boxes, quasi-static (see [Setup corrections](#setup-corrections)) | Richardson limits: stripline 57.456 vs 57.378 Ω; microstrip 50.046 vs 49.770 Ω, εeff 3.2726 vs 3.2543 (finest: 55.85, 49.27 Ω, 3.275). Before: finest against the open microstrip's 50.62 Ω, −2.6 % | +0.56 % / 2 % | 0.95 | 1790 | PASS |
 | c14 | c13's stripline with a second strip 0.5 mm off: odd and even modes, mode conversion | Cohn, zero thickness: even 66.168, odd 45.665 Ω | Richardson limits: odd 45.587 Ω (40.69, 43.24, 44.46 Ω at 0.25, 0.125, 0.0625 mm cells), even 66.205 Ω (63.71, 64.91, 65.53 Ω) from the half with a magnetic wall, \|S11\| −93 dB on both halves; the pair's two modes convert into each other at −140.6 dB. Before the magnetic wall's fix the even half read the odd half's 40.69 Ω and reflected nearly all it launched | −0.17 % / +0.06 % / 1 % | 1.06, 0.95 | 869 | PASS |
@@ -220,21 +220,25 @@ a local change.
    32 terms, 16 %. **Decision** by the 20 % rule: the full tensor goes
    in, with D kept at the mixed points, in its own part of this work. The strip lines (c13) converge at first
    order for their edges; see [Setup corrections](#setup-corrections).
-7. **Conformal PEC walls converge at first order** (c02, c03's sphere,
-   c11's TE11): the turned box's error is 29.6 times c01's at the same
-   cells, extrapolating to 6.24566 against 6.24568 GHz. The cause is the
-   walls' area floor and strip caps (`walls.rs`), which keep a cut face's
-   row of the update within the time step's limit. With both switched off
-   the port solver's TE11 for c11's guide is off by −0.204, −0.049,
-   −0.008, −0.004 % at 15, 30, 60, 120 cells per wavelength, second
-   order; with them −0.87, −0.37, −0.25, −0.12 %. The floor touches most
-   cut faces, not only slivers: it raises a face's area to its edges'
-   open share over the limit, and a face a curved wall crosses keeps more
-   of its edges than of its area. Remedies that keep second order borrow
-   the missing area from a neighbor face instead of inventing it (the
-   enlarged-cell technique) or shorten the time step where small faces
-   are; either changes the update on the CPU and the GPU and is left for
-   a design decision.
+7. Fixed: **conformal PEC walls converged at first order** (c02, c03's
+   sphere, c11's TE11); see [Bugs found and fixed](#bugs-found-and-fixed).
+   The cause was the walls' area floor: a cut face too small for its
+   edges counted as larger, which touched most cut faces. With it the
+   port solver's TE11 for c11's guide was off by −0.87, −0.37, −0.25,
+   −0.12 % at 15, 30, 60, 120 cells per wavelength; with borrowed area
+   (the enlarged-cell technique) −0.251, −0.069, −0.017, −0.0035 %,
+   second order. **Decision** (the parent session's, for the user): the
+   enlarged cells, not a smaller step where small faces are, as they
+   keep the global step. **Cost**, measured on the RTX 3090 with a PEC
+   sphere of radius 10 mm (`speed_gpu`, `ODEZVA_GPU_PROFILE`): the
+   borrowed terms, a list stepped after E as the walls are after H, take
+   5.4 of 287 µs a step at 40 cells per wavelength (2 %) and 9.3 of
+   1263 µs at 80, inside the 20 % rule.
+   Reruns: c02's turned box is off by 4.3·10⁻⁵, 0.67 times c01's
+   (29.6 before), at order 2.03; c03's sphere by −8·10⁻⁶ and −3.2·10⁻⁵
+   (−7.2·10⁻⁴ before), order 2.07 and 2.02; c11's TE11 by −8.4·10⁻⁵,
+   order 1.99. c02's mode count capped its residue rank at the set's
+   size: its TE111+TM111 pair, now degenerate to 10⁻⁵, read as rank 3.
 8. Fixed: **a thin wire's free end acted half a cell long** (c26); see
    [Bugs found and fixed](#bugs-found-and-fixed).
 9. Resolved, part of issue 7: **the circular guide's TE11 cutoff
@@ -278,6 +282,17 @@ a local change.
 
 Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
 
+- **Conformal walls that converged at first order** (`odezva-solvers-3d`,
+  `fdtd_3d/walls.rs`, `modes.rs`, `port.rs`, `fields.rs`, `gpu.rs`,
+  `gpu.wgsl`). A face too small for its edges counted as larger, which
+  moved the walls by an amount that shrank only with the cells. Such a
+  face now borrows area from its neighbors, whose E edges take the
+  transposed terms so the update keeps its energy, on the CPU and the
+  GPU; the port's mode solver takes the borrowing in its plane. Strips
+  along a conductor keep their caps, and faces on the domain's face
+  borrow none, nor do faces beside a dispersive medium's E. Guarded by
+  `conformal_walls_converge_at_second_order` and
+  `a_conductor_in_a_dispersive_medium_runs_and_stays_stable`.
 - **Conformal walls that grew in the PML** (`odezva-solvers-3d`,
   `fdtd_3d/walls.rs`, `space.rs`, `port.rs`). Faces in the PML were
   staircased, so an E edge on the PML's face that a conductor cut entered
