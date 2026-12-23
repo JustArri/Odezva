@@ -67,6 +67,9 @@
     import { isolineLevels, isolines } from '$lib/isolines';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
+    import axisIcon from '@iconify-icons/lucide/axis-3d';
+    import { setViewSwitch, viewSwitches } from '$lib/state/sharedView.svelte';
+    import { isWithin } from '$lib/tree';
     import type { ExprInfo, PointExprInfo, ProjectDetails } from '$lib/generated/editor/models';
     import { colormapColor, colormapGradient } from '$lib/colormaps';
     import { mapRange, nearest, rasterize, valueAt } from '$lib/fieldMap';
@@ -297,6 +300,10 @@
     let renderer: THREE.WebGLRenderer | null = null;
     let view: ViewCamera | null = null;
     let orthographic = $state(false);
+    /** The axes switch and the nodes hidden, as every section's view has them. */
+    const showAxes = $derived(viewSwitches(details.id).axes);
+    const hiddenNodes = $derived(ui.hidden(details.id));
+    const hidden = (id: number) => hiddenNodes.some((node) => isWithin(details, id, node));
     /** World to view rotation, for the view cube. */
     let turn = $state<number[]>(new THREE.Matrix4().elements);
     const scene = new THREE.Scene();
@@ -735,9 +742,11 @@
             ...(box.min.map((min, a) => min + size[a] / 2) as [number, number, number])
         );
         structure.add(outline);
-        const axes = labeledAxes(0.2 * Math.max(...size));
-        axes.position.set(...box.min);
-        structure.add(axes);
+        if (showAxes) {
+            const axes = labeledAxes(0.2 * Math.max(...size));
+            axes.position.set(...box.min);
+            structure.add(axes);
+        }
         if (!ui.structure.show) return;
         const edges = themeColor('--color-fg');
         const extruded = details.domain.dimension === 'two';
@@ -756,7 +765,8 @@
                   );
               })
             : placedBodies(details);
-        for (const { material: fill, tree } of bodies) {
+        for (const { node, material: fill, tree } of bodies) {
+            if (hidden(node.id)) continue;
             const material = details.materials.find((m) => m.id === fill);
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const pieces: [THREE.BufferGeometry, THREE.Matrix4][] = [];
@@ -795,6 +805,7 @@
         // Sheets as flat polygons, wires as lines.
         if (extruded) return;
         for (const { node, pieces, faces } of shownConductors(details)) {
+            if (hidden(node.id)) continue;
             const material = details.materials.find((m) => m.id === conductorMaterial(node));
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
@@ -1293,7 +1304,7 @@
         void [details.geometry, details.materials, details.elements, details.excitations, driven];
         void [boxKey, dark];
         void details.geometry.filter(isBoard).map((node) => boardView(details, node));
-        void [ui.structure.show, ui.structure.opacity];
+        void [ui.structure.show, ui.structure.opacity, showAxes, hiddenNodes];
         untrack(() => {
             buildStructure();
             render();
@@ -1457,6 +1468,19 @@ the top left, the color bar at the left edge, the controls on the right, a playe
         aria-pressed={orthographic}
         onclick={() => project(!orthographic)}>
         <Icon icon={boxIcon} class="size-3.5" />
+    </button>
+    <button
+        type="button"
+        class={[
+            'btn btn-ghost btn-sm bg-panel/80 absolute top-1.5 size-7 px-0',
+            panel ? 'right-[6.75rem]' : 'right-[4.25rem]',
+            showAxes && 'text-accent'
+        ]}
+        title="Axes at the volume's corner: {showAxes ? 'shown' : 'hidden'}"
+        aria-label="Axes"
+        aria-pressed={showAxes}
+        onclick={() => setViewSwitch(details.id, 'axes', !showAxes)}>
+        <Icon icon={axisIcon} class="size-3.5" />
     </button>
     <!-- Above the player, and left of the panel while it is open. -->
     <div

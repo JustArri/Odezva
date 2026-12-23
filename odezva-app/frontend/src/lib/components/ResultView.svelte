@@ -48,6 +48,7 @@
     import type { JobSnapshot, MonitorField } from '$lib/generated/runtime/models';
     import type { ExprInfo, PointExprInfo, ProjectDetails } from '$lib/generated/editor/models';
     import { shownDevices } from '$lib/hiddenDevices';
+    import { keepSharedCamera, sharedCamera } from '$lib/state/sharedView.svelte';
     import { withPlacedLoads } from '$lib/anchors';
     import { loadsOf, type SymbolKind } from '$lib/loadSymbols';
     import { apply3, type Vec3 } from '$lib/solids';
@@ -1004,7 +1005,11 @@
             if (positioned) keepFieldView(viewKey, view);
         });
     });
-    const keepCamera = (camera: SavedView) => keepFieldView(viewKey, { camera });
+    // The camera is the project's, shared with the other sections' views.
+    const keepCamera = (camera: SavedView) => {
+        keepFieldView(viewKey, { camera });
+        keepSharedCamera(store.id, camera);
+    };
     /** Whether the result shows as a map, whose side column then holds the downloads. */
     /** A map's arrays still loading: an empty view holds its place, laid out as it will be. */
     const mapPending = $derived(
@@ -3074,7 +3079,7 @@ the domain out along marked, what that means in their tooltip. -->
     {#if surfaceGrid && surfaceBox}
         {@const source = seriesRefs ? seriesFrames : grid}
         <FieldView3D
-            camera={remembered?.camera}
+            camera={sharedCamera(store.id) ?? remembered?.camera}
             oncamera={keepCamera}
             grid={surfaceBox}
             planes={[]}
@@ -3106,7 +3111,7 @@ the domain out along marked, what that means in their tooltip. -->
             mode={volume && !volumeLine ? viewMode : undefined} />
     {:else if shows3d && planeValues && grid3d}
         <FieldView3D
-            camera={remembered?.camera}
+            camera={sharedCamera(store.id) ?? remembered?.camera}
             oncamera={keepCamera}
             grid={grid3d}
             planes={fieldPlanes(

@@ -1,14 +1,12 @@
-<script lang="ts" module>
-    /** Each project's camera, kept while sections change: orthographic
-     * ones with the half height they show. */
-    const views = new Map<
-        string,
-        { position: number[]; target: number[]; orthographic?: boolean; half?: number }
-    >();
-</script>
-
 <script lang="ts">
     import { withPlacedLoads } from '$lib/anchors';
+    import {
+        forgetSharedCamera,
+        keepSharedCamera,
+        setViewSwitch,
+        sharedCamera,
+        viewSwitches
+    } from '$lib/state/sharedView.svelte';
     import { shownDevices } from '$lib/hiddenDevices';
     import { page } from '$app/state';
     import { onMount, untrack } from 'svelte';
@@ -94,12 +92,12 @@
     let host: HTMLDivElement;
     let width = $state(800);
     let height = $state(500);
-    /** Objects drawn see-through, to show what lies inside others. */
-    let seeThrough = $state(false);
+    /** Objects drawn see-through, to show what lies inside others; shared with every section. */
+    const seeThrough = $derived(viewSwitches(store.id).seeThrough);
     /** The nodes hidden in the views, with what they hold. */
     const hiddenNodes = $derived(ui.hidden(store.id));
     const hidden = (id: number) => hiddenNodes.some((node) => isWithin(details, id, node));
-    let showAxes = $state(true);
+    const showAxes = $derived(viewSwitches(store.id).axes);
 
     // The mesh a setup's mesher makes, drawn on a plane normal to an axis.
     const meshes = loadMesh(() => store, meshView3d);
@@ -125,11 +123,11 @@
     );
 
     /** Until the camera is turned, panned or zoomed, it follows the canvas size. */
-    let placed = untrack(() => views.has(store.id));
+    let placed = untrack(() => !!sharedCamera(store.id));
 
     let renderer: THREE.WebGLRenderer | null = null;
     let view: ViewCamera | null = null;
-    let orthographic = $state(untrack(() => views.get(store.id)?.orthographic ?? false));
+    let orthographic = $state(untrack(() => sharedCamera(store.id)?.orthographic ?? false));
     /** World to view rotation, for the view cube. */
     let turn = $state<number[]>(new THREE.Matrix4().elements);
     const scene = new THREE.Scene();
@@ -1016,7 +1014,7 @@
     function fit() {
         if (!view) return;
         view.fit(extent?.outer ?? { min: [0, 0, 0], max: [10, 10, 10] });
-        views.delete(store.id);
+        forgetSharedCamera(store.id);
         placed = false;
         render();
     }
@@ -1081,7 +1079,7 @@
 
     function remember() {
         if (!view || !placed) return;
-        views.set(store.id, view.save());
+        keepSharedCamera(store.id, view.save());
     }
 
     onMount(() => {
@@ -1098,7 +1096,7 @@
             remember();
             render();
         });
-        const saved = untrack(() => views.get(store.id));
+        const saved = untrack(() => sharedCamera(store.id));
         resize();
         if (saved) camera.restore(saved);
         else fit();
@@ -1421,7 +1419,7 @@
             title="Axes at the domain's corner: {showAxes ? 'shown' : 'hidden'}"
             aria-label="Axes"
             aria-pressed={showAxes}
-            onclick={() => (showAxes = !showAxes)}>
+            onclick={() => setViewSwitch(store.id, 'axes', !showAxes)}>
             <Icon icon={axisIcon} class="size-3.5" />
         </button>
         <button
@@ -1430,7 +1428,7 @@
             title="See through solids: {seeThrough ? 'on' : 'off'}"
             aria-label="See through solids"
             aria-pressed={seeThrough}
-            onclick={() => (seeThrough = !seeThrough)}>
+            onclick={() => setViewSwitch(store.id, 'seeThrough', !seeThrough)}>
             <Icon icon={eye} class="size-3.5" />
         </button>
         {#if section === 'geometry'}
