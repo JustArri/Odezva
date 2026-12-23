@@ -7,7 +7,8 @@ import {
 
 /**
  * Layout choices shared across the app and remembered between visits: the
- * bottom panel's tab, whether it is open and its height, the widths of the
+ * bottom panel's tab, whether it is open and its height, whether the section
+ * menu is collapsed, the widths of the
  * panes beside the canvas, whether the
  * geometry strip is shown, the z range it shows per project, how fast
  * field series play, how many frames a period plays in, how each kind of complex chart is viewed, how the
@@ -50,6 +51,9 @@ interface Layout {
     foldedCards: Record<string, boolean>;
     /** Whether a field view shows its panel of controls. */
     viewPanel: boolean;
+    /** Whether the section menu shows icons only, and where a section has its own list beside. */
+    menuCollapsed: boolean;
+    menuCollapsedBeside: boolean;
 }
 
 /** Whether 3D views draw the field's direction as arrows, through the volume or on the
@@ -145,7 +149,9 @@ const defaults: Layout = {
     clickThrough: {},
     hidden: {},
     foldedCards: {},
-    viewPanel: true
+    viewPanel: true,
+    menuCollapsed: false,
+    menuCollapsedBeside: true
 };
 
 function stored(): Layout {
@@ -209,6 +215,15 @@ export const ui = {
     },
     set bottomOpen(open: boolean) {
         state.bottomOpen = open;
+        remember();
+    },
+    /** Whether the section menu shows icons only; `beside` where a section has its own list. */
+    menuCollapsed(beside: boolean): boolean {
+        return beside ? state.menuCollapsedBeside : state.menuCollapsed;
+    },
+    setMenuCollapsed(beside: boolean, collapsed: boolean) {
+        if (beside) state.menuCollapsedBeside = collapsed;
+        else state.menuCollapsed = collapsed;
         remember();
     },
     get bottomHeight() {

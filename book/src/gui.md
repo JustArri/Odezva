@@ -31,6 +31,10 @@
   finds projects by name. A tab's × closes its project
   like **Close**, asking first if it has unsaved edits, and moves on to
   the next open project.
+- **The section menu** collapses to icons, and expands again, with the
+  button at its foot. The choice is remembered, separately for Results,
+  whose own list beside the menu keeps it collapsed until expanded there. A
+  menu taller than the window scrolls.
 - **Parameters** are a tab of the bottom panel, next to Issues and Jobs, so
   they can be edited from any section, with the field that uses them in
   view.
