@@ -2,12 +2,14 @@
 name = "odezva-app"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 serde = { version = "1", features = ["derive"] }
 tower-http = { version = "0.7", features = ["compression-gzip", "compression-br"] }
+odezva-license = { path = "../odezva-license" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4.6.1", features = ["derive"] }

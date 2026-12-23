@@ -1,6 +1,7 @@
 <script lang="ts">
     import { editor, type ConnectionStatus } from '$lib/state/connection.svelte';
     import { jobServices, serviceLabel } from '$lib/state/jobServices.svelte';
+    import { licenseInfo } from '$lib/state/license.svelte';
 
     const connections = $derived([editor, ...jobServices().map((service) => service.connection)]);
 
@@ -46,7 +47,12 @@
 
 <div
     class="text-muted flex items-center gap-2 text-xs"
-    title={connections.map(label).join('\n')}
+    title={[
+        ...connections.map(label),
+        ...(licenseInfo()
+            ? [`Licensed under the ${licenseInfo()!.name}: noncommercial use only`]
+            : [])
+    ].join('\n')}
     aria-live="polite">
     <span
         class={[

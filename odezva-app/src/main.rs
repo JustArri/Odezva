@@ -2,7 +2,7 @@ use axum::{Json, Router, routing::get};
 use clap::{ArgAction, Parser};
 use serde::Serialize;
 use tower_http::compression::CompressionLayer;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 mod frontend;
 
@@ -12,12 +12,17 @@ const VERSION: &str = env!("APP_VERSION");
 #[command(
     name = "odezva-app",
     version = env!("APP_VERSION"),
+    long_version = odezva_license::long_version(env!("APP_VERSION")),
     about = "Odezva GUI: serves the web front end for the project editor and the job service",
     disable_help_flag = true
 )]
 struct Args {
     #[arg(long = "help", action = ArgAction::HelpLong, help = "Print help")]
     help: Option<bool>,
+
+    /// Print the license this copy is made under, and exit.
+    #[arg(long)]
+    license: bool,
 
     /// Address to serve the GUI on.
     #[arg(long, default_value = "0.0.0.0:8080")]
@@ -45,6 +50,11 @@ struct Config {
 async fn main() {
     let args = Args::parse();
 
+    if args.license {
+        odezva_license::print(VERSION);
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("ODEZVA_LOG")
@@ -53,6 +63,7 @@ async fn main() {
         .init();
 
     info!("** Odezva GUI version: {VERSION} **");
+    warn!("{}", odezva_license::startup_warning());
 
     let config = Config {
         editor: args.editor.map(|url| url.trim_end_matches('/').to_owned()),

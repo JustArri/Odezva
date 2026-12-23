@@ -58,12 +58,17 @@ fn beside(name: &str) -> Option<String> {
 #[command(
     name = "odezva-runtime",
     version = env!("APP_VERSION"),
+    long_version = odezva_license::long_version(env!("APP_VERSION")),
     about = "Odezva job service: runs submitted projects with the solvers",
     disable_help_flag = true
 )]
 struct Args {
     #[arg(long = "help", action = ArgAction::HelpLong, help = "Print help")]
     help: Option<bool>,
+
+    /// Print the license this copy is made under, and exit.
+    #[arg(long)]
+    license: bool,
 
     /// Address to serve the API on.
     #[arg(long, default_value = "0.0.0.0:8082")]
@@ -120,6 +125,11 @@ struct Args {
 async fn main() {
     let args = Args::parse();
 
+    if args.license {
+        odezva_license::print(VERSION);
+        return;
+    }
+
     if let Some(path) = args.openapi {
         let json = api::api_router()
             .into_openapi()
@@ -137,6 +147,7 @@ async fn main() {
         .init();
 
     info!("** Odezva runtime version: {VERSION} **");
+    warn!("{}", odezva_license::startup_warning());
 
     let store = JobStore::open_default().expect("failed to open the jobs directory");
     let mut commands = Vec::new();

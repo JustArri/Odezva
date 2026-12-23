@@ -5,7 +5,7 @@ use odezva_editor::{api, app_state::AppState};
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 const VERSION: &str = env!("APP_VERSION");
 
@@ -16,12 +16,17 @@ const MAX_BODY: usize = 256 << 20;
 #[command(
     name = "odezva-editor",
     version = env!("APP_VERSION"),
+    long_version = odezva_license::long_version(env!("APP_VERSION")),
     about = "Odezva project editor: opens, edits, checks and saves projects",
     disable_help_flag = true
 )]
 struct Args {
     #[arg(long = "help", action = ArgAction::HelpLong, help = "Print help")]
     help: Option<bool>,
+
+    /// Print the license this copy is made under, and exit.
+    #[arg(long)]
+    license: bool,
 
     /// Address to serve the API on.
     #[arg(long, default_value = "0.0.0.0:8081")]
@@ -35,6 +40,11 @@ struct Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
+
+    if args.license {
+        odezva_license::print(VERSION);
+        return;
+    }
 
     if let Some(path) = args.openapi {
         let json = api::api_router()
@@ -53,6 +63,7 @@ async fn main() {
         .init();
 
     info!("** Odezva editor version: {VERSION} **");
+    warn!("{}", odezva_license::startup_warning());
 
     if let Ok(dir) = project_files::projects_dir().await {
         info!("Projects directory: {dir:?}");

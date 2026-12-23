@@ -8,6 +8,8 @@
     import '$lib/state/solvers.svelte';
     import '$lib/state/theme.svelte';
     import TopBar from '$lib/components/TopBar.svelte';
+    import LicenseNotice from '$lib/components/LicenseNotice.svelte';
+    import '$lib/state/license.svelte';
     import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
     import { pendingDialog } from '$lib/state/dialog.svelte';
     import '$lib/state/saved.svelte';
@@ -35,6 +37,7 @@
 
 <div class="flex h-full flex-col">
     <TopBar />
+    <LicenseNotice />
     <main class="flex min-h-0 flex-1 flex-col">
         {@render children()}
     </main>

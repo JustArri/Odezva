@@ -2,6 +2,7 @@
 name = "odezva-runtime"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
@@ -25,6 +26,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 http-body-util = "0.1"
 bytes = "1"
+odezva-license = { path = "../odezva-license", features = ["openapi"] }
 odezva-core = { path = "../odezva-core", features = ["openapi"] }
 odezva-solver = { path = "../odezva-solver" }
 

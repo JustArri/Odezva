@@ -9,8 +9,12 @@ use std::{path::PathBuf, sync::Arc};
 /// Serves the project editor's and the job services' operations as MCP
 /// tools, over stdio.
 #[derive(Parser)]
-#[command(version)]
+#[command(version, long_version = odezva_license::long_version(env!("CARGO_PKG_VERSION")))]
 struct Args {
+    /// Print the license this copy is made under, and exit.
+    #[arg(long)]
+    license: bool,
+
     /// The project editor's address.
     #[arg(long, default_value = "http://127.0.0.1:8081")]
     editor: String,
@@ -38,6 +42,10 @@ struct Args {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
+    if args.license {
+        odezva_license::print(env!("CARGO_PKG_VERSION"));
+        return;
+    }
     // Stdout carries the protocol: logs go to stderr.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -46,6 +54,7 @@ async fn main() {
                 .unwrap_or_else(|_| "odezva_mcp=info".into()),
         )
         .init();
+    tracing::warn!("{}", odezva_license::startup_warning());
     let book = args.book.or_else(|| {
         let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../book/src"));
         built.is_dir().then_some(built)
