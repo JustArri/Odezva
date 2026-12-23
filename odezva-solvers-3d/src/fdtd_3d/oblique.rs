@@ -19,6 +19,10 @@
 //! R0 comes from the square lattice's Green function over the splines
 //! across each component's axis, at the segment's middle.
 //!
+//! A port's or element's end on the wire is a joint: the wire's node
+//! there holds no charge, its segments carrying theirs from the splines
+//! to the end's grid node, where the device's path takes it on.
+//!
 //! A current spread with the same splines along the path, but not so that
 //! it conserves charge, left spurious charge along a slanted wire, where
 //! the components' lattices are staggered apart: it rang 1 % off,
@@ -153,20 +157,66 @@ fn deposit(
     to: [f64; 3],
     shares: &mut std::collections::HashMap<(usize, usize), f64>,
 ) {
+    let shape = |point: [f64; 3]| std::array::from_fn(|k| node_spline(&space.lines[k], point[k]));
+    transfer(space, &shape(from), &shape(to), shares);
+}
+
+/// The grid node (0-based, per axis) at `point`, if it lies on one.
+fn grid_node(space: &Space, point: [f64; 3]) -> Option<[usize; 3]> {
+    let mut node = [0; 3];
+    for (k, line) in space.lines.iter().enumerate() {
+        let (weights, h) = spline(line, Lattice::Node, point[k]);
+        let nearest = weights.iter().map(|&(p, _)| p - 1).min_by(|&a, &b| {
+            (line.nodes[a] - point[k])
+                .abs()
+                .total_cmp(&(line.nodes[b] - point[k]).abs())
+        })?;
+        if (line.nodes[nearest] - point[k]).abs() > SAME * h {
+            return None;
+        }
+        node[k] = nearest;
+    }
+    Some(node)
+}
+
+/// A node's own shape: all of a charge on grid node `node` (0-based).
+fn point_shape(node: [usize; 3]) -> [Vec<(isize, f64)>; 3] {
+    node.map(|k| vec![(k as isize, 1.0)])
+}
+
+/// Adds to `shares` the E edges' currents (per ampere) that carry a unit
+/// charge spread as `from` (per axis, (node, weight) that sum to one) to
+/// spread as `to` (Esirkepov's decomposition, which holds for any shapes
+/// that are products of one per axis).
+fn transfer(
+    space: &Space,
+    from: &[Vec<(isize, f64)>; 3],
+    to: &[Vec<(isize, f64)>; 3],
+    shares: &mut std::collections::HashMap<(usize, usize), f64>,
+) {
     // Per axis: the first node both shapes cover, and each over them.
     let shapes: [(isize, Vec<f64>, Vec<f64>); 3] = std::array::from_fn(|k| {
-        let line = &space.lines[k];
-        let (w0, w1) = (node_spline(line, from[k]), node_spline(line, to[k]));
-        let lo = w0.iter().chain(&w1).map(|w| w.0).min().expect("weights");
-        let hi = w0.iter().chain(&w1).map(|w| w.0).max().expect("weights");
+        let (w0, w1) = (&from[k], &to[k]);
+        let lo = w0
+            .iter()
+            .chain(w1.iter())
+            .map(|w| w.0)
+            .min()
+            .expect("weights");
+        let hi = w0
+            .iter()
+            .chain(w1.iter())
+            .map(|w| w.0)
+            .max()
+            .expect("weights");
         let spread = |w: &[(isize, f64)]| {
             let mut out = vec![0.0; (hi - lo + 1) as usize];
             for &(p, weight) in w {
-                out[(p - lo) as usize] = weight;
+                out[(p - lo) as usize] += weight;
             }
             out
         };
-        (lo, spread(&w0), spread(&w1))
+        (lo, spread(w0), spread(w1))
     });
     for c in 0..3 {
         let (u, v) = ((c + 1) % 3, (c + 2) % 3);
@@ -228,7 +278,8 @@ pub(super) struct Node {
     pub dual: f64,
     /// C', F/m.
     pub capacitance: f64,
-    /// On a conductor: its charge flows off, at no potential.
+    /// On a conductor, or joined to a device's grid node: its charge
+    /// flows off, at no potential of its own.
     pub grounded: bool,
 }
 
@@ -289,9 +340,16 @@ fn arc_of(pieces: &[([f64; 3], [f64; 3], f64)], point: [f64; 3], tolerance: f64)
 }
 
 impl Oblique {
-    /// The straight wires of `materials` on `space`'s grid. `joints` are
-    /// where devices end, which straight wires do not take yet.
-    pub fn new(space: &Space, materials: &Materials, joints: &[[f64; 3]]) -> Result<Self, String> {
+    /// The straight wires of `materials` on `space`'s grid. `devices` are
+    /// the elements' and ports' ends: a wire through one joins the device
+    /// at its grid node, and leaves a stretch between both a device's
+    /// ends to the device.
+    pub fn new(
+        space: &Space,
+        materials: &Materials,
+        devices: &[([f64; 3], [f64; 3])],
+    ) -> Result<Self, String> {
+        let joints: Vec<[f64; 3]> = devices.iter().flat_map(|&(a, b)| [a, b]).collect();
         let straight: Vec<&Wire> = materials.wires.iter().filter(|w| w.straight).collect();
         let mut oblique = Self::default();
         if straight.is_empty() {
@@ -312,11 +370,10 @@ impl Oblique {
             let h = cell(wire.points[0])
                 .into_iter()
                 .fold(f64::INFINITY, f64::min);
-            for &joint in joints {
-                if arc_of(path, joint, SAME * h).is_some() {
+            for &joint in &joints {
+                if arc_of(path, joint, SAME * h).is_some() && grid_node(space, joint).is_none() {
                     return Err(format!(
-                        "a port or element ends on straight wire '{}', which takes none yet; \
-                         draw the wire along the axes",
+                        "a port or element ends on straight wire '{}' off the mesh lines",
                         wire.name
                     ));
                 }
@@ -337,10 +394,17 @@ impl Oblique {
         }
         // Where each wire must have a node: its ends and where others end
         // on it.
-        let mut ends: Vec<[f64; 3]> = Vec::new();
+        let mut ends: Vec<[f64; 3]> = joints.clone();
         for wire in &straight {
             ends.extend([wire.points[0], *wire.points.last().expect("points")]);
         }
+        let joint_at = |point: [f64; 3]| -> Option<[usize; 3]> {
+            joints
+                .iter()
+                .any(|&joint| close(joint, point))
+                .then(|| grid_node(space, point))
+                .flatten()
+        };
         // The grid's nodes for wire points, merged where wires meet.
         let mut points: Vec<[f64; 3]> = Vec::new();
         let mut node_of = |point: [f64; 3], nodes: &mut Vec<Node>| -> usize {
@@ -368,8 +432,26 @@ impl Oblique {
             }
             pinned.sort_by(f64::total_cmp);
             pinned.dedup_by(|a, b| (*a - *b).abs() <= SAME * total);
+            // The stretches devices take: between both their ends.
+            let h = cell(wire.points[0])
+                .into_iter()
+                .fold(f64::INFINITY, f64::min);
+            let taken: Vec<(f64, f64)> = devices
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let (sa, sb) = (arc_of(path, a, SAME * h)?, arc_of(path, b, SAME * h)?);
+                    Some((sa.min(sb), sa.max(sb)))
+                })
+                .collect();
             for span in pinned.windows(2) {
                 let (s0, s1) = (span[0], span[1]);
+                let tolerance = SAME * total;
+                if taken
+                    .iter()
+                    .any(|&(lo, hi)| s0 >= lo - tolerance && s1 <= hi + tolerance)
+                {
+                    continue;
+                }
                 // Segments about a cell long along the path where it starts.
                 let middle = point_at(path, (s0 + s1) / 2.0);
                 let h = cell(middle);
@@ -381,9 +463,11 @@ impl Oblique {
                 let step = (s1 - s0) / count as f64;
                 for k in 0..count {
                     let (a, b) = (s0 + k as f64 * step, s0 + (k + 1) as f64 * step);
-                    let from = node_of(point_at(path, a), &mut oblique.nodes);
-                    let to = node_of(point_at(path, b), &mut oblique.nodes);
-                    let segment = segment(space, materials, wire, path, a, b, from, to)?;
+                    let (pa, pb) = (point_at(path, a), point_at(path, b));
+                    let from = node_of(pa, &mut oblique.nodes);
+                    let to = node_of(pb, &mut oblique.nodes);
+                    let joints = [joint_at(pa), joint_at(pb)];
+                    let segment = segment(space, materials, wire, path, a, b, from, to, joints)?;
                     capacitances.resize(oblique.nodes.len(), (0.0, 0.0));
                     let c = segment.1;
                     for node in [from, to] {
@@ -405,6 +489,10 @@ impl Oblique {
             degree[segment.to] += 1;
         }
         for (k, &point) in points.iter().enumerate() {
+            if joint_at(point).is_some() {
+                oblique.nodes[k].grounded = true;
+                continue;
+            }
             if degree[k] != 1 {
                 continue;
             }
@@ -511,6 +599,7 @@ fn segment(
     b: f64,
     from: usize,
     to: usize,
+    joints: [Option<[usize; 3]>; 2],
 ) -> Result<(Segment, f64), String> {
     let length = b - a;
     // The share κ of the segment's current on each E edge, deposited so
@@ -541,6 +630,27 @@ fn segment(
             let s1 = low + (high - low) * (n + 1) as f64 / steps as f64;
             deposit(space, at(s0), at(s1), &mut shares);
         }
+    }
+    // A joint's charge is the grid node's: the current gathers it there
+    // from the spline, or spreads it from there.
+    let spline_at = |point: [f64; 3]| -> [Vec<(isize, f64)>; 3] {
+        std::array::from_fn(|k| node_spline(&space.lines[k], point[k]))
+    };
+    if let Some(node) = joints[0] {
+        transfer(
+            space,
+            &point_shape(node),
+            &spline_at(point_at(path, a)),
+            &mut shares,
+        );
+    }
+    if let Some(node) = joints[1] {
+        transfer(
+            space,
+            &spline_at(point_at(path, b)),
+            &point_shape(node),
+            &mut shares,
+        );
     }
     let mut taps: Vec<_> = shares
         .into_iter()

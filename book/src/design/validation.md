@@ -304,8 +304,11 @@ a local change.
     so that its charge is the wire's ([design](fdtd-3d.md#straight-thin-wires)).
     A free 150 mm wire's backscatter peaks within 0.3 % at 0°, 30°, 45°
     and half a cell off the lines, 0.4–0.7 % above a moment method's
-    0.930 GHz. **Still open**: ports and elements on a straight wire
-    (step 3), the GPU (step 4), and c30 drawn for C = λ (step 5).
+    0.930 GHz. **Step 3 built**: ports and elements on a straight wire,
+    joined at their grid nodes; a fed straight dipole converges on the
+    moment method's resonance at second order (+1.07 % at 40 cells per
+    wavelength, +0.18 % at 80), alike at 30°. **Still open**: the GPU
+    (step 4) and c30 drawn for C = λ (step 5).
 14. **A staircased thin wire diverges under a plane wave.** Found while
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells

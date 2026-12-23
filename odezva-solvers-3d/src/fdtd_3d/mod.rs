@@ -1611,6 +1611,12 @@ impl<'a> Problem<'a> {
                 .iter()
                 .flat_map(|element| std::iter::once(element.position).chain(element.end))
                 .collect(),
+            devices: edges
+                .elements
+                .list
+                .iter()
+                .filter_map(|element| Some((element.position, element.end?)))
+                .collect(),
         };
         let mut space = Space::new(input, lines, &materials, &space_settings, COURANT)?;
         let outer = match coarse_lines {

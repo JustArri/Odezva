@@ -376,8 +376,18 @@ wire along the axes is a staircase on them (`fdtd_3d/oblique.rs`).
   0.5 mm backscatters most at 0.930 GHz; along z 0.9356, half a cell off
   the lines 0.9368, at 30° 0.9347, at 45° 0.9338 GHz, at 40 cells per
   wavelength. Its time step is the grid's.
-- **Not yet**: ports and elements on a straight wire, joins with wires
-  along the axes, the GPU, and lossy wires' loss; each is refused.
+- **Devices** (step 3): a port's or element's end on a straight wire
+  joins it at the end's grid node, where the wire's node holds no charge
+  of its own: its segments carry their charge from the splines to that
+  node alone (Esirkepov's decomposition holds for any shapes that are
+  products per axis), and the device's path takes it on, as on a wire
+  along the axes. A stretch between both ends of one device is left to
+  it. A 150 mm dipole fed by a 2 mm port resonates at 0.9751, 0.9549,
+  0.9490, 0.9465 of c/2L at 20, 40, 60, 80 cells per wavelength, toward
+  the moment method's 0.9448, about at second order; drawn as arms, as
+  one wire, or with its arms at 30°, within 0.06 % at 40.
+- **Not yet**: joins with wires along the axes, the GPU, and lossy
+  wires' loss; each is refused.
 
 ## On a GPU
 

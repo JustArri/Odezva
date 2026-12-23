@@ -1493,10 +1493,10 @@
                             A thin wire runs along x, then y, then z from each point to the next, on
                             the mesh lines, which it puts through its points; a straight one runs
                             straight from each point to the next, at any angle and off the lines
-                            (the 3D FDTD on the CPU, with no ports or elements on it yet). Its
-                            radius, far below the cells, sets its inductance; it needs constant
-                            values. A port or element anchors to its start, end, middle or
-                            points[k]. Lossy wires run as perfect conductors for now.
+                            (the 3D FDTD on the CPU). Its radius, far below the cells, sets its
+                            inductance; it needs constant values. A port or element anchors to its
+                            start, end, middle or points[k]. Lossy wires run as perfect conductors
+                            for now.
                         </p>
                     </section>
                 {/if}

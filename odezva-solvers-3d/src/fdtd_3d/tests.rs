@@ -3543,6 +3543,116 @@ fn straight_wires_scatter_as_a_moment_method_says_at_any_angle() {
     }
 }
 
+/// The first resonance, of c/2L for L = 150 mm, of a dipole of straight
+/// wires `paths` (mm) of radius 0.5 mm fed by a port from (100, 100, 149)
+/// to (100, 100, 151), at `cells` per wavelength.
+fn straight_dipole(paths: &[Vec<[f64; 3]>], cells: &str) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("200", "200", "300"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    for (k, path) in paths.iter().enumerate() {
+        let path = path
+            .iter()
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .collect();
+        project
+            .create_node(NodeInput::new(
+                format!("arm {k}"),
+                NodeKind::Wire {
+                    material: PEC,
+                    path,
+                    radius: "0.5".into(),
+                    straight: true,
+                },
+            ))
+            .unwrap();
+    }
+    dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", cells)
+            .with("frequency_points", "401")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    first_resonance(&results) / (C_0 / 0.3)
+}
+
+#[test]
+fn a_port_feeds_a_dipole_of_straight_wires_at_any_angle() {
+    // The moment method's 0.9448 of c/2L (as for the wire along the
+    // axes): with its arms ending on the port's ends, drawn as one wire
+    // the port takes its middle from, and with its arms tilted by 30°.
+    // The arms converge on it from above, about at second order: 0.9751,
+    // 0.9549, 0.9490, 0.9465 at 20, 40, 60, 80 cells per wavelength.
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let tilted = |from: [f64; 3], sign: f64| {
+        let to = [
+            from[0] + sign * 74.0 * sin,
+            from[1],
+            from[2] + sign * 74.0 * cos,
+        ];
+        if sign < 0.0 {
+            vec![to, from]
+        } else {
+            vec![from, to]
+        }
+    };
+    let found = [
+        (
+            "arms",
+            straight_dipole(
+                &[
+                    vec![[100.0, 100.0, 75.0], [100.0, 100.0, 149.0]],
+                    vec![[100.0, 100.0, 151.0], [100.0, 100.0, 225.0]],
+                ],
+                "40",
+            ),
+        ),
+        (
+            "one wire",
+            straight_dipole(&[vec![[100.0, 100.0, 75.0], [100.0, 100.0, 225.0]]], "40"),
+        ),
+        (
+            "at 30°",
+            straight_dipole(
+                &[
+                    tilted([100.0, 100.0, 149.0], -1.0),
+                    tilted([100.0, 100.0, 151.0], 1.0),
+                ],
+                "40",
+            ),
+        ),
+    ];
+    let finer = straight_dipole(
+        &[
+            vec![[100.0, 100.0, 75.0], [100.0, 100.0, 149.0]],
+            vec![[100.0, 100.0, 151.0], [100.0, 100.0, 225.0]],
+        ],
+        "80",
+    );
+    eprintln!("of c/2L: {found:?}; finer {finer}");
+    assert!(
+        (finer / 0.9448 - 1.0).abs() < 0.004,
+        "{finer} of c/2L at 80 cells"
+    );
+    for (what, f) in found {
+        assert!((f / 0.9448 - 1.0).abs() < 0.015, "{what}: {f} of c/2L");
+        assert!(
+            (f / found[0].1 - 1.0).abs() < 0.005,
+            "{what}: {f} against {}",
+            found[0].1
+        );
+    }
+}
+
 #[test]
 fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     // Half of the 150 mm dipole on an electric z_min with no padding, fed
