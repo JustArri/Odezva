@@ -1657,3 +1657,28 @@ second.
 **Fix.** Each write has a temporary file of its own, named with a random
 id, so writers at once each replace the file whole and the last one
 stays. Guarded by `a_study_verifies_its_best_points_and_corrects_the_others`.
+
+## A wire half straight, half along the axes, that resonated by its order
+
+**Symptom.** A 150 mm dipole whose upper arm was a wire along the axes
+from the feed to 190 mm and a straight wire on to its end resonated at
+0.9691 of c/2L; the other way round, 0.9283; at 40 cells per wavelength.
+Its arm all straight gives 0.9549, all along the axes 0.9469, so either
+joined arm lay outside the two, each its own way, at 170, 190 and 210 mm
+alike.
+
+**Cause.** Not the joint: an arm split within one model resonates as
+the whole (0.9550, 0.9467), and the two orders' mean, 0.9487, lies
+where the arm's halves put it; a fault at the joint would move both
+orders alike. The straight wire's L' and C' come from the lattice's
+Green function over its splines, the wire along the axes' from its first
+ring of cells: they differ a little per length, and an arm half of each
+is a stepped line, whose resonance moves with the step's side, as a
+stepped-impedance resonator's does. At 80 cells per wavelength the swing
+is ±1.4 %, against ±2.2 % at 40.
+
+**Fix.** None in the joint. Draw a resonant stretch of one kind; join
+the kinds where the current is small or the stretch is not resonant.
+Guarded by `straight_wires_join_wires_along_the_axes`, which judges the
+orders' mean.
+

@@ -35,7 +35,7 @@ const TILT_LIMIT: f64 = 2.0;
 pub(super) const MARGIN: f64 = 0.95;
 /// The lowest frequency a lossy metal's impedance is fitted from, as a
 /// fraction of the highest.
-const SURFACE_BAND: f64 = 1e-4;
+pub(super) const SURFACE_BAND: f64 = 1e-4;
 
 /// One series term of a surface impedance R jω / (jω + p): a resistance
 /// and an inductance in parallel, stepped by the trapezoidal rule.

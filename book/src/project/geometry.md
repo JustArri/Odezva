@@ -393,7 +393,7 @@ Resolving them would cost cells for nothing.
   dipole resonates where its length and radius say, whatever the cell
   size. A radius above a cell's width over e is refused: make it a
   cylinder. Its points and radius must be constant; a lossy wire runs as
-  PEC, with a warning.
+  PEC, with a warning (a straight one takes its loss).
 - A wire with `"straight": true` runs straight from each point to the
   next, at any angle, and its points need not lie on mesh lines: a
   slanted wire, a loop or a helix drawn as a polygon keeps its length,
@@ -404,8 +404,12 @@ Resolving them would cost cells for nothing.
   joins it there, at the mesh lines the mesher puts through its ends; if
   both its ends lie on one wire, the wire leaves the stretch between them
   to it, so a port from `middle` feeds a straight dipole as it does one
-  along the axes. The 3D FDTD takes them on the CPU; joins with wires
-  along the axes are refused for now ([design](../design/fdtd-3d.md)).
+  along the axes. Of lossy metal it takes its skin loss, the metal's
+  surface impedance over its girth, where the skin depth is well under
+  its radius. The 3D FDTD takes them on the CPU and the GPU. A straight
+  wire joins a wire along the axes where one's end lies on the other, at
+  a mesh node there; the two models differ a little per length, so keep
+  a resonant stretch of one kind ([design](../design/fdtd-3d.md)).
 - Ports and elements anchor on a wire: a discrete port from `middle`
   feeds a dipole, and the wire leaves its edge to it.
 - Sheets and wires copy in copy nodes, and take transforms, but are no

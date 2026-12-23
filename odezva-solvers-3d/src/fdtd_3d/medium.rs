@@ -66,6 +66,8 @@ pub(super) struct Wire {
     pub points: Vec<[f64; 3]>,
     /// It runs straight from each point to the next ([`super::oblique`]).
     pub straight: bool,
+    /// Its material's index.
+    pub material: usize,
 }
 
 /// A sheet that lets fields through: its edges in its plane take its
@@ -176,6 +178,26 @@ impl Materials {
                 }
             }
         }
+        let wires = model
+            .wires
+            .iter()
+            .map(|wire| -> Result<Wire, String> {
+                let runs = wire
+                    .runs()
+                    .into_iter()
+                    .map(|(axis, from, to)| (axis.index(), from, to))
+                    .collect();
+                Ok(Wire {
+                    id: wire.id,
+                    name: wire.name.clone(),
+                    radius: wire.radius,
+                    runs,
+                    points: wire.points.clone(),
+                    straight: wire.straight,
+                    material: index(wire.material)?,
+                })
+            })
+            .collect::<Result<_, _>>()?;
         let mut materials = Self {
             axes,
             values,
@@ -185,25 +207,7 @@ impl Materials {
             objects,
             object_nodes,
             resistive,
-            wires: model
-                .wires
-                .iter()
-                .map(|wire| {
-                    let runs = wire
-                        .runs()
-                        .into_iter()
-                        .map(|(axis, from, to)| (axis.index(), from, to))
-                        .collect();
-                    Wire {
-                        id: wire.id,
-                        name: wire.name.clone(),
-                        radius: wire.radius,
-                        runs,
-                        points: wire.points.clone(),
-                        straight: wire.straight,
-                    }
-                })
-                .collect(),
+            wires,
         };
         let samples = materials.samples(extent);
         let mut media: Option<Vec<Medium>> = None;

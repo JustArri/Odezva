@@ -3745,6 +3745,218 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     );
 }
 
+/// The first resonance (of c/2L, L = 150 mm) of a dipole of wires
+/// `pieces` (straight or along the axes, each its points in mm) of radius
+/// 0.5 mm fed by a port from (100, 100, 149) to (100, 100, 151), at 40
+/// cells per wavelength.
+fn joined_dipole(pieces: &[(bool, Vec<[f64; 3]>)]) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("200", "200", "300"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    for (k, (straight, path)) in pieces.iter().enumerate() {
+        let path = path
+            .iter()
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .collect();
+        project
+            .create_node(NodeInput::new(
+                format!("piece {k}"),
+                NodeKind::Wire {
+                    material: PEC,
+                    path,
+                    radius: "0.5".into(),
+                    straight: *straight,
+                },
+            ))
+            .unwrap();
+    }
+    dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with("frequency_points", "401")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    first_resonance(&results) / (C_0 / 0.3)
+}
+
+#[test]
+fn straight_wires_join_wires_along_the_axes() {
+    // A dipole's upper arm half along the axes and half straight, joined
+    // end to end at 190 mm. The two models differ a little per length, so
+    // the arm is a stepped line and either order swings the resonance
+    // its own way (±2.2 % at 40 cells per wavelength, ±1.4 % at 80); the
+    // two orders' mean is the arm's, between the dipole with that arm all
+    // along the axes and all straight, where a fault in the joint would
+    // move both alike. Without its outer half the arm is short; a
+    // straight stub off the middle of an arm along the axes lowers the
+    // resonance.
+    let z = |a: f64, b: f64| vec![[100.0, 100.0, a], [100.0, 100.0, b]];
+    let lower = (true, z(75.0, 149.0));
+    let straight = joined_dipole(&[lower.clone(), (true, z(151.0, 225.0))]);
+    let upper_along = joined_dipole(&[lower.clone(), (false, z(151.0, 225.0))]);
+    let inner_along = joined_dipole(&[
+        lower.clone(),
+        (false, z(151.0, 190.0)),
+        (true, z(190.0, 225.0)),
+    ]);
+    let inner_straight = joined_dipole(&[
+        lower.clone(),
+        (true, z(151.0, 190.0)),
+        (false, z(190.0, 225.0)),
+    ]);
+    let short = joined_dipole(&[lower, (false, z(151.0, 190.0))]);
+    let along = joined_dipole(&[(false, z(75.0, 149.0)), (false, z(151.0, 225.0))]);
+    let stub = joined_dipole(&[
+        (false, z(75.0, 149.0)),
+        (false, z(151.0, 225.0)),
+        (true, vec![[100.0, 100.0, 190.0], [120.0, 100.0, 190.0]]),
+    ]);
+    let mean = (inner_along + inner_straight) / 2.0;
+    eprintln!(
+        "of c/2L: upper arm straight {straight:.4}, along the axes {upper_along:.4}; joined \
+         {inner_along:.4} and {inner_straight:.4}, mean {mean:.4}; short {short:.4}; all \
+         along the axes {along:.4}, with a stub {stub:.4}"
+    );
+    let (low, high) = (straight.min(upper_along), straight.max(upper_along));
+    assert!(
+        mean > low * 0.998 && mean < high * 1.002,
+        "the joined arms' mean {mean} is not within {low}–{high}"
+    );
+    assert!(short > high * 1.1, "without its outer half: {short}");
+    assert!(stub < along * 0.995, "with a stub: {stub} against {along}");
+}
+
+/// A line of a straight wire of radius 0.1 mm, 4 mm over an electric
+/// z_min, 200 mm long, of lossy metal of conductivity `sigma` (S/m): fed
+/// by a port from the ground to its start and ended in its impedance by a
+/// resistor, at 1 mm cells, on `solver`. Its impedance 60 acosh(h/a), Ω.
+fn lossy_wire_line(sigma: &str, solver: &str) -> (Results<Array>, f64) {
+    use crate::data::element::{Circuit, ElementInput, Topology};
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("240", "40", "30"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.5", "1.5"),
+    );
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let metal = lossy_metal(&mut project, sigma);
+    project
+        .create_node(NodeInput::new(
+            "line",
+            NodeKind::Wire {
+                material: metal,
+                path: vec![point("20", "20", "4"), point("220", "20", "4")],
+                radius: "0.1".into(),
+                straight: true,
+            },
+        ))
+        .unwrap();
+    let impedance = 60.0 * 40f64.acosh();
+    dipole(&mut project, "feed", ("20", "20"), ("0", "4"));
+    project
+        .create_element(ElementInput {
+            placing: Default::default(),
+            name: "end".into(),
+            position: point("220", "20", "0"),
+            end: Some(point("220", "20", "4")),
+            circuit: Circuit::Rlc {
+                topology: Topology::Series,
+                resistance: Some(impedance.to_string()),
+                inductance: None,
+                capacitance: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let setup = SolverSetup::new(solver)
+        .with("cells_per_wavelength", "200")
+        .with("frequency_points", "101")
+        .with_choice("stop", "energy_decay")
+        .with("level_db", "-50");
+    let results = match solver {
+        "fdtd_3d_gpu" => run_on(&mut project, setup, &Fdtd3dGpu),
+        _ => run_on(&mut project, setup, &Fdtd3d),
+    }
+    .unwrap();
+    (results, impedance)
+}
+
+#[test]
+fn a_lossy_straight_wire_loses_what_its_surface_resistance_says() {
+    // σ = 5·10⁶ S/m: the skin depth at 1 GHz is 7 µm, a fourteenth of the
+    // radius, and R' = Rs/2πa about 45 Ω/m. On a line ended in its
+    // impedance the current is the same all along, so the wire takes
+    // R' ℓ / Z of the power the line carries in, some 3.4 %.
+    let (results, impedance) = lossy_wire_line("5e6", "fdtd_3d");
+    let balance = balance_of(&results);
+    let own = real(&balance.frequencies.data);
+    let count = own.len();
+    let row = |table: &Array, r: usize, k: usize| real(&table.data)[r * count + k];
+    let mut worst: f64 = 0.0;
+    for k in (0..count).filter(|&k| own[k] >= 0.7e9 && own[k] <= 1.3e9) {
+        let f = own[k];
+        let accepted = real(&balance.incident.data)[k] - row(&balance.ports, 0, k);
+        let share = row(&balance.materials, 0, k) / accepted;
+        let rs = (std::f64::consts::PI * f * super::medium::MU_0 / 5e6).sqrt();
+        let expected = rs / (2.0 * std::f64::consts::PI * 0.1e-3) * 0.2 / impedance;
+        let residual = real(&balance.residual.data)[k] / accepted;
+        eprintln!(
+            "{f:.3e} Hz: the wire takes {share:.5} of the accepted, R' ℓ/Z {expected:.5}; \
+             residual {residual:.1e}"
+        );
+        worst = worst.max((share / expected - 1.0).abs());
+        assert!(
+            residual.abs() < 0.01,
+            "the balance is off by {residual} at {f} Hz"
+        );
+    }
+    assert!(
+        worst < 0.04,
+        "the wire's loss is off R' ℓ/Z by up to {worst}"
+    );
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let (gpu, _) = lossy_wire_line("5e6", "fdtd_3d_gpu");
+    let ((_, _, a), (_, _, b)) = (s_matrix(&results), s_matrix(&gpu));
+    let off = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let differ = balances_differ(&results, &gpu);
+    eprintln!("on the GPU S11 off by up to {off:.2e}, the balance by {differ:.2e}");
+    assert!(off < 1e-3, "S11 on the GPU is off by up to {off}");
+    assert!(
+        differ < 1e-3,
+        "the balance on the GPU is off by up to {differ}"
+    );
+}
+
 #[test]
 fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     // Half of the 150 mm dipole on an electric z_min with no padding, fed
@@ -6910,6 +7122,72 @@ fn a_subgridded_dipole_runs_on_the_gpu_as_on_the_cpu() {
         .map(|(a, b)| (*a - *b).abs())
         .fold(0.0, f64::max);
     eprintln!("S11 on the GPU off by up to {worst:.2e}");
+    assert!(worst < 2e-3, "S11 on the GPU is off by up to {worst}");
+}
+
+#[test]
+fn a_subgridded_dipole_of_straight_wires_runs_on_the_gpu_as_on_the_cpu() {
+    // The fine box holds every wire, so the GPU steps straight wires in it
+    // as in a grid of its own; arms tilted by 30°, radius 0.1 mm.
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let mut project = project_in(
+        ("160", "160", "200"),
+        Boundary::Open,
+        Boundary::Open,
+        ("1", "3"),
+    );
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    for (name, from, sign) in [("lower", 98.0, -1.0), ("upper", 102.0, 1.0)] {
+        let to = [80.0 + sign * 36.0 * sin, 80.0, from + sign * 36.0 * cos];
+        let path = [[80.0, 80.0, from], to]
+            .iter()
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .collect();
+        project
+            .create_node(NodeInput::new(
+                name,
+                NodeKind::Wire {
+                    material: PEC,
+                    path,
+                    radius: "0.1".into(),
+                    straight: true,
+                },
+            ))
+            .unwrap();
+    }
+    dipole(&mut project, "feed", ("80", "80"), ("98", "102"));
+    s_parameters(&mut project);
+    let setup = |id: &str| {
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "20")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+            .with("subgrid_ratio", "3")
+    };
+    let cpu = run_on(
+        &mut project,
+        setup("fdtd_3d").with_choice("subgrid_steps", "shared"),
+        &Fdtd3d,
+    )
+    .unwrap();
+    let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    assert!(gpu.warnings.iter().any(|w| w.starts_with("subgridded")));
+    let ((_, _, a), (_, _, b)) = (s_matrix(&cpu), s_matrix(&gpu));
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let deepest = a.iter().map(|s| s.abs()).fold(f64::MAX, f64::min);
+    eprintln!("S11 on the GPU off by up to {worst:.2e}; its dip {deepest:.3}");
+    assert!(
+        deepest < 0.7,
+        "the dipole does not resonate in the band: {deepest}"
+    );
     assert!(worst < 2e-3, "S11 on the GPU is off by up to {worst}");
 }
 

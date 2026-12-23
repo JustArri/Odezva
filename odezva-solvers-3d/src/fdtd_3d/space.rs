@@ -406,16 +406,24 @@ impl Space {
             space.sites[component.index()].retain(|site| places[base + site.index] != 0);
             space.lossy[component.index()].retain(|site| places[base + site.index] != 0);
         }
+        let junctions = super::oblique::junctions(materials);
+        let joints: Vec<[f64; 3]> = settings.joints.iter().chain(&junctions).copied().collect();
         space.walls = Walls::new(
             &mut space,
             materials,
             settings.subpixel > 1,
             courant,
             settings.max_frequency,
-            &settings.joints,
+            &joints,
         )?;
         space.hold_closed_edges(input, super::walls::MARGIN / (courant * courant));
-        space.oblique = super::oblique::Oblique::new(&space, materials, &settings.devices)?;
+        space.oblique = super::oblique::Oblique::new(
+            &space,
+            materials,
+            &settings.devices,
+            &junctions,
+            settings.max_frequency,
+        )?;
         Ok(space)
     }
 

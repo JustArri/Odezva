@@ -395,8 +395,32 @@ wire along the axes is a staircase on them (`fdtd_3d/oblique.rs`).
   one per node for the charges; the wires' words and state lie in the
   elements' buffer, so no binding is added. A 30° dipole with its port
   beside a loaded wire agrees with the CPU within 5·10⁻⁷ in S11.
-- **Not yet**: joins with wires along the axes, wires outside a
-  subgrid's box on the GPU, and lossy wires' loss; each is refused.
+- **Lossy metal**: the surface impedance per length, Zs/2πa, fitted as
+  the walls' is, a series of R jω/(jω + p) terms (exact for the
+  admittance's branches, since Zs = (jωμ/σ) Ys), stepped with the
+  current, implicit in the new one, by the trapezoidal rule; the balance
+  takes each segment's current against the impedance's voltage. It holds
+  where the skin depth is well under the radius. On a line of a wire of
+  radius 0.1 mm, σ 5·10⁶ S/m, 4 mm over ground, 200 mm, ended in its
+  60 acosh(h/a) = 263 Ω, the wire takes R' ℓ/Z of the power within
+  2.1 % from 0.7 to 1.3 GHz (2.8–3.9 %), the balance closing within
+  10⁻³; the GPU agrees within 3·10⁻⁷ in S11.
+- **Joins with wires along the axes**: where one's end lies on the
+  other (an end on a straight wire's path, or a straight wire's end on a
+  run), the mesher puts a node, the wire along the axes takes its end
+  as joined rather than free, and the straight wire joins the grid node
+  as it does a device's end: its node there holds no charge, its
+  segments carry theirs to the node, and the edges the wire along the
+  axes holds take what reaches them. Joins within one model are neutral;
+  across the two, the models' small difference per length makes a
+  stepped line, so a dipole's arm half of each swings its resonance by
+  ±2.2 % at 40 cells per wavelength, ±1.4 % at 80, by which half is
+  nearer the feed, the two orders' mean where the arm's halves put it
+  ([pitfall](pitfalls.md#a-wire-half-straight-half-along-the-axes-that-resonated-by-its-order)).
+- **In a subgrid**: the fine box holds every wire and the coarse grid
+  none, so on the GPU straight wires step in the fine box as in a grid
+  of their own; a subgridded dipole of arms tilted by 30° agrees with
+  the CPU within 2·10⁻⁷ in S11.
 
 ## On a GPU
 

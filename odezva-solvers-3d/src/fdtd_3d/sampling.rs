@@ -83,6 +83,8 @@ enum LossPoint {
     Wall(usize),
     /// An element's sheet.
     Element(usize),
+    /// A lossy straight wire's segment.
+    Wire(usize),
 }
 
 /// Taps with fewer points are sampled on one thread.
@@ -230,7 +232,7 @@ impl<'a> GridMesh<'a> {
             LossPoint::Material(component, index) => self.space.lossy[component.index()]
                 .iter()
                 .any(|site| site.index == index && site.dispersive),
-            LossPoint::Wall(_) | LossPoint::Element(_) => false,
+            LossPoint::Wall(_) | LossPoint::Element(_) | LossPoint::Wire(_) => false,
         })
     }
 
@@ -343,9 +345,6 @@ impl<'a> GridMesh<'a> {
         surfaces
     }
 
-    /// The array values every step's recording reads besides taps: the
-    /// ports' measuring planes, and for an energy balance the flux
-    /// surfaces and the lossy points.
     /// The lossy metals' walls whose loss the balance takes, by their
     /// place among the walls with a surface.
     pub fn wall_losses(&self) -> Vec<usize> {
@@ -358,6 +357,20 @@ impl<'a> GridMesh<'a> {
             .collect()
     }
 
+    /// The lossy straight wires' segments whose loss the balance takes.
+    pub fn wire_losses(&self) -> Vec<usize> {
+        self.lossy
+            .iter()
+            .filter_map(|point| match *point {
+                LossPoint::Wire(k) => Some(k),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The array values every step's recording reads besides taps: the
+    /// ports' measuring planes, and for an energy balance the flux
+    /// surfaces and the lossy points.
     pub fn step_reads(&self) -> Vec<u32> {
         let size = self.space.layout.size();
         let at = |component: Component, index: usize| (component.index() * size + index) as u32;
@@ -880,6 +893,23 @@ impl Mesh for GridMesh<'_> {
                 booked: false,
             });
         }
+        // A lossy straight wire: its current against its impedance's
+        // voltage per length, along the segment.
+        for (k, segment) in space.oblique.segments.iter().enumerate() {
+            if segment.terms.is_empty() {
+                continue;
+            }
+            self.lossy.push(LossPoint::Wire(k));
+            lossy.push(Lossy {
+                magnetic: false,
+                volume: segment.length,
+                shares: vec![(self.ids[segment.material], 1.0)],
+                conduction: true,
+                dispersive: false,
+                element: None,
+                booked: false,
+            });
+        }
         // An element: its sheet's E and current, times s².
         for (k, element) in self.edges.elements.list.iter().enumerate() {
             let odezva_fdtd::elements::Owner::Element(id) = element.owner else {
@@ -1343,6 +1373,11 @@ impl RecordedFields<f64> for View<'_> {
                 LossPoint::Wall(k) => Loss {
                     field: self.walls.middle[k],
                     current: self.walls.field[k],
+                    polarization: 0.0,
+                },
+                LossPoint::Wire(k) => Loss {
+                    field: self.fields.wires.middle[k],
+                    current: self.fields.wires.field[k],
                     polarization: 0.0,
                 },
                 LossPoint::Material(component, index) => {

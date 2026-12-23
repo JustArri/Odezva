@@ -68,7 +68,7 @@ center, better than its circuit with the resistor's span; a compensated
 branch-line (c50_compensated, an added case) lands on 5 GHz with 0.11 dB
 split. c12 and c16 now run against a
 mode-matching code, c34 against physical optics at its own size, and c30
-was redesigned for the staircased thin wire (open issue 13). Eight are
+is drawn as the circle C = λ with a straight thin wire (issue 13, fixed). Eight are
 **NO_REFERENCE** (they need published data or a cross-solver), one is
 **BUDGET** and four were **not run** (below). No case was UNSUPPORTED as a whole. One part
 was: c24's magnetic dual, as the 3D solvers have no magnetic current
@@ -145,7 +145,7 @@ the solver's wall-clock seconds over all levels.
 | c27 disc | c27's monopole on PEC discs of radius λ/8, λ/4, λ/2, λ (37.5–300 mm), 40 cells per wavelength | trend toward c27's infinite ground (0.9905 GHz, 37.10 Ω, 5.16 dBi at the same mesh) | resonance 1.075, 0.997, 0.965, 0.976 GHz; R there 23.9, 22.1, 38.7, 35.9 Ω; directivity 1.78, 1.39, 2.93, 3.74 dBi, its peak at 0°, 0°, 45°, 35° elevation. Small discs radiate along the ground like a dipole; from λ/2 the impedance swings about the infinite ground's and the beam lifts, and D climbs toward the infinite ground's 5.16 dBi, still 1.4 dB short at λ | – | – | 799 | INFO |
 | c28 | Probe-fed patches on εr 2.2, 40 mm ground: thin, h 0.381 mm (0.019 λ in the dielectric), L 9.918 × W 11.86 mm for 10 GHz by the transmission-line model, probe 2.5 mm off center; and thick, L 9.06 × W 11.86 mm on h 1.588 mm (0.078 λ), reported only | transmission-line model (ε_eff, Hammerstad's ΔL): the thin patch at 10 GHz ± 2 %; the run's two efficiencies | thin: resonance (peak of Re Z) 9.48, 9.61, 9.665 GHz with the patch's cells 0.4, 0.2, 0.1 mm, toward 9.705 (order 1.2; 9.72 at first order), −3.0 % from the model; the cavity model (dynamic capacitance, references/analytic.py) gives 9.158 GHz, 5.6 % below the run: the two models bracket it. Thick: 9.215, 9.315, 9.38 toward 9.50, −4.9 % from the model's 9.994 (cavity model 8.186). Efficiency from the far field against 1 − loss, worst over 9.2–10 GHz, −0.0040, −0.0039, −0.0030 per level (GPU, loss as σ = ωε tan δ). The model is good to a few percent for thin patches; nothing here separates its error from the solver's | −3.0 % / 2 % (thin, limit) | 1.2 | 1621 | FAIL (reference) |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
-| c30 | Axial helix at 10 GHz drawn as the circle C = λ (r = λ/2π = 4.775 mm), pitch λ tan 13°, 10 turns of 36 points, a straight thin wire r 0.05 mm along its true path over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio on axis 0.48, 0.50, 0.51 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror (\|E_R\|/\|E_L\| 34); 11.9–12.0 dBi on axis, its largest lobe; radiated 0.456 of the 0.459 W accepted. Before the straight wire (open issue 13) it was drawn with r = λ/8, so that its staircase was λ around: 0.16, 0.17, 0.30 dB, 10.7–10.9 dBi; drawn for C = λ the staircase was 1.27 λ around, 2.85–3.92 dB. Before the thin-wire fix (issue 12): 4.0–7.0 dB, the fields growing | 0.51 / 1.5 dB | – | 12 | PASS |
+| c30 | Axial helix at 10 GHz drawn as the circle C = λ (r = λ/2π = 4.775 mm), pitch λ tan 13°, 10 turns of 36 points, a straight thin wire r 0.05 mm along its true path over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio on axis 0.48, 0.50, 0.51 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror (\|E_R\|/\|E_L\| 34); 11.9–12.0 dBi on axis, its largest lobe; radiated 0.456 of the 0.459 W accepted. Before the straight wire (issue 13) it was drawn with r = λ/8, so that its staircase was λ around: 0.16, 0.17, 0.30 dB, 10.7–10.9 dBi; drawn for C = λ the staircase was 1.27 λ around, 2.85–3.92 dB. Before the thin-wire fix (issue 12): 4.0–7.0 dB, the fields growing | 0.51 / 1.5 dB | – | 12 | PASS |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
 | c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. at the default −40 dB, now measured against what the plane wave leaves, as at −60 dB against its peak. Before, stopping at −40 dB of the peak: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 153 | PASS |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
@@ -285,7 +285,7 @@ a local change.
     for how little one turns into the other.
 12. Fixed: **a staircased thin wire grew and lost its helix** (c30); see
     [Bugs found and fixed](#bugs-found-and-fixed).
-13. **A slanted thin wire runs as a staircase** (c30; any wire not along
+13. Fixed: **a slanted thin wire ran as a staircase** (c30; any wire not along
     an axis, such as KiCad's 45° traces drawn as wires). A wire's path
     between two points follows the cell edges, along one axis and then the
     next, so a slanted stretch is longer than drawn, electrically too: by
@@ -318,7 +318,18 @@ a local change.
     0.48, 0.50, 0.51 dB at 15, 20, 30 cells per wavelength, 11.9–12.0 dBi,
     the sense of its winding. **Narrowed** to what is still refused: a
     straight wire meeting one along the axes, a straight wire outside a
-    subgrid's box on the GPU, and lossy straight wires.
+    subgrid's box on the GPU, and lossy straight wires. **Lossy straight
+    wires built**: their skin loss, the surface impedance over the girth;
+    a matched line over ground loses R' ℓ/Z within 2.1 % from 0.7 to
+    1.3 GHz, on the GPU as on the CPU. **Joins with wires along the
+    axes built**, end to end or a straight end on a run; across the two
+    models a resonant arm swings ±2.2 % by which half is nearer the feed
+    (±1.4 % at 80 cells per wavelength), the mean where it belongs.
+    **Closed** (2026-12-23): the last refusal, straight wires outside a
+    subgrid's box on the GPU, could not occur, since the fine box holds
+    every wire; a subgridded dipole of straight wires agrees with the
+    CPU within 2·10⁻⁷ in S11. Wires along the axes still run lossy metal
+    as PEC, with a warning.
 14. **A staircased thin wire diverges under a plane wave.** Found while
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells
