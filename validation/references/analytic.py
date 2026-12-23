@@ -365,6 +365,24 @@ def patch_resonance(L, W, h, epsr):
     return C0 / (2 * (L + 2 * dl) * np.sqrt(e))
 
 
+def patch_cavity_resonance(L, W, h, epsr):
+    """The TM10 resonance by the cavity model: the ideal cavity's
+    c/(2L√εr), lowered by the edges' fringing capacitance against the
+    parallel plate's, each weighted by the mode's field there (cos²(πx/L):
+    ½ over the plate and along the non-radiating edges, 1 at the radiating
+    ones), the plate's inductance unchanged; the dynamic capacitance of
+    Wolff and Knoppik, without effective dimensions, so the fringe is
+    counted once. A fringe per unit length is half what a microstrip of
+    that width holds past its parallel plate, by Hammerstad and Jensen."""
+    def fringe(w, er):
+        z, e = microstrip_hj(w, h, er)
+        return (np.sqrt(e) / (C0 * z) - EPS0 * er * w / h) / 2
+
+    plate = EPS0 * epsr * L * W / h / 2
+    dynamic = plate + 2 * W * fringe(L, epsr) + L * fringe(W, epsr)
+    return C0 / (2 * L * np.sqrt(epsr)) * np.sqrt(plate / dynamic)
+
+
 def patch_length(f, W, h, epsr):
     """The length for a resonance at f by the same model."""
     e = (epsr + 1) / 2 + (epsr - 1) / 2 / np.sqrt(1 + 12 * h / W)

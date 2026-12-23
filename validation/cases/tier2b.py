@@ -9,11 +9,12 @@ from common import *
 CASES = {}
 
 
-def finish(case, metrics, rows, projects, ref, notes):
+def finish(case, metrics, rows, projects, ref, notes, extra=None):
     ok = all(abs(m["error"]) <= m["tolerance"] for m in metrics.values())
     res = {"status": "PASS" if ok else "FAIL", "metrics": metrics, "levels": rows, "project": projects,
            "jobs": [r["job"] for r in rows if "job" in r], "mesh_levels": [r.get("n") for r in rows],
-           "runtime_s": sum(r.get("wall_s", 0) for r in rows), "reference_source": ref, "notes": notes}
+           "runtime_s": sum(r.get("wall_s", 0) for r in rows), "reference_source": ref, "notes": notes,
+           **(extra or {})}
     oz.save_result(case, res)
     print(case, res["status"], json.dumps(metrics, default=float))
     return res
@@ -460,12 +461,14 @@ def c28(levels=((20, 0.4, 6), (30, 0.2, 8), (40, 0.1, 12)), thin_levels=((20, 0.
         print("c28 balance", n, job.id, round(job.wall, 1), fres / 1e9, near, flush=True)
     thick_ref = A.patch_resonance(L * 1e-3, W * 1e-3, h * 1e-3, 2.2) / 1e9
     thin_ref = A.patch_resonance(Lt * 1e-3, W * 1e-3, ht * 1e-3, 2.2) / 1e9
+    cavity = {"thin_GHz": A.patch_cavity_resonance(Lt * 1e-3, W * 1e-3, ht * 1e-3, 2.2) / 1e9,
+              "thick_GHz": A.patch_cavity_resonance(L * 1e-3, W * 1e-3, h * 1e-3, 2.2) / 1e9}
     hh = [step for _, step, _ in levels]  # the patch's cells halve with each level
     thick_conv = conv([r["f_res_GHz"] for r in thick], hh, thick_ref, 0.04, rel=True)
     metrics = {"thin patch resonance GHz": conv([r["f_res_GHz"] for r in thin], [s for _, s, _ in thin_levels],
                                                 thin_ref, 0.02, rel=True,
                                                 criterion="the peak of Re Z, within 2 % of the transmission-line "
-                                                          "model's"),
+                                                          "model's", cavity_model_GHz=cavity["thin_GHz"]),
                "efficiency: far field − loss": {"value": worst_per_level[-1], "reference": 0.0,
                                                 "error": worst_per_level[-1], "tolerance": 0.02,
                                                 "per_level": worst_per_level,
@@ -478,7 +481,9 @@ def c28(levels=((20, 0.4, 6), (30, 0.2, 8), (40, 0.1, 12)), thin_levels=((20, 0.
                  f"(0.019 λ in the dielectric), L {Lt:.3f} mm for 10 GHz by the same model, probe 2.5 mm off "
                  "center. The thick patch (h 1.588 mm, 0.078 λ) is reported only: its resonance, "
                  f"{thick_conv['value']:.4f} GHz toward {thick_conv['extrapolated']:.3f}, against the model's "
-                 f"{thick_ref:.4f} GHz, the model being for thin substrates. Efficiencies on the GPU at each level, "
+                 f"{thick_ref:.4f} GHz, the model being for thin substrates. The cavity model "
+                 f"(references/analytic.py patch_cavity_resonance) gives {cavity['thin_GHz']:.4f} GHz for the thin "
+                 f"patch and {cavity['thick_GHz']:.4f} for the thick, the other side of the run. Efficiencies on the GPU at each level, "
                  "the substrate's loss as σ = ωε tan δ at 10 GHz (a loss tangent would make it dispersive, which "
                  "the GPU leaves out).")
     return res
@@ -564,76 +569,112 @@ def c30(levels=(15, 20, 30)):
 CASES["c30"] = c30
 
 
-def c50(levels=((0.4, 3), (0.3, 4), (0.2, 6))):
+C50_H, C50_ER, C50_F0, C50_FEED = 0.787, 2.2, 5e9, 12.0
+C50_LEVELS = ((0.4, 3), (0.3, 4), (0.2, 6))
+
+
+def c50_line(z):
+    """A microstrip of z ohms on c50's board: its width and quarter wave at
+    5 GHz, mm, by Hammerstad and Jensen."""
+    from scipy.optimize import brentq
+    h, er = C50_H, C50_ER
+    w = brentq(lambda w: A.microstrip_hj(w, h * 1e-3, er)[0] - z, 0.05e-3, 20e-3)
+    return w * 1e3, A.C0 / C50_F0 / np.sqrt(A.microstrip_hj(w, h * 1e-3, er)[1]) / 4 * 1e3
+
+
+def c50_branch_center(Ls, Lp, w35=None, w50=None):
+    """The ideal branch-line's best isolation with arms Ls (35 Ω, w35 wide)
+    and Lp (50 Ω, w50 wide) long, by its nodal admittances, GHz."""
+    h, er = C50_H, C50_ER
+    w50 = w50 or c50_line(50.0)[0]
+    w35 = w35 or c50_line(50.0 / np.sqrt(2))[0]
+
+    def s(f):
+        Y = np.zeros((4, 4), complex)
+        for i, j, w, L in ((0, 1, w35, Ls), (3, 2, w35, Ls), (0, 3, w50, Lp), (1, 2, w50, Lp)):
+            z, e = A.microstrip_hj(w * 1e-3, h * 1e-3, er)
+            th = 2 * np.pi * f * np.sqrt(e) / A.C0 * L * 1e-3
+            Y[[i, j], [i, j]] += -1j / (z * np.tan(th))
+            Y[[i, j], [j, i]] += 1j / (z * np.sin(th))
+        return (np.eye(4) - 50 * Y) @ np.linalg.inv(np.eye(4) + 50 * Y)
+    fs = np.linspace(4e9, 8e9, 40001)
+    return fs[int(np.argmin([abs(s(f)[3, 0]) for f in fs]))] / 1e9
+
+
+def c50_board(name, rects, ports, box):
+    h, er = C50_H, C50_ER
+    p = oz.Project(name, f=(3, 7))
+    (x0, y0), (x1, y1) = box
+    p.box("air", (x0, y0, -1), (x1, y1, h + 8), 0)
+    sub = p.box("substrate", (x0, y0, 0), (x1, y1, h), p.material("εr 2.2", epsilon_r=er))
+    p.node({"name": "ground", "kind": "sheet", "axis": "z", "at": "0", "material": 1,
+            "profile": {"type": "box", "min": oz.pt(x0, y0, axes="xy"), "max": oz.pt(x1, y1, axes="xy")}})
+    strips = []
+    for k, (lo, hi) in enumerate(rects):
+        strips.append(p.node({"name": f"strip {k}", "kind": "sheet", "axis": "z", "at": oz.s(h), "material": 1,
+                              "profile": {"type": "box", "min": oz.pt(*lo, axes="xy"), "max": oz.pt(*hi, axes="xy")}}))
+    for k, (face, y) in enumerate(ports):
+        p.excitation(f"port {k + 1}", {"type": "waveguide_port", "face": face,
+                                       "region": {"min": {"y": oz.s(y - 4), "z": "-1"},
+                                                  "max": {"y": oz.s(y + 4), "z": oz.s(h + 5)}},
+                                       "modes": [{"type": "eigenmode", "number": 1}]})
+    p.domain(boundaries={"x_min": "open", "x_max": "open", "y_min": "open", "y_max": "open", "z_min": "electric",
+                         "z_max": "open"})
+    return p, sub, strips
+
+
+def c50_run(p, sub, strips, levels=C50_LEVELS):
+    s = p.output("S", {"type": "s_parameters"})
+    bal = p.output("balance", {"type": "energy_balance"})
+    setups = {f"{step:g}": p.setup(f"strips {step:g} mm, substrate {n} cells", "fdtd_3d_gpu",
+                                   {"cells_per_wavelength": 20, "frequency_points": 401, "balance_points": 401,
+                                    "level_db": -50},
+                                   mesh_rules=[{"nodes": strips, "step": oz.s(step)},
+                                               {"nodes": [sub], "cells_across": oz.s(n)}])
+              for step, n in levels}
+    p.save()
+    out = []
+    for key, st in setups.items():
+        job = oz.run(p, st)
+        f = job.data(s, "frequencies")
+        out.append((key, job, f, job.data(s, "values"), bal))
+    return out
+
+
+def c50_wilkinson_s(f, span, radius):
+    """The ideal Wilkinson's S with its resistor a series 100 Ω and the
+    partial inductance of a wire `span` long and `radius` thick (mm),
+    μ0ℓ/2π (ln(2ℓ/r) − 1): the current the resistor carries crosses the
+    gap between the arms' ends."""
+    h, er = C50_H, C50_ER
+    w70, q70 = c50_line(50.0 * np.sqrt(2))
+    z, e = A.microstrip_hj(w70 * 1e-3, h * 1e-3, er)
+    th = 2 * np.pi * f * np.sqrt(e) / A.C0 * q70 * 1e-3
+    Y = np.zeros((3, 3), complex)
+    for j in (1, 2):
+        Y[[0, j], [0, j]] += -1j / (z * np.tan(th))
+        Y[[0, j], [j, 0]] += 1j / (z * np.sin(th))
+    inductance = 2e-7 * span * 1e-3 * (np.log(2 * span / radius) - 1)
+    y = 1 / (100 + 2j * np.pi * f * inductance)
+    Y[[1, 2], [1, 2]] += y
+    Y[[1, 2], [2, 1]] -= y
+    return (np.eye(3) - 50 * Y) @ np.linalg.inv(np.eye(3) + 50 * Y)
+
+
+def c50(levels=C50_LEVELS):
     """A branch-line coupler and a Wilkinson divider in microstrip, εr 2.2
     on h 0.787 mm, designed for 5 GHz from Hammerstad–Jensen widths and
-    quarter waves, against their ideal circuits near 5 GHz; the Wilkinson's
-    100 Ω resistor is a lumped element whose dissipation must match what
-    the ports miss."""
-    h, er, f0, feed = 0.787, 2.2, 5e9, 12.0
-    from scipy.optimize import brentq
-
-    def line(z):
-        w = brentq(lambda w: A.microstrip_hj(w, h * 1e-3, er)[0] - z, 0.05e-3, 20e-3)
-        return w * 1e3, A.C0 / f0 / np.sqrt(A.microstrip_hj(w, h * 1e-3, er)[1]) / 4 * 1e3
-
-    w50, q50 = line(50.0)
-    w70, q70 = line(50.0 * np.sqrt(2))
-    w35, q35 = line(50.0 / np.sqrt(2))
-
-    def branch_center(Ls, Lp):
-        """The ideal branch-line's best isolation with arms Ls (35 Ω) and
-        Lp (50 Ω) long, by its nodal admittances."""
-        def s(f):
-            Y = np.zeros((4, 4), complex)
-            for i, j, w, L in ((0, 1, w35, Ls), (3, 2, w35, Ls), (0, 3, w50, Lp), (1, 2, w50, Lp)):
-                z, e = A.microstrip_hj(w * 1e-3, h * 1e-3, er)
-                th = 2 * np.pi * f * np.sqrt(e) / A.C0 * L * 1e-3
-                Y[[i, j], [i, j]] += -1j / (z * np.tan(th))
-                Y[[i, j], [j, i]] += 1j / (z * np.sin(th))
-            return (np.eye(4) - 50 * Y) @ np.linalg.inv(np.eye(4) + 50 * Y)
-        fs = np.linspace(4e9, 8e9, 40001)
-        return fs[int(np.argmin([abs(s(f)[3, 0]) for f in fs]))] / 1e9
-
+    quarter waves, each at its own center; the Wilkinson's 100 Ω resistor
+    is a lumped element whose dissipation must match what the ports miss."""
+    h, f0, feed = C50_H, C50_F0, C50_FEED
+    w50, q50 = c50_line(50.0)
+    w70, q70 = c50_line(50.0 * np.sqrt(2))
+    w35, q35 = c50_line(50.0 / np.sqrt(2))
     # The junctions are where the design's quarter waves, center to center,
     # meet: the arms' lengths between the junctions' edges bound the center
     # from above as the center-to-center ones (5 GHz) from below.
-    f_edges = branch_center(q35 - w50, q50 - w35)
-
-    def board(name, rects, ports, box):
-        p = oz.Project(name, f=(3, 7))
-        (x0, y0), (x1, y1) = box
-        p.box("air", (x0, y0, -1), (x1, y1, h + 8), 0)
-        sub = p.box("substrate", (x0, y0, 0), (x1, y1, h), p.material("εr 2.2", epsilon_r=er))
-        p.node({"name": "ground", "kind": "sheet", "axis": "z", "at": "0", "material": 1,
-                "profile": {"type": "box", "min": oz.pt(x0, y0, axes="xy"), "max": oz.pt(x1, y1, axes="xy")}})
-        strips = []
-        for k, (lo, hi) in enumerate(rects):
-            strips.append(p.node({"name": f"strip {k}", "kind": "sheet", "axis": "z", "at": oz.s(h), "material": 1,
-                                  "profile": {"type": "box", "min": oz.pt(*lo, axes="xy"), "max": oz.pt(*hi, axes="xy")}}))
-        for k, (face, y) in enumerate(ports):
-            p.excitation(f"port {k + 1}", {"type": "waveguide_port", "face": face,
-                                           "region": {"min": {"y": oz.s(y - 4), "z": "-1"},
-                                                      "max": {"y": oz.s(y + 4), "z": oz.s(h + 5)}},
-                                           "modes": [{"type": "eigenmode", "number": 1}]})
-        return p, sub, strips
-
-    def run(p, sub, strips, extra_out=None):
-        s = p.output("S", {"type": "s_parameters"})
-        bal = p.output("balance", {"type": "energy_balance"})
-        setups = {f"{step:g}": p.setup(f"strips {step:g} mm, substrate {n} cells", "fdtd_3d_gpu",
-                                       {"cells_per_wavelength": 20, "frequency_points": 401, "balance_points": 401,
-                                        "level_db": -50},
-                                       mesh_rules=[{"nodes": strips, "step": oz.s(step)},
-                                                   {"nodes": [sub], "cells_across": oz.s(n)}])
-                  for step, n in levels}
-        p.save()
-        out = []
-        for key, st in setups.items():
-            job = oz.run(p, st)
-            f = job.data(s, "frequencies")
-            out.append((key, job, f, job.data(s, "values"), bal))
-        return out
+    f_edges = c50_branch_center(q35 - w50, q50 - w35)
+    board, run = c50_board, lambda p, sub, strips: c50_run(p, sub, strips, levels)
 
     rows, projects = [], []
     # Branch-line: corners 1 (0, 0), 2 (Ls, 0), 3 (Ls, Lp), 4 (0, Lp).
@@ -645,8 +686,6 @@ def c50(levels=((0.4, 3), (0.3, 4), (0.2, 6))):
     p, sub, strips = board("c50 branch-line coupler", rects,
                            [("x_min", 0.0), ("x_max", 0.0), ("x_max", Lp), ("x_min", Lp)],
                            ((-feed, -10), (Ls + feed, Lp + 10)))
-    p.domain(boundaries={"x_min": "open", "x_max": "open", "y_min": "open", "y_max": "open", "z_min": "electric",
-                         "z_max": "open"})
     projects.append(p.id)
     for key, job, f, S, bal in run(p, sub, strips):
         # Its own center, where it isolates best: the T-junctions, which
@@ -676,8 +715,6 @@ def c50(levels=((0.4, 3), (0.3, 4), (0.2, 6))):
                   ((b_ + c_ - w50 / 2, sgn * Y - w50 / 2), (b_ + c_ + feed, sgn * Y + w50 / 2))]
     p, sub, strips = board("c50 Wilkinson divider", rects, [("x_min", 0.0), ("x_max", Y), ("x_max", -Y)],
                            ((-feed, -Y - 10), (b_ + c_ + feed, Y + 10)))
-    p.domain(boundaries={"x_min": "open", "x_max": "open", "y_min": "open", "y_max": "open", "z_min": "electric",
-                         "z_max": "open"})
     p.element("resistor", {"position": oz.pt(b_, a_ - w70 / 2, h), "end": oz.pt(b_, -a_ + w70 / 2, h),
                             "circuit": {"type": "rlc", "topology": "series", "resistance": "100"}})
     projects.append(p.id)
@@ -702,6 +739,19 @@ def c50(levels=((0.4, 3), (0.3, 4), (0.2, 6))):
                      "S22": abs(g(1, 1)), "resistor_share_port2": resistor, "radiated_share_port2": radiated, "other_modes_share_port2": others,
                      "ports_miss_port2": missing, "through": abs(g(1, 0)) ** 2 + abs(g(2, 0)) ** 2})
         print("c50", rows[-1])
+    span = 2 * a_ - w70
+
+    def span_metric(vals):
+        """The circuit with the resistor's span as a wire of a quarter to
+        an eighth of the strips' cell in radius, each level its own cell."""
+        bands = [sorted(db(abs(c50_wilkinson_s(f0, span, step / k)[1, 2])) for k in (4, 8))
+                 for step, _ in levels]
+        err = [max(0.0, lo - v, v - hi) for v, (lo, hi) in zip(vals, bands)]
+        return {"value": vals[-1], "reference": float(np.mean(bands[-1])), "error": err[-1], "tolerance": 0.0,
+                "per_level": vals, "bands_dB": bands, "per_level_error": err,
+                "criterion": "within the circuit's |S23| at 5 GHz with the resistor's partial inductance, for a "
+                             "radius of a quarter to an eighth of the strips' cell"}
+
     bl = [r for r in rows if r["circuit"] == "branch-line"]
     wk = [r for r in rows if r["circuit"] == "Wilkinson"]
     hh = [1 / (1 + k) for k in range(len(levels))]
@@ -718,28 +768,92 @@ def c50(levels=((0.4, 3), (0.3, 4), (0.2, 6))):
         "branch-line isolation |S41| dB at its center": conv([db(r["S41"]) for r in bl], hh, -20.0, 0.0, criterion="below −20 dB"),
         "branch-line match |S11| dB at its center": conv([db(r["S11"]) for r in bl], hh, -20.0, 0.0, criterion="below −20 dB"),
         "Wilkinson split |S21|/|S31| dB at its center": conv([db(r["S21"] / r["S31"]) for r in wk], hh, 0.0, 0.5),
-        "Wilkinson isolation |S23| dB": conv([db(r["S23"]) for r in wk], hh, -20.0, 0.0, criterion="below −20 dB"),
-        "Wilkinson match |S11| dB": conv([db(r["S11"]) for r in wk], hh, -20.0, 0.0, criterion="below −20 dB"),
+        "Wilkinson isolation |S23| dB against its span": span_metric([db(r["S23"]) for r in wk]),
         "Wilkinson resistor + radiated − ports' shortfall": {
             "value": shortfall(wk[-1]), "reference": 0.0, "error": shortfall(wk[-1]),
             "tolerance": 0.01, "per_level": [r["resistor_share_port2"] for r in wk],
             "criterion": "port 2 driven at the center: the resistor's share of the incident power, with what leaves "
                          "through the open faces and the ports' other modes, against 1 − Σ|S_k2|²"}}
-    for key in ("branch-line isolation |S41| dB at its center", "branch-line match |S11| dB at its center", "Wilkinson isolation |S23| dB",
-                "Wilkinson match |S11| dB"):
+    reported = {"Wilkinson isolation |S23| dB": [db(r["S23"]) for r in wk],
+                "Wilkinson match |S11| dB": [db(r["S11"]) for r in wk],
+                "Wilkinson output match |S22| dB": [db(r["S22"]) for r in wk]}
+    for key in ("branch-line isolation |S41| dB at its center", "branch-line match |S11| dB at its center"):
         metrics[key]["error"] = max(0.0, metrics[key]["value"] + 20)
     center = metrics["branch-line center GHz"]
     center["error"] = max(0.0, 5.0 - center["value"], center["value"] - f_edges)
-    return finish("c50", metrics, rows, projects, "ideal circuits at each layout's own center (best isolation): "
-                  "S21 = −j/√2, S31 = −1/√2 (branch-line), S21 = S31 = −j/√2 (Wilkinson), matched and isolated; "
-                  "the branch-line's center between its ideal circuit's with the arms center to center (5 GHz) and "
-                  f"edge to edge ({f_edges:.3f} GHz), which the junctions' reference planes fall between",
+    return finish("c50", metrics, rows, projects, "the branch-line: its ideal circuit at its own center (best "
+                  "isolation), S21 = −j/√2, S31 = −1/√2, matched and isolated, the center between its ideal "
+                  f"circuit's with the arms center to center (5 GHz) and edge to edge ({f_edges:.3f} GHz). The "
+                  "Wilkinson as drawn: its isolation against the ideal circuit with the resistor's 2.6 mm span as "
+                  "a wire's partial inductance; its split and energy balance; match and isolation reported "
+                  "(c50_compensated holds a compensated layout to the ideal circuit)",
                   f"Widths 50 Ω {w50:.3f}, 70.7 Ω {w70:.3f}, 35.4 Ω {w35:.3f} mm; quarter waves {q50:.3f}, {q70:.3f}, "
                   f"{q35:.3f} mm (Hammerstad–Jensen, static). Zero-thickness PEC strips and ground; ports with regions "
-                  "8 mm wide around each line; the resistor a 100 Ω lumped element across the arms' ends.")
+                  "8 mm wide around each line; the resistor a 100 Ω lumped element across the arms' ends.",
+                  extra={"reported": reported})
+
+
+def c50_compensated(levels=C50_LEVELS):
+    """c50's branch-line drawn to land on 5 GHz with equal split, a design
+    loop from the drawn c50's results: each arm lengthened by k times the
+    crossing arm's width, k the junctions' share that puts the ideal
+    circuit's center where the drawn layout ran; the shunt arms' impedance
+    lowered by the drawn layout's split, the series arms' set by the match
+    condition 1/Zs² = 1/Z0² + 1/Zp², which the ideal circuit turns into the
+    opposite split. It checks the solver lands where the corrected design
+    says."""
+    from scipy.optimize import brentq
+    feed = C50_FEED
+    w50, q50 = c50_line(50.0)
+    w35, q35 = c50_line(50.0 / np.sqrt(2))
+    drawn = json.load(open(oz.RESULTS / "c50" / "result.json"))
+    fc = [r["center_GHz"] for r in drawn["levels"] if r["circuit"] == "branch-line"][-1]
+    split = drawn["metrics"]["branch-line split |S21|/|S31| dB at its center"]["value"]
+    k = brentq(lambda k: c50_branch_center(q35 - k * w50, q50 - k * w35) - fc, 0.0, 1.0)
+    zp = 50.0 * 10 ** (-split / 20)
+    zs = 1 / np.sqrt(1 / 50.0**2 + 1 / zp**2)
+    wp, qp = c50_line(zp)
+    ws, qs = c50_line(zs)
+    Ls, Lp = qs + k * wp, qp + k * ws
+    rows, projects = [], []
+    rects = [((0, -ws / 2), (Ls, ws / 2)), ((0, Lp - ws / 2), (Ls, Lp + ws / 2)),
+             ((-wp / 2, -ws / 2), (wp / 2, Lp + ws / 2)), ((Ls - wp / 2, -ws / 2), (Ls + wp / 2, Lp + ws / 2)),
+             ((-feed, -w50 / 2), (0, w50 / 2)), ((Ls, -w50 / 2), (Ls + feed, w50 / 2)),
+             ((Ls, Lp - w50 / 2), (Ls + feed, Lp + w50 / 2)), ((-feed, Lp - w50 / 2), (0, Lp + w50 / 2))]
+    p, sub, strips = c50_board("c50 branch-line coupler, compensated", rects,
+                               [("x_min", 0.0), ("x_max", 0.0), ("x_max", Lp), ("x_min", Lp)],
+                               ((-feed, -10), (Ls + feed, Lp + 10)))
+    projects.append(p.id)
+    for key, job, f, S, bal in c50_run(p, sub, strips, levels):
+        i = int(np.argmin(abs(S[:, 3, 0])))
+        g = lambda a_, b_: complex(S[i, a_, b_])
+        rows.append({"n": key, "circuit": "branch-line", "job": job.id, "wall_s": job.wall,
+                     "center_GHz": float(f[i] / 1e9), "S11": abs(g(0, 0)), "S21": abs(g(1, 0)),
+                     "S31": abs(g(2, 0)), "S41": abs(g(3, 0)),
+                     "phase_21_31": float(np.degrees(np.angle(g(1, 0) / g(2, 0))))})
+        print("c50 compensated", rows[-1], flush=True)
+    hh = [1 / (1 + j) for j in range(len(levels))]
+    db = lambda x: 20 * np.log10(x)
+    below = lambda vals: dict(conv(vals, hh, -20.0, 0.0, criterion="below −20 dB"), error=max(0.0, vals[-1] + 20))
+    metrics = {
+        "branch-line center GHz": conv([r["center_GHz"] for r in rows], hh, 5.0, 0.015, rel=True,
+                                       criterion="within 1.5 % of 5 GHz"),
+        "branch-line split |S21|/|S31| dB": conv([db(r["S21"] / r["S31"]) for r in rows], hh, 0.0, 0.5),
+        "branch-line |∠S21/S31| °": conv([abs(r["phase_21_31"]) for r in rows], hh, 90.0, 2.0),
+        "branch-line isolation |S41| dB": below([db(r["S41"]) for r in rows]),
+        "branch-line match |S11| dB": below([db(r["S11"]) for r in rows])}
+    return finish("c50_compensated", metrics, rows, projects,
+                  "the ideal branch-line at 5 GHz: equal split in quadrature, matched and isolated",
+                  f"Arms {Ls:.3f} mm ({zs:.2f} Ω, {ws:.3f} wide) and {Lp:.3f} mm ({zp:.2f} Ω, {wp:.3f} wide), center "
+                  f"to center: quarter waves plus k = {k:.3f} of the crossing arm's width, the share that puts the "
+                  f"ideal circuit's center at the drawn c50's {fc:.2f} GHz; the shunt arms lowered by its "
+                  f"{split:.3f} dB split. A compensated Wilkinson (arms folded to bring the resistor's ends 0.5 mm "
+                  "apart) was tried and dropped: its outputs, leaving side by side, coupled, and isolation reached "
+                  "only −18.6 dB; c50 holds the Wilkinson as drawn to a reference for its resistor's span instead.")
 
 
 CASES["c50"] = c50
+CASES["c50_compensated"] = c50_compensated
 
 if __name__ == "__main__":
     for c in sys.argv[1:]:

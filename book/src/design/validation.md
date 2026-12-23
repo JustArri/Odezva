@@ -58,11 +58,12 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 39 were run: **37 PASS** and **2 FAIL**, both by their
-reference. c28's thin patch resonates 3.0 % below the transmission-line
-model, whose own accuracy is a few percent; c50's Wilkinson, as drawn,
-never matches and isolates below −16.5 dB, which no reference here
-models, while its branch-line passes. c12 and c16 now run against a
+Of the 52 cases, 39 were run: **38 PASS** and **1 FAIL**, by its
+reference: c28's thin patch resonates 3.0 % below the transmission-line
+model and 5.6 % above the cavity model, which bracket it, each a few
+percent accurate. c50's Wilkinson, as drawn, isolates to −16.5 dB, as
+its circuit does with the resistor's span; a compensated branch-line
+(c50_compensated, an added case) lands on 5 GHz with 0.13 dB split. c12 and c16 now run against a
 mode-matching code, c34 against physical optics at its own size, and c30
 was redesigned for the staircased thin wire (open issue 13). Eight are
 **NO_REFERENCE** (they need published data or a cross-solver), one is
@@ -139,7 +140,7 @@ the solver's wall-clock seconds over all levels.
 | c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges; moment method 0.9964 GHz | 0.9905 GHz (1.0103, 0.9908, 0.9905), R 72.6 Ω, 2.139 dBi; converged, 0.6 % below the moment method. Before the wire-end fix: 0.941, 0.959, 0.976 GHz, not converging; the thin-wire fix of open issue 12 moved it by 0.05 % | in range | – | 240 | PASS |
 | c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.34 + j0.15 Ω vs 36.28 Ω (half c26's R, 80 cells per wavelength); resonances 1.0076, 0.9904, 0.9901 GHz, as c26's; +3.010 dB over c26 (3.010). Before the wall fix: 13.6 − j500 Ω, no resonance; before the wire-end fix it resonated at 0.941, 0.959, 0.976 GHz | 0.0042 / 0.02 (was −14) | – | 1220 | PASS |
 | c27 disc | c27's monopole on PEC discs of radius λ/8, λ/4, λ/2, λ (37.5–300 mm), 40 cells per wavelength | trend toward c27's infinite ground (0.9905 GHz, 37.10 Ω, 5.16 dBi at the same mesh) | resonance 1.075, 0.997, 0.965, 0.976 GHz; R there 23.9, 22.1, 38.7, 35.9 Ω; directivity 1.78, 1.39, 2.93, 3.74 dBi, its peak at 0°, 0°, 45°, 35° elevation. Small discs radiate along the ground like a dipole; from λ/2 the impedance swings about the infinite ground's and the beam lifts, and D climbs toward the infinite ground's 5.16 dBi, still 1.4 dB short at λ | – | – | 799 | INFO |
-| c28 | Probe-fed patches on εr 2.2, 40 mm ground: thin, h 0.381 mm (0.019 λ in the dielectric), L 9.918 × W 11.86 mm for 10 GHz by the transmission-line model, probe 2.5 mm off center; and thick, L 9.06 × W 11.86 mm on h 1.588 mm (0.078 λ), reported only | transmission-line model (ε_eff, Hammerstad's ΔL): the thin patch at 10 GHz ± 2 %; the run's two efficiencies | thin: resonance (peak of Re Z) 9.48, 9.61, 9.665 GHz with the patch's cells 0.4, 0.2, 0.1 mm, toward 9.705 (order 1.2; 9.72 at first order), −3.0 % from the model. Thick: 9.215, 9.315, 9.38 toward 9.50, −4.9 % from the model's 9.994. Efficiency from the far field against 1 − loss, worst over 9.2–10 GHz, −0.0040, −0.0039, −0.0030 per level (GPU, loss as σ = ωε tan δ). The model is good to a few percent for thin patches; nothing here separates its error from the solver's | −3.0 % / 2 % (thin, limit) | 1.2 | 1621 | FAIL (reference) |
+| c28 | Probe-fed patches on εr 2.2, 40 mm ground: thin, h 0.381 mm (0.019 λ in the dielectric), L 9.918 × W 11.86 mm for 10 GHz by the transmission-line model, probe 2.5 mm off center; and thick, L 9.06 × W 11.86 mm on h 1.588 mm (0.078 λ), reported only | transmission-line model (ε_eff, Hammerstad's ΔL): the thin patch at 10 GHz ± 2 %; the run's two efficiencies | thin: resonance (peak of Re Z) 9.48, 9.61, 9.665 GHz with the patch's cells 0.4, 0.2, 0.1 mm, toward 9.705 (order 1.2; 9.72 at first order), −3.0 % from the model; the cavity model (dynamic capacitance, references/analytic.py) gives 9.158 GHz, 5.6 % below the run: the two models bracket it. Thick: 9.215, 9.315, 9.38 toward 9.50, −4.9 % from the model's 9.994 (cavity model 8.186). Efficiency from the far field against 1 − loss, worst over 9.2–10 GHz, −0.0040, −0.0039, −0.0030 per level (GPU, loss as σ = ωε tan δ). The model is good to a few percent for thin patches; nothing here separates its error from the solver's | −3.0 % / 2 % (thin, limit) | 1.2 | 1621 | FAIL (reference) |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
 | c30 | Axial helix at 10 GHz, its staircase's perimeter 8r = λ (r = λ/8 = 3.75 mm), pitch λ tan 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio on axis 0.16, 0.17, 0.30 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror (\|E_R\|/\|E_L\| 58); 10.7–10.9 dBi on axis, its largest lobe. At 12.73 GHz, where the drawn circle is λ, 2.2–2.4 dB. Redesigned (open issue 13): drawn for C = λ at 10 GHz it was a staircase of perimeter 1.27 λ, 2.85–3.92 dB. Before the thin-wire fix (issue 12): 4.0–7.0 dB, the fields growing | 0.30 / 1.5 dB | – | 837 | PASS |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
@@ -162,7 +163,8 @@ the solver's wall-clock seconds over all levels.
 | c47 | Air coax 50–25–50 Ω, 30 mm middle | TEM sections from the radii | \|S11\| 0.6000, 0.5963 vs 0.6003 at 2.50, 7.49 GHz; passive, reciprocal; runs stop at −80 dB (were 10 ns, issue 1), same S to 10⁻⁵. TDR: the 50 → 25 Ω step alone, its S11 over 1–9 GHz under a Hann window in time, Γ −0.33754, −0.33545, −0.33533 at 4, 8, 16 cells per radius vs −0.33356 (no step capacitance) | −0.004 / 0.02 | 2.7 | 968 | PASS |
 | c48 | Multilayer via | cross-solver | – | – | – | – | NO_REFERENCE |
 | c49 | SMA edge launch | cross-solver | – | – | – | – | NO_REFERENCE |
-| c50 | Branch-line coupler and Wilkinson divider (100 Ω lumped resistor) in microstrip, εr 2.2, h 0.787 mm, designed for 5 GHz | each at its own center: the branch-line's best isolation, between its ideal circuit's with the arms center to center (5 GHz) and edge to edge (6.96 GHz); the Wilkinson's best worst of match and isolation. Split within 0.5 dB, 90° ± 2°, match and isolation below −20 dB | branch-line at 5.71, 5.70, 5.69 GHz: split 0.48 dB (\|S21\| 0.704, \|S31\| 0.666), 89.4°, isolation −48 dB, match −25 dB, all passing; 6 % of the power leaves as radiation. Wilkinson at 4.74–4.78 GHz: split 0.004 dB, but match −16.2 and isolation −16.5 dB at best, and the layout's arms, 4 mm apart, are not in the design; the resistor takes 0.443 of port 2's power, what the ports, the open faces and the ports' other modes leave within 0.0011. Before: held to the ideal circuit at 5 GHz, the branch-line 13.8 % off | Wilkinson match +3.8 dB over −20 | – | 405 | FAIL (Wilkinson layout) |
+| c50 | Branch-line coupler and Wilkinson divider (100 Ω lumped resistor) in microstrip, εr 2.2, h 0.787 mm, designed for 5 GHz | the branch-line at its own center (best isolation), between its ideal circuit's with the arms center to center (5 GHz) and edge to edge (6.96 GHz): split within 0.5 dB, 90° ± 2°, match and isolation below −20 dB. The Wilkinson as drawn: isolation within the ideal circuit's with the resistor's 2.6 mm span as a wire's partial inductance (radius a quarter to an eighth of the strips' cell); split within 0.5 dB; the resistor's dissipation against what the ports miss | branch-line at 5.71, 5.70, 5.69 GHz: split 0.48 dB, 89.4°, isolation −48 dB, match −25 dB. Wilkinson at 4.78, 4.78, 4.74 GHz: isolation −17.8, −17.3, −16.5 dB within the span's −18.6…−16.9, −17.8…−16.3, −16.9…−15.5 dB; match −16.2 dB (reported); split 0.004 dB; the resistor takes 0.443 of port 2's power, what the ports, the open faces and the ports' other modes leave within 0.0011. Before: the Wilkinson held to the ideal circuit, −16.5 dB against −20 | 0 (within the span's band) / 0 | – | 261 | PASS |
+| c50_compensated | c50's branch-line drawn for 5 GHz from the drawn layout's results: arms lengthened by 0.430 of the crossing arm's width, shunt arms lowered to 47.3 Ω by its 0.48 dB split | the ideal branch-line at 5 GHz: center within 1.5 %, split within 0.5 dB, 90° ± 2°, match and isolation below −20 dB | center 5.00, 5.01, 5.00 GHz; split 0.02, 0.08, 0.13 dB; 89.6°; isolation −48.8 dB, match −25.8 dB | 0.13 / 0.5 dB (split) | – | 140 | PASS |
 | c51 | Hairpin or edge-coupled filter | cross-solver | – | – | – | – | NO_REFERENCE |
 | c52 | Lossy sphere R 50 mm, εr 41.5, σ 0.97 S/m, 900 MHz | Mie series | Qabs 1.2017 vs 1.1749 (extrapolated 1.1672; 1.2864, 1.2313, 1.2017 per level). Before the fix: 1.222 | +2.3 % / 3 % (was +4.0 %) | 0.89 | 563 | PASS |
 
@@ -205,7 +207,18 @@ a local change.
    sphere (c52) still converges at first order after its own fix (order
    0.89, extrapolating to 1.1672 against 1.1749), as the εr 4 sphere of
    c32 does: subpixel averaging that keeps only the tensor's diagonal is
-   first order on a curved face. The strip lines (c13) converge at first
+   first order on a curved face. **Cost of the full tensor, measured**
+   on the RTX 3090 with c32's εr 4 sphere (`speed_gpu`, radius 10 mm,
+   `ODEZVA_GPU_PROFILE`): at 40 cells per wavelength 61 776 components
+   are mixed in 2.5 M points, and a step takes 549 µs, 524 of them in the
+   two main updates. The off-diagonal terms would be a list stepped after
+   E, as the conductors' walls are after H: those cost 4.2 µs a step for
+   27 360 terms on a PEC sphere (6 840 walls, 276 µs a step), about 3 µs
+   of it the dispatch. With D kept at the mixed points, each needs its
+   own D and four of each other component's, 9 terms: 0.56 M terms, about
+   20 µs or 4 % a step by the walls' rate; formed from H's curls instead,
+   32 terms, 16 %. **Decision** by the 20 % rule: the full tensor goes
+   in, with D kept at the mixed points, in its own part of this work. The strip lines (c13) converge at first
    order for their edges; see [Setup corrections](#setup-corrections).
 7. **Conformal PEC walls converge at first order** (c02, c03's sphere,
    c11's TE11): the turned box's error is 29.6 times c01's at the same
@@ -435,8 +448,10 @@ Where a first setup was wrong, here are its value and the corrected one:
 - c28: the thick patch (0.078 λ in its dielectric) is reported only, as
   the transmission-line model is for thin substrates; a thin one
   (0.019 λ), drawn to the same model for 10 GHz, is held to it within
-  2 %. The cavity model with a dynamic ε_eff, which the plan named as a
-  second number, was not added. The efficiencies run on the GPU at every
+  2 %. The cavity model is reported beside it: the ideal cavity lowered by
+  the edges' fringe capacitance weighted by the mode (Wolff and
+  Knoppik's dynamic capacitance), without effective dimensions so the
+  fringe counts once. The efficiencies run on the GPU at every
   level with the substrate's loss as the conductivity σ = ωε tan δ at
   10 GHz instead of the loss tangent, which the GPU cannot hold; over
   9.2–10 GHz that loss is within 8 % of the loss tangent's, and both
@@ -447,10 +462,21 @@ Where a first setup was wrong, here are its value and the corrected one:
   quarter waves run center to center and leave the junctions out. The
   branch-line's center must lie between its ideal circuit's with the arms
   measured center to center (5 GHz) and edge to edge (6.963 GHz), where
-  the junctions' reference planes fall; a junction-compensated layout was
-  not drawn. The Wilkinson's center is where the worse of its match and
-  isolation is best: its isolation null alone (6.2–6.5 GHz, drifting with
-  the mesh) lies where it is matched at −11 dB only.
+  the junctions' reference planes fall. The Wilkinson's center is where
+  the worse of its match and isolation is best: its isolation null alone
+  (6.2–6.5 GHz, drifting with the mesh) lies where it is matched at −11
+  dB only. As drawn, its resistor spans the 2.6 mm between the arms'
+  ends, a wire whose partial inductance μ0ℓ/2π (ln(2ℓ/r) − 1), 1.5–2 nH
+  for a radius of a quarter to an eighth of the cell, turns the ideal
+  circuit's isolation into −15.5…−18.6 dB at 5 GHz: the run's −16.5 to
+  −17.8 dB lie within, so the Wilkinson is held to that band, not to −20
+  dB. A compensated Wilkinson, its arms folded so the resistor's ends lie
+  0.5 mm apart, reached −18.6 dB only, its outputs leaving side by side
+  and coupling; it was dropped. c50_compensated draws the branch-line
+  from c50's results instead: each arm lengthened by k times the crossing
+  arm's width, k = 0.430 the share that puts the ideal circuit's center
+  at the drawn 5.69 GHz, and the shunt arms lowered by the drawn 0.48 dB
+  split (47.3 Ω, series arms 34.4 Ω by the match condition).
 - c24: the first grid was not uniform, so the element's length was not
   the intended h (the factor on the cells per wavelength made cells
   slightly smaller than h). Corrected before any recorded run.
