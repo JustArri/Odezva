@@ -325,8 +325,34 @@ a local change.
     the outer tenth of the plane's nodes, not of its width, so a grid
     graded fine around the strip reaches further into the air there.
     Every other case's ports were checked by short runs of their saved
-    projects: none warns. Whether to count by width, or to widen the
-    branch-line's feeds apart, is open.
+    projects: none warns. **Fixed** (2026-12-23): the share is now of the
+    outer tenth of the plane's width, not of its nodes
+    ([pitfall](pitfalls.md#a-port-warning-that-counted-its-planes-outer-tenth-by-nodes)).
+16. **c50's branch-line, as drawn, splits by 0.53 dB and converging.**
+    Its split at its own center rises with the mesh and settles: 0.40,
+    0.43, 0.51 and 0.53 dB at 0.4, 0.3, 0.2 and 0.15 mm strips, past the
+    0.5 dB the case allows. What was ruled out:
+    - The ports: widened from ±4 to ±5.2 mm they moved it by 0.03 dB.
+      Stepping the feeds 6 mm apart through mitered bends, so the regions
+      could reach ±7 mm, changed the coupler instead (center 5.95 GHz,
+      isolation −33 dB, split −0.2 dB): the bends 3 mm from the
+      junctions are part of the circuit.
+    - The domain: air from h + 8 to h + 20 mm and the sides from 10 to
+      25 mm past the strips leave the split within 0.01 dB and the power
+      the ports get at 0.956.
+    - The junctions' reference planes: the ideal circuit with each arm
+      anywhere between center to center and edge to edge splits by −0.67
+      to 0 dB at its own center, the other way.
+    What is in it: the ports get 0.956 of the power; 2.8 % leaves through
+    the open faces and 1.7 % reaches the far ports in other modes,
+    whatever the box, almost all of it off the path to port 3 (|S21|²
+    0.505, |S31|² 0.449). Shielded on its sides and top it still splits
+    by 0.42 dB, so the junctions' own reactance, which the ideal circuit
+    leaves out, carries much of it: its equal split lies at 5.50 GHz,
+    its best isolation at 5.70. The ideal circuit cannot judge this
+    split to 0.5 dB; c50_compensated, drawn from it, splits by 0.11 dB.
+    Whether to report c50's split instead of judging it, or to judge it
+    against a circuit with T-junction models, is open.
 
 ## Bugs found and fixed
 
