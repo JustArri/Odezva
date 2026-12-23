@@ -85,10 +85,36 @@ pub(super) struct Wall {
     pub terms: Vec<(Component, usize, f64)>,
     /// What the curl is multiplied by, after the wall's resistance.
     pub b: f64,
-    /// The face's open share, as the update counts it.
+    /// The face's open share, as the update counts it: with what it
+    /// borrows.
     pub open: f64,
+    /// The neighbors it borrows area from.
+    pub borrowed: Vec<Borrow>,
     pub surface: Option<Surface>,
 }
+
+/// A neighbor a face borrows area from, by axis and step (±1): the share
+/// β of the neighbor's open area it takes, and that share of the
+/// neighbor's circulation over its own area, the curl's weight on it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Borrow {
+    pub axis: usize,
+    pub step: isize,
+    pub beta: f64,
+    pub share: f64,
+}
+
+/// An E point's part of the update from the faces' borrowing: E takes
+/// b Σ weight · H, H by component and index, with b its medium's.
+#[derive(Debug, Clone)]
+pub(super) struct Lent {
+    pub component: Component,
+    pub index: usize,
+    pub terms: Vec<(Component, usize, f64)>,
+}
+
+/// The most of its open area a face lends to faces beside it.
+const MOST_LENT: f64 = 0.5;
 
 /// The walls' state from step to step.
 #[derive(Debug, Clone, Default)]
@@ -108,6 +134,8 @@ pub(super) struct WallState {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Walls {
     pub list: Vec<Wall>,
+    /// The E points whose update the faces' borrowing adds to.
+    pub electric: Vec<Lent>,
     /// Indices into `list` of the walls with a surface, in order.
     surfaces: Vec<usize>,
     /// Each wall's index in `list`, by its H's place in the fields.
@@ -140,10 +168,15 @@ impl Walls {
         let geometry = Geometry::new(materials);
         // On the staircase a lossy metal's faces still carry its
         // impedance, at their whole area.
-        let (mut list, shares, cut_shares) = if conformal {
+        let (mut list, shares, cut_shares, lent) = if conformal {
             geometry.faces(space, MARGIN / (courant * courant))
         } else {
-            (geometry.staircase(space), HashMap::new(), HashMap::new())
+            (
+                geometry.staircase(space),
+                HashMap::new(),
+                HashMap::new(),
+                Vec::new(),
+            )
         };
         let wires = geometry.wires(space, joints)?;
         let size = space.layout.size();
@@ -215,6 +248,7 @@ impl Walls {
                             .collect(),
                         b: 0.0,
                         open: 1.0,
+                        borrowed: Vec::new(),
                         surface: None,
                     });
                 }
@@ -314,8 +348,30 @@ impl Walls {
                 }
             }
         }
+        // The lenders' E edges: b (H_s − H_n) weighted, merged per edge.
+        let mut electric: Vec<Lent> = Vec::new();
+        let mut electric_at: HashMap<usize, usize> = HashMap::new();
+        for (component, index, h, borrower, lender, weight) in lent {
+            let at = component.index() * size + index;
+            let k = *electric_at.entry(at).or_insert_with(|| {
+                electric.push(Lent {
+                    component,
+                    index,
+                    terms: Vec::new(),
+                });
+                electric.len() - 1
+            });
+            for (place, value) in [(borrower, weight), (lender, -weight)] {
+                let terms = &mut electric[k].terms;
+                match terms.iter_mut().find(|term| term.0 == h && term.1 == place) {
+                    Some(term) => term.2 += value,
+                    None => terms.push((h, place, value)),
+                }
+            }
+        }
         Ok(Self {
             list,
+            electric,
             surfaces,
             places,
             shares,
@@ -363,6 +419,12 @@ impl Walls {
         self.at(component, index).map_or(1.0, |wall| wall.open)
     }
 
+    /// The neighbors a wall at an H point borrows area from (see
+    /// [`Wall::borrowed`]).
+    pub fn borrowed(&self, component: Component, index: usize) -> &[Borrow] {
+        self.at(component, index).map_or(&[], |wall| &wall.borrowed)
+    }
+
     /// The walls with a surface, in the order of their state.
     pub fn surfaces(&self) -> impl Iterator<Item = &Wall> {
         self.surfaces.iter().map(|&k| &self.list[k])
@@ -386,6 +448,24 @@ impl Walls {
         for (last, &k) in state.last.iter_mut().zip(&self.surfaces) {
             let wall = &self.list[k];
             *last = fields.at(wall.component, wall.index);
+        }
+    }
+
+    /// Adds the borrowing faces' part of the E update, after the main loop.
+    /// Each E steps with its medium as the run has it: a point that some
+    /// later stage holds at 0 takes none.
+    pub fn apply_e(&self, space: &Space, fields: &mut Fields) {
+        for lent in &self.electric {
+            let b = space.entry(lent.component, lent.index).b;
+            if b == 0.0 {
+                continue;
+            }
+            let curl: f64 = lent
+                .terms
+                .iter()
+                .map(|&(component, index, weight)| weight * fields.at(component, index))
+                .sum();
+            fields.add_at(lent.component, lent.index, b * curl);
         }
     }
 
@@ -872,11 +952,14 @@ impl<'a> Geometry<'a> {
     ///
     /// A face's row of the update, by Gershgorin's bound, may not pass its
     /// uncut row by `limit` times, or the step would not hold. A face too
-    /// small for its open edges either takes less of the two edges that
-    /// run along it, where it is a strip whose other two edges' shares are
-    /// its area (so a guide's TEM mode keeps its speed, as those edges
-    /// carry none of it), or counts as larger. Every edge takes one share
-    /// in all its faces, which keeps the update's energy.
+    /// small for its open edges borrows area from its neighbors: its H
+    /// stands for the circulation around itself and a share of theirs, so
+    /// much that its row keeps within the bound (Xiao, Ma and Li's
+    /// enlarged-cell technique). The neighbors' own updates do not change,
+    /// so no area is invented, which keeps the walls second order where a
+    /// floor on the area would not. Only where they cannot lend enough
+    /// does the face count as larger. Every edge takes one share in all
+    /// its faces.
     fn faces(&self, space: &Space, limit: f64) -> Faces {
         const REACH: f64 = 1.5;
         let size = space.layout.size();
@@ -935,168 +1018,410 @@ impl<'a> Geometry<'a> {
             }
             faces
         };
-        // The cap on each edge a strip caps, and the strip's conductor: an
-        // edge the cap closes on a face another object owns has none of its
-        // own, and the face beyond takes that one's surface.
-        let mut caps: HashMap<usize, (f64, Option<usize>)> = HashMap::new();
-        for cut in &cuts {
-            let weights = cut.edges.map(|edge| edge.weight.abs());
-            let uncut: f64 = weights.iter().sum();
-            let open: f64 = weights.iter().zip(cut.shares).map(|(w, s)| w * s).sum();
-            if cut.shares.iter().all(|&share| share == 0.0) {
-                continue;
-            }
-            let (area, inside) = self.area(&cut.face);
-            if open <= limit * uncut * area {
-                continue;
-            }
-            // Edges 0 and 1 run along w, 2 and 3 along v.
-            let strip = |a: usize, b: usize| {
-                (cut.shares[a] - area).abs() < 1e-9 && (cut.shares[b] - area).abs() < 1e-9
-            };
-            let along = if strip(0, 1) {
-                [2, 3]
-            } else if strip(2, 3) {
-                [0, 1]
-            } else {
-                continue;
-            };
-            let kept = uncut - weights[along[0]] - weights[along[1]];
-            let cap = area * (limit * uncut - kept) / (weights[along[0]] + weights[along[1]]);
-            for k in along {
-                let edge = &cut.edges[k];
-                // A face in the PML counts: the PML continues the face's
-                // walls (see `Space::hold_closed_edges`).
-                let all = faces_of(edge).len() == 4
-                    && faces_of(edge).iter().all(|&(component, q)| {
-                        self.visits(space, component, q, REACH)
-                            || self.face_at(space, component, q).is_none()
-                    });
-                if all && cut.shares[k] > cap {
-                    let entry = caps.entry(edge_place(edge)).or_insert((1.0, None));
-                    if cap < entry.0 {
-                        *entry = (cap, inside.or(entry.1));
-                    }
-                }
-            }
-        }
-        // The faces whose edges the caps took share no cut otherwise.
-        let mut known: std::collections::HashSet<usize> = cuts
-            .iter()
-            .map(|cut| place(cut.component, cut.index))
-            .collect();
-        let capped: Vec<Edge> = cuts
-            .iter()
-            .flat_map(|cut| cut.edges.iter())
-            .filter(|edge| caps.contains_key(&edge_place(edge)))
-            .cloned()
-            .collect();
-        for edge in capped {
-            for (component, q) in faces_of(&edge) {
-                if !known.insert(place(component, layout.at(q))) {
-                    continue;
-                }
-                if let Some((face, edges, _)) = self.face_at(space, component, q) {
-                    let shares = edges.map(|edge| self.open(edge.from, edge.to));
-                    cuts.push(Cut {
-                        component,
-                        index: layout.at(q),
-                        face,
-                        edges,
-                        shares,
-                    });
-                }
-            }
-        }
         // An edge on the PML's face also bounds faces in the PML, which
         // step it whole, as Yee's grid does: here it is stepped whole too,
         // its medium carrying its share (ε Δ/ℓ), and the PML goes on with
         // the face's media (`Space::hold_closed_edges`). Weighed apart by
         // its faces, the update would grow.
+        // E points of dispersive or varying media, whose own update the
+        // borrowed terms cannot join.
+        let sites: HashSet<usize> = space
+            .sites
+            .iter()
+            .enumerate()
+            .flat_map(|(c, sites)| sites.iter().map(move |site| c * size + site.index))
+            .collect();
         let on_pml = |edge: &Edge| {
             faces_of(edge)
                 .iter()
                 .any(|&(component, q)| self.face_at(space, component, q).is_none())
         };
-        let mut cut_shares = HashMap::new();
-        let mut walls = Vec::new();
-        let mut taken = HashMap::new();
-        for cut in cuts {
-            let Cut {
-                component,
-                index,
-                face,
-                edges,
-                shares: found,
-            } = cut;
-            let shares: [f64; 4] = std::array::from_fn(|k| {
-                let edge = &edges[k];
-                found[k].min(caps.get(&edge_place(edge)).map_or(1.0, |&(cap, _)| cap))
-            });
-            let stepped: [f64; 4] = std::array::from_fn(|k| {
-                let edge = &edges[k];
-                if shares[k] > 0.0 && shares[k] < 1.0 && on_pml(edge) {
-                    cut_shares.insert(place(edge.component, edge.index), shares[k]);
-                    1.0
+        struct Prepared {
+            component: Component,
+            index: usize,
+            face: Face,
+            edges: [Edge; 4],
+            shares: [f64; 4],
+            stepped: [f64; 4],
+            area: f64,
+            inside: Option<usize>,
+        }
+        // The faces are planned twice where strips need caps: first with
+        // the edges' own shares, then with the caps the first plan found.
+        let mut caps: HashMap<usize, (f64, Option<usize>)> = HashMap::new();
+        let mut first = true;
+        loop {
+            let mut new_caps: HashMap<usize, (f64, Option<usize>)> = HashMap::new();
+            let mut cut_shares = HashMap::new();
+            let mut taken = HashMap::new();
+            let mut prepared = Vec::new();
+            for cut in &cuts {
+                let Cut {
+                    component,
+                    index,
+                    ref face,
+                    ref edges,
+                    shares: found,
+                } = *cut;
+                let (face, edges) = (face.clone(), *edges);
+                let shares: [f64; 4] = std::array::from_fn(|k| {
+                    found[k].min(
+                        caps.get(&edge_place(&edges[k]))
+                            .map_or(1.0, |&(cap, _)| cap),
+                    )
+                });
+                let stepped: [f64; 4] = std::array::from_fn(|k| {
+                    let edge = &edges[k];
+                    if shares[k] > 0.0 && shares[k] < 1.0 && on_pml(edge) {
+                        cut_shares.insert(place(edge.component, edge.index), shares[k]);
+                        1.0
+                    } else {
+                        shares[k]
+                    }
+                });
+                for (edge, &share) in edges.iter().zip(&stepped) {
+                    if share < 1.0 {
+                        taken.insert(place(edge.component, edge.index), share);
+                    }
+                }
+                if shares.iter().all(|&share| share == 1.0) || shares.iter().all(|&s| s == 0.0) {
+                    continue;
+                }
+                let (area, inside) = self.area(&face);
+                prepared.push(Prepared {
+                    component,
+                    index,
+                    face,
+                    edges,
+                    shares,
+                    stepped,
+                    area,
+                    inside,
+                });
+            }
+            let row = |edges: &[Edge; 4], stepped: &[f64; 4]| -> (f64, f64) {
+                let uncut: f64 = edges.iter().map(|edge| edge.weight.abs()).sum();
+                let cut: f64 = edges
+                    .iter()
+                    .zip(stepped)
+                    .map(|(edge, share)| share * edge.weight.abs())
+                    .sum();
+                (cut, uncut)
+            };
+            let small = |cut: &Prepared| {
+                let (open, uncut) = row(&cut.edges, &cut.shares);
+                open > limit * uncut * cut.area
+            };
+            let by_place: HashMap<usize, usize> = prepared
+                .iter()
+                .enumerate()
+                .map(|(k, cut)| (place(cut.component, cut.index), k))
+                .collect();
+            // A face's neighbor across its edge k: its edges, their shares and
+            // as the update steps them, its open area and its area, m²; none
+            // past the grid, in the PML or where it borrows itself.
+            type Neighbor = ([Edge; 4], [f64; 4], [f64; 4], f64, f64, usize);
+            let neighbor = |cut: &Prepared, k: usize| -> Option<Neighbor> {
+                let axis = if k < 2 { cut.face.v } else { cut.face.w };
+                let mut q: [usize; 3] =
+                    std::array::from_fn(|a| cut.index / strides[a] % layout.s[a]);
+                q[axis] = if k.is_multiple_of(2) {
+                    q[axis].checked_sub(1)?
                 } else {
-                    shares[k]
+                    q[axis] + 1
+                };
+                if q[axis] < 1 || q[axis] >= space.lines[axis].len() {
+                    return None;
                 }
-            });
-            for (edge, &share) in edges.iter().zip(&stepped) {
-                if share < 1.0 {
-                    taken.insert(place(edge.component, edge.index), share);
+                let at = layout.at(q);
+                let size_of =
+                    |face: &Face| (face.v_span.1 - face.v_span.0) * (face.w_span.1 - face.w_span.0);
+                match by_place.get(&place(cut.component, at)) {
+                    Some(&n) => {
+                        let other = &prepared[n];
+                        (!small(other) && other.area > 0.0).then(|| {
+                            let size = size_of(&other.face);
+                            (
+                                other.edges,
+                                other.shares,
+                                other.stepped,
+                                other.area,
+                                size,
+                                at,
+                            )
+                        })
+                    }
+                    None => {
+                        let (face, edges, _) = self.face_at(space, cut.component, q)?;
+                        let shares = edges.map(|edge| self.open(edge.from, edge.to));
+                        shares
+                            .iter()
+                            .all(|&share| share == 1.0)
+                            .then(|| (edges, [1.0; 4], [1.0; 4], 1.0, size_of(&face), at))
+                    }
                 }
-            }
-            if shares.iter().all(|&share| share == 1.0) || shares.iter().all(|&s| s == 0.0) {
-                continue;
-            }
-            let (area, inside) = self.area(&face);
-            // A wall on a face's edge leaves no conductor inside it.
-            let conductor = inside
-                .or_else(|| {
+            };
+            // What each face has lent, by its place; and the E edges' parts.
+            let mut lent_of: HashMap<usize, f64> = HashMap::new();
+            let mut lending: Vec<(Component, usize, Component, usize, usize, f64)> = Vec::new();
+            let mut walls = Vec::new();
+            for cut in &prepared {
+                let Prepared {
+                    component,
+                    index,
+                    ref face,
+                    ref edges,
+                    shares,
+                    stepped,
+                    area,
+                    inside,
+                } = *cut;
+                // A wall on a face's edge leaves no conductor inside it.
+                let conductor = inside
+                    .or_else(|| {
+                        edges
+                            .iter()
+                            .zip(shares)
+                            .filter(|&(_, share)| share < 1.0)
+                            .find_map(|(edge, _)| self.along(edge.from, edge.to))
+                    })
+                    .or_else(|| edges.iter().find_map(|edge| caps.get(&edge_place(edge))?.1));
+                // The edges' E lie in the medium outside, alike; the copies on
+                // a periodic axis' last node are not stepped.
+                // Borrowing goes by the edges' shares, so a face on the PML's,
+                // whose edges there are stepped whole, borrows as the faces
+                // behind it do; the update takes the stepped ones.
+                let (_, uncut) = row(edges, &shares);
+                let bound = limit * uncut;
+                let list = |edges: &[Edge; 4], shares: [f64; 4]| -> Vec<(Component, usize, f64)> {
                     edges
                         .iter()
-                        .zip(found)
-                        .filter(|&(_, share)| share < 1.0)
-                        .find_map(|(edge, _)| self.along(edge.from, edge.to))
-                })
-                .or_else(|| edges.iter().find_map(|edge| caps.get(&edge_place(edge))?.1));
-            // The edges' E lie in the medium outside, alike; the copies on
-            // a periodic axis' last node are not stepped.
-            let uncut: f64 = edges.iter().map(|edge| edge.weight.abs()).sum();
-            let cut: f64 = edges
-                .iter()
-                .zip(shares)
-                .map(|(edge, share)| share * edge.weight.abs())
-                .sum();
-            let open = area.max(cut / (limit * uncut)).min(1.0);
-            let terms = edges
-                .iter()
-                .zip(stepped)
-                .map(|(edge, share)| (edge.component, edge.index, edge.weight * share / open))
-                .collect();
-            // The wall closes the open part's boundary: its length is what
-            // the edges' open lengths, as capped, leave unbalanced.
-            let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
-            let mut length = ((shares[1] - shares[0]) * hw).hypot((shares[3] - shares[2]) * hv);
-            let surface = self.surface(conductor, 0.0, 0.0).map(|surface| {
-                length *= self.tilt(&face);
-                Surface {
-                    weight: length / (open * hv * hw),
-                    length,
-                    ..surface
+                        .zip(shares)
+                        .map(|(edge, share)| (edge.component, edge.index, edge.weight * share))
+                        .collect()
+                };
+                let mut terms = list(edges, shares);
+                let mut update = list(edges, stepped);
+                let mut open = area;
+                let mut borrowed = Vec::new();
+                let sum = |terms: &[(Component, usize, f64)]| -> f64 {
+                    terms.iter().map(|term| term.2.abs()).sum()
+                };
+                let merged = |terms: &[(Component, usize, f64)],
+                              other: &[(Component, usize, f64)],
+                              factor: f64| {
+                    let mut merged = terms.to_vec();
+                    for &(component, index, weight) in other {
+                        match merged
+                            .iter_mut()
+                            .find(|term| term.0 == component && term.1 == index)
+                        {
+                            Some(term) => term.2 += factor * weight,
+                            None => merged.push((component, index, factor * weight)),
+                        }
+                    }
+                    merged
+                };
+                if sum(&terms) > bound * open {
+                    // Too small for its open edges: the face borrows area from
+                    // its neighbors, its H standing for the circulation around
+                    // the face and that share of theirs (the enlarged-cell
+                    // technique). A strip borrows none: its H would mix with
+                    // its neighbors' across the wall's run, which a guide's
+                    // TEM and TE modes carry, while the caps below take only
+                    // the edges along the run, which carry none of them.
+                    let strip = |a: usize, b: usize| {
+                        (shares[a] - area).abs() < 1e-9 && (shares[b] - area).abs() < 1e-9
+                    };
+                    let mut order: Vec<usize> = if strip(2, 3) || strip(0, 1) {
+                        Vec::new()
+                    } else {
+                        vec![0, 1, 2, 3]
+                    };
+                    order.retain(|&k| shares[k] > 0.0);
+                    order.sort_by(|&a, &b| shares[b].total_cmp(&shares[a]));
+                    let own = (face.v_span.1 - face.v_span.0) * (face.w_span.1 - face.w_span.0);
+                    for k in order {
+                        if sum(&terms) <= bound * open {
+                            break;
+                        }
+                        let Some((other, other_shares, other_stepped, other_area, size, at)) =
+                            neighbor(cut, k)
+                        else {
+                            continue;
+                        };
+                        let most =
+                            MOST_LENT - lent_of.get(&place(component, at)).copied().unwrap_or(0.0);
+                        if most <= 0.0 {
+                            continue;
+                        }
+                        // A face on the PML's face neither borrows nor lends, as faces
+                        // in the PML do not: their E edges step in the PML,
+                        // which the borrowing faces' part of the update does
+                        // not follow, and the fields there grew.
+                        let all_on = |list: &[Edge]| list.iter().all(&on_pml);
+                        if all_on(edges)
+                            || all_on(&other)
+                            || other
+                                .iter()
+                                .any(|edge| sites.contains(&place(edge.component, edge.index)))
+                        {
+                            continue;
+                        }
+                        let ratio = size / own;
+                        let lent = list(&other, other_shares);
+                        let excess = |beta: f64| {
+                            sum(&merged(&terms, &lent, beta * ratio))
+                                - bound * (open + beta * ratio * other_area)
+                        };
+                        let beta = if excess(most) <= 0.0 {
+                            let (mut lo, mut hi) = (0.0, most);
+                            for _ in 0..50 {
+                                let mid = (lo + hi) / 2.0;
+                                if excess(mid) > 0.0 {
+                                    lo = mid;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            hi
+                        } else if excess(most) < excess(0.0) {
+                            most
+                        } else {
+                            continue;
+                        };
+                        terms = merged(&terms, &lent, beta * ratio);
+                        update = merged(&update, &list(&other, other_stepped), beta * ratio);
+                        open += beta * ratio * other_area;
+                        *lent_of.entry(place(component, at)).or_default() += beta;
+                        // Each of the lender's E edges sees β of the
+                        // borrower's H in place of as much of the lender's:
+                        // its row of the update's curl, transposed, so the
+                        // update keeps its energy, on the PML's face too,
+                        // where the PML has not begun.
+                        for (j, edge) in other.iter().enumerate() {
+                            let p: [usize; 3] =
+                                std::array::from_fn(|a| edge.index / strides[a] % layout.s[a]);
+                            let across = if j < 2 { face.v } else { face.w };
+                            let dual = space.inverse[across][Lattice::Node.index()][p[across]];
+                            let weight = -edge.weight.signum() * dual * beta;
+                            lending.push((
+                                edge.component,
+                                edge.index,
+                                component,
+                                index,
+                                at,
+                                weight,
+                            ));
+                        }
+                        let step = if k % 2 == 0 { -1 } else { 1 };
+                        borrowed.push(Borrow {
+                            axis: if k < 2 { face.v } else { face.w },
+                            step,
+                            beta,
+                            share: beta * ratio,
+                        });
+                    }
+                    // A strip its neighbors cannot lend enough takes less of the
+                    // two edges that run along it, whose other two edges'
+                    // shares are its area (so a guide's TEM mode keeps its
+                    // speed, as those edges carry none of it); the faces are
+                    // then planned again.
+                    if first && sum(&terms) > bound * open {
+                        let along = if strip(0, 1) {
+                            Some([2, 3])
+                        } else if strip(2, 3) {
+                            Some([0, 1])
+                        } else {
+                            None
+                        };
+                        if let Some(along) = along {
+                            let weights = edges.map(|edge| edge.weight.abs());
+                            let kept = uncut - weights[along[0]] - weights[along[1]];
+                            let cap =
+                                area * (bound - kept) / (weights[along[0]] + weights[along[1]]);
+                            for k in along {
+                                let edge = &edges[k];
+                                // A face in the PML counts: the PML continues
+                                // the face's walls (`Space::hold_closed_edges`).
+                                let all = faces_of(edge).len() == 4
+                                    && faces_of(edge).iter().all(|&(component, q)| {
+                                        self.visits(space, component, q, REACH)
+                                            || self.face_at(space, component, q).is_none()
+                                    });
+                                if all && shares[k] > cap {
+                                    let entry =
+                                        new_caps.entry(edge_place(edge)).or_insert((1.0, None));
+                                    if cap < entry.0 {
+                                        *entry = (cap, inside.or(entry.1));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Past what the neighbors lend, it counts as larger.
+                    open = open.max(sum(&terms) / bound);
                 }
-            });
-            walls.push(Wall {
-                component,
-                index,
-                terms,
-                b: 0.0,
-                open,
-                surface,
-            });
+                let terms = update
+                    .into_iter()
+                    .map(|(component, index, weight)| (component, index, weight / open))
+                    .collect();
+                // The wall closes the open part's boundary: its length is what
+                // the edges' open lengths leave unbalanced.
+                let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
+                let mut length = ((shares[1] - shares[0]) * hw).hypot((shares[3] - shares[2]) * hv);
+                let surface = self.surface(conductor, 0.0, 0.0).map(|surface| {
+                    length *= self.tilt(face);
+                    Surface {
+                        weight: length / (open * hv * hw),
+                        length,
+                        ..surface
+                    }
+                });
+                walls.push(Wall {
+                    component,
+                    index,
+                    terms,
+                    b: 0.0,
+                    open,
+                    borrowed,
+                    surface,
+                });
+            }
+            if !first || new_caps.is_empty() {
+                return (walls, taken, cut_shares, lending);
+            }
+            // The faces whose edges the caps took share no cut otherwise.
+            let mut known: HashSet<usize> = cuts
+                .iter()
+                .map(|cut| place(cut.component, cut.index))
+                .collect();
+            let capped: Vec<Edge> = cuts
+                .iter()
+                .flat_map(|cut| cut.edges.iter())
+                .filter(|edge| new_caps.contains_key(&edge_place(edge)))
+                .cloned()
+                .collect();
+            for edge in capped {
+                for (component, q) in faces_of(&edge) {
+                    if !known.insert(place(component, layout.at(q))) {
+                        continue;
+                    }
+                    if let Some((face, edges, _)) = self.face_at(space, component, q) {
+                        let shares = edges.map(|edge| self.open(edge.from, edge.to));
+                        cuts.push(Cut {
+                            component,
+                            index: layout.at(q),
+                            face,
+                            edges,
+                            shares,
+                        });
+                    }
+                }
+            }
+            caps = new_caps;
+            first = false;
         }
-        (walls, taken, cut_shares)
     }
 
     /// On the staircase: the H faces next to a lossy metal, whose held
@@ -1131,6 +1456,7 @@ impl<'a> Geometry<'a> {
                     .collect(),
                 b: 0.0,
                 open: 1.0,
+                borrowed: Vec::new(),
                 surface: Some(Surface {
                     weight: length / (hv * hw),
                     length,
@@ -1143,7 +1469,12 @@ impl<'a> Geometry<'a> {
 
 /// The conformal walls, the open share of each E edge they cut as the
 /// update steps it, and as they cut it where the two differ, by its place.
-type Faces = (Vec<Wall>, HashMap<usize, f64>, HashMap<usize, f64>);
+type Faces = (
+    Vec<Wall>,
+    HashMap<usize, f64>,
+    HashMap<usize, f64>,
+    Vec<(Component, usize, Component, usize, usize, f64)>,
+);
 
 /// An E edge of an H face.
 #[derive(Debug, Clone, Copy)]

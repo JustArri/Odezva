@@ -24,6 +24,7 @@ const AH: u32 = {AH}u;
 const WAVES: u32 = {WAVES}u;
 const EW: u32 = {EW}u;
 const WALLS: u32 = {WALLS}u;
+const WALLS_H: u32 = {WALLS_H}u;
 const GE: u32 = {GE}u;
 const GH: u32 = {GH}u;
 // The general points' values per step after the waves' drives.
@@ -124,7 +125,8 @@ struct Record {
 @group(0) @binding(14) var<uniform> step: Step;
 // Conductors' walls: WALLS headers (target, first term, count, factor,
 // its surface's place in `lumped` or NONE, unused), then the terms (E,
-// weight).
+// weight). The first WALLS_H are H's; the rest the E points that faces
+// borrowing area add to, their terms H.
 @group(0) @binding(15) var<storage, read> walls: array<u32>;
 // The general points, E's then H's: 12 words each (target, first term,
 // term count, nonlinear, ε or μ, dt σ/2, ε₀χ⁽²⁾, ε₀χ⁽³⁾, and where its
@@ -211,7 +213,7 @@ fn update_e(
 @compute @workgroup_size(64)
 fn walls_h(@builtin(global_invocation_id) id: vec3<u32>) {
     let w = id.x;
-    if w >= WALLS {
+    if w >= WALLS_H {
         return;
     }
     let h = WALL_WORDS * w;
@@ -232,6 +234,24 @@ fn walls_h(@builtin(global_invocation_id) id: vec3<u32>) {
             memory += real(lumped[surface + 3u + 3u * t]) * real(lumped[currents + t]);
         }
         curl += real(lumped[surface + 1u]) * memory;
+    }
+    f[walls[h]] += bitcast<f32>(walls[h + 3u]) * curl;
+}
+
+// The E points around faces that lend area: their part of the update.
+@compute @workgroup_size(64)
+fn walls_e(@builtin(global_invocation_id) id: vec3<u32>) {
+    let w = WALLS_H + id.x;
+    if w >= WALLS {
+        return;
+    }
+    let h = WALL_WORDS * w;
+    let first = walls[h + 1u];
+    let count = walls[h + 2u];
+    var curl = 0.0;
+    for (var t = 0u; t < count; t++) {
+        let o = WALL_WORDS * WALLS + 2u * (first + t);
+        curl += bitcast<f32>(walls[o + 1u]) * f[walls[o]];
     }
     f[walls[h]] += bitcast<f32>(walls[h + 3u]) * curl;
 }

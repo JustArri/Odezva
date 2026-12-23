@@ -59,6 +59,15 @@ pub(super) struct Section {
     pub inverse_eps_n: Vec<f64>,
     /// 1/μ_n at each cell, a + cells[0] b.
     pub inverse_mu_n: Vec<f64>,
+    /// Faces that borrow area from their neighbors (the conductors'
+    /// enlarged cells, see [`super::walls`]): per tangential E, the points
+    /// whose H across it the H across this one borrows from, the share of
+    /// their circulation it takes over its own area and the share β of
+    /// their area; per cell, alike for H_n. Empty where none does. A face
+    /// borrows only from faces that do not. A lender's H keeps its update,
+    /// but its E see β of the borrower's H in place of as much of its own.
+    pub borrow: [Vec<Vec<(usize, f64, f64)>>; 2],
+    pub borrow_n: Vec<Vec<(usize, f64, f64)>>,
 }
 
 /// A mode of the plane at one frequency.
@@ -83,16 +92,25 @@ pub(super) struct Unknown {
 
 const FREE: usize = usize::MAX;
 
+/// A lender's row, the share it lends in all, and its borrowers' rows
+/// with their shares.
+type Restore = (usize, f64, Vec<(usize, f64)>);
+
 /// The plane's matrix, without its frequency.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Operator {
     pub unknowns: Vec<Unknown>,
     /// K without ω̃² ε: −Cᵀ μ_n⁻¹ C.
     curl: Sparse,
-    /// A without ω̃² μ ε: diag(μ) curl + D g.
+    /// A without ω̃² μ ε: Q⁻¹ curl + D g, Q⁻¹ diag(μ) but where faces
+    /// borrow.
     stiff: Sparse,
-    /// Per unknown: μ ε, ε and W.
+    /// Per unknown: μ ε, ε and W; and Q⁻¹ ε off its diagonal.
     mass: Vec<f64>,
+    lent: Sparse,
+    /// Per lending unknown: its row, the share it lends in all, and the
+    /// borrowers' rows with their shares: its H from K E's.
+    restore: Vec<Restore>,
     pub eps: Vec<f64>,
     pub area: Vec<f64>,
 }
@@ -115,6 +133,8 @@ impl Section {
             held: Default::default(),
             inverse_eps_n: Vec::new(),
             inverse_mu_n: Vec::new(),
+            borrow: Default::default(),
+            borrow_n: Vec::new(),
         }
     }
 
@@ -247,13 +267,11 @@ impl Operator {
             }
             form
         };
-        // X = μ_n⁻¹ C E at cell (a, b).
-        let x = |a: usize, b: usize| -> Form {
-            let mut form = Form::new();
-            let inverse = section.inverse_mu_n[a + section.cells[0] * b];
+        // C E at cell (a, b), times `factor`.
+        let c = |form: &mut Form, a: usize, b: usize, factor: f64| {
             let (ai, bi) = (a as isize, b as isize);
-            let du = inverse * section.cell_inverse[0][a];
-            let dv = inverse * section.cell_inverse[1][b];
+            let du = factor * section.cell_inverse[0][a];
+            let dv = factor * section.cell_inverse[1][b];
             for (k, value) in [
                 (e(1, section.node(0, ai + 1), Some(b)), du),
                 (e(1, Some(a), Some(b)), -du),
@@ -264,30 +282,100 @@ impl Operator {
                     form.push((k, value));
                 }
             }
+        };
+        // X = μ_n⁻¹ C E at cell (a, b), with what it borrows.
+        let x = |a: usize, b: usize| -> Form {
+            let mut form = Form::new();
+            let cell = a + section.cells[0] * b;
+            let inverse = section.inverse_mu_n[cell];
+            c(&mut form, a, b, inverse);
+            for &(other, share, _) in section.borrow_n.get(cell).map_or(&[][..], |list| &list[..]) {
+                c(
+                    &mut form,
+                    other % section.cells[0],
+                    other / section.cells[0],
+                    inverse * share,
+                );
+            }
             form
         };
         let add = |form: &mut Form, other: Form, factor: f64| {
             form.extend(other.into_iter().map(|(k, v)| (k, v * factor)));
         };
+        // The lenders, by cell and by tangential E, with each borrower and
+        // its β.
+        let mut lenders_n: Vec<Vec<(usize, f64)>> = vec![Vec::new(); section.borrow_n.len()];
+        for (cell, list) in section.borrow_n.iter().enumerate() {
+            for &(other, _, beta) in list {
+                lenders_n[other].push((cell, beta));
+            }
+        }
+        let lenders: [Vec<Vec<(usize, f64, f64)>>; 2] = std::array::from_fn(|component| {
+            let mut lenders = vec![Vec::new(); section.borrow[component].len()];
+            for (point, list) in section.borrow[component].iter().enumerate() {
+                for &(other, share, beta) in list {
+                    lenders[other].push((point, beta, share));
+                }
+            }
+            lenders
+        });
+        // H_n as the E around a cell see it: a lender's own less what it
+        // lent, and that share of its borrowers'.
+        let seen = |a: usize, b: usize| -> Form {
+            let cell = a + section.cells[0] * b;
+            let lent = lenders_n.get(cell).map_or(&[][..], |list| &list[..]);
+            if lent.is_empty() {
+                return x(a, b);
+            }
+            let total: f64 = lent.iter().map(|&(_, beta)| beta).sum();
+            let mut form = Form::new();
+            add(&mut form, x(a, b), 1.0 - total);
+            for &(other, beta) in lent {
+                add(
+                    &mut form,
+                    x(other % section.cells[0], other / section.cells[0]),
+                    beta,
+                );
+            }
+            form
+        };
+        // The curl a tangential E's row takes, whether or not it is an
+        // unknown: −D'_v X at node b for E_u, +D'_u X at node a for E_v.
+        let curl_of = |component: usize, a: usize, b: usize| -> Form {
+            let (ai, bi) = (a as isize, b as isize);
+            let mut form = Form::new();
+            if component == 0 {
+                let inverse = section.node_inverse[1][b];
+                if let Some(cell) = section.cell(1, bi) {
+                    add(&mut form, seen(a, cell), -inverse);
+                }
+                if let Some(cell) = section.cell(1, bi - 1) {
+                    add(&mut form, seen(a, cell), inverse);
+                }
+            } else {
+                let inverse = section.node_inverse[0][a];
+                if let Some(cell) = section.cell(0, ai) {
+                    add(&mut form, seen(cell, b), inverse);
+                }
+                if let Some(cell) = section.cell(0, ai - 1) {
+                    add(&mut form, seen(cell, b), -inverse);
+                }
+            }
+            form
+        };
         let mut curl = Sparse::new(n);
         let mut stiff = Sparse::new(n);
+        let mut lent = Sparse::new(n);
         let mut mass = vec![0.0; n];
         let mut eps = vec![0.0; n];
         let mut area = vec![0.0; n];
         for (row, unknown) in unknowns.iter().enumerate() {
             let (a, b) = (unknown.a, unknown.b);
             let (ai, bi) = (a as isize, b as isize);
-            let mut curl_form = Form::new();
+            let curl_form = curl_of(unknown.component, a, b);
             let mut gradient = Form::new();
             if unknown.component == 0 {
-                // −D'_v X at node b; D_u g across cell a.
-                let inverse = section.node_inverse[1][b];
-                if let Some(cell) = section.cell(1, bi) {
-                    add(&mut curl_form, x(a, cell), -inverse);
-                }
-                if let Some(cell) = section.cell(1, bi - 1) {
-                    add(&mut curl_form, x(a, cell), inverse);
-                }
+                // D_u g across cell a.
                 let du = section.cell_inverse[0][a];
                 if let Some(node) = section.node(0, ai + 1) {
                     add(&mut gradient, g(node, b), du);
@@ -295,14 +383,7 @@ impl Operator {
                 add(&mut gradient, g(a, b), -du);
                 area[row] = section.cell_length[0][a] * section.node_length[1][b];
             } else {
-                // +D'_u X at node a; D_v g across cell b.
-                let inverse = section.node_inverse[0][a];
-                if let Some(cell) = section.cell(0, ai) {
-                    add(&mut curl_form, x(cell, b), inverse);
-                }
-                if let Some(cell) = section.cell(0, ai - 1) {
-                    add(&mut curl_form, x(cell, b), -inverse);
-                }
+                // D_v g across cell b.
                 let dv = section.cell_inverse[1][b];
                 if let Some(node) = section.node(1, bi + 1) {
                     add(&mut gradient, g(a, node), dv);
@@ -310,24 +391,93 @@ impl Operator {
                 add(&mut gradient, g(a, b), -dv);
                 area[row] = section.node_length[0][a] * section.cell_length[1][b];
             }
-            let mu = section.mu[unknown.component][unknown.point];
-            eps[row] = section.eps[unknown.component][unknown.point];
-            mass[row] = mu * eps[row];
+            // κ² E = Q⁻¹ (ω̃² ε E + curl) + D g, Q mapping the plain
+            // curls of the H across the plane's E to that H as the E see
+            // it: Q = Pᵀ M⁻¹ P A, P what faces lend and borrow, M their
+            // masses μA, A their areas; Q⁻¹ = diag(μ) but where faces do.
+            let (c, p) = (unknown.component, unknown.point);
+            let mu = |j: usize| section.mu[c][j];
+            let mut q: Vec<(usize, f64)> = Vec::new();
+            let borrowed = section.borrow[c].get(p).map_or(&[][..], |list| &list[..]);
+            let lending = lenders[c].get(p).map_or(&[][..], |list| &list[..]);
+            if !borrowed.is_empty() {
+                let mut own = mu(p);
+                for &(lender, share, beta) in borrowed {
+                    let ratio = share / beta;
+                    let lent: f64 = lenders[c][lender].iter().map(|&(_, beta, _)| beta).sum();
+                    let held = mu(lender) / (1.0 - lent);
+                    own += beta * beta * ratio * held;
+                    q.push((lender, -beta * ratio * held));
+                    for &(other, other_beta, _) in &lenders[c][lender] {
+                        if other != p {
+                            q.push((other, beta * other_beta * ratio * held));
+                        }
+                    }
+                }
+                q.push((p, own));
+            } else if !lending.is_empty() {
+                let lent: f64 = lending.iter().map(|&(_, beta, _)| beta).sum();
+                let held = mu(p) / (1.0 - lent);
+                q.push((p, held));
+                for &(other, beta, _) in lending {
+                    q.push((other, -beta * held));
+                }
+            } else {
+                q.push((p, mu(p)));
+            }
+            eps[row] = section.eps[c][p];
             for &(k, value) in &curl_form {
                 curl.add(row, k, value);
-                stiff.add(row, k, mu * value);
+            }
+            let nu = section.extent(c).0;
+            for &(j, factor) in &q {
+                let (ja, jb) = (j % nu, j / nu);
+                let form = if j == p {
+                    curl_form.clone()
+                } else {
+                    curl_of(c, ja, jb)
+                };
+                for (k, value) in form {
+                    stiff.add(row, k, factor * value);
+                }
+                if j == p {
+                    mass[row] = factor * eps[row];
+                } else if let Some(k) = e(c, Some(ja), Some(jb)) {
+                    lent.add(row, k, factor * section.eps[c][j]);
+                }
             }
             for (k, value) in gradient {
                 stiff.add(row, k, value);
             }
         }
+        // K E gives the H across each E as the E see it; a lender's own
+        // takes its borrowers' back out.
+        let mut restore = Vec::new();
+        for (row, unknown) in unknowns.iter().enumerate() {
+            let lending = &lenders[unknown.component];
+            let Some(list) = lending.get(unknown.point).filter(|list| !list.is_empty()) else {
+                continue;
+            };
+            let lent: f64 = list.iter().map(|&(_, beta, _)| beta).sum();
+            let rows = list
+                .iter()
+                .filter_map(|&(other, beta, _)| {
+                    let k = index[unknown.component][other];
+                    (k != FREE).then_some((k, beta))
+                })
+                .collect();
+            restore.push((row, lent, rows));
+        }
         curl.compress();
         stiff.compress();
+        lent.compress();
         Self {
             unknowns,
             curl,
             stiff,
             mass,
+            lent,
+            restore,
             eps,
             area,
         }
@@ -347,6 +497,11 @@ impl Operator {
         let mut matrix = self.stiff.clone();
         for (k, &mass) in self.mass.iter().enumerate() {
             matrix.add(k, k, omega2 * mass);
+        }
+        for (k, row) in self.lent.rows.iter().enumerate() {
+            for &(column, value) in row {
+                matrix.add(k, column, omega2 * value);
+            }
         }
         matrix.compress();
         let mut modes: Vec<PlaneMode> = eigen::nearest(&matrix, top * (1.0 + 1e-3), count)
@@ -383,6 +538,11 @@ impl Operator {
         self.curl.apply(u, &mut out);
         for ((out, &eps), &u) in out.iter_mut().zip(&self.eps).zip(u) {
             *out += omega2 * eps * u;
+        }
+        let seen = out.clone();
+        for (row, lent, rows) in &self.restore {
+            let taken: f64 = rows.iter().map(|&(k, beta)| beta * seen[k]).sum();
+            out[*row] = (seen[*row] - taken) / (1.0 - lent);
         }
         out
     }
@@ -473,6 +633,8 @@ mod tests {
             held,
             inverse_eps_n,
             inverse_mu_n: vec![1.0 / MU_0; cells[0] * cells[1]],
+            borrow: Default::default(),
+            borrow_n: Vec::new(),
         }
     }
 

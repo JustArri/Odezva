@@ -1494,3 +1494,44 @@ bit. Guarded by `a_plane_waves_decay_is_measured_once_it_has_passed`;
 `bloch_periodic_runs_on_the_gpu_as_on_the_cpu` now lets the two stop a
 check or two apart.
 
+
+## Conformal walls that converged at first order
+
+**Symptom.** Conformal PEC walls converged at first order where Dey and
+Mittra's scheme is second order: the validation's turned box (`c02`)
+was 29.6 times further off than the straight one at the same cells, and
+a circular guide's TE11 from the port's mode solver was off by −0.87,
+−0.37, −0.25 % at 15, 30 and 60 cells per wavelength.
+
+**Cause.** A face too small for its edges counted as larger, its area
+raised until its row of the update fit the time step. That touched most
+cut faces, not only slivers, as a face a curved wall crosses keeps more
+of its edges than of its area, and moved the wall by an amount that
+shrank only as the cells did.
+
+**Fix.** Such a face borrows area from its neighbors in its plane (the
+enlarged-cell technique), and the lenders' E edges take the transpose
+of the borrowed terms, so the update keeps its energy and the global
+step. Strips along a conductor keep their caps instead, which a guide's
+modes do not feel. Four pitfalls on the way, each a growing field:
+
+- Merging a lender's terms per E edge by its index alone joined H_y's
+  and H_z's at the same index; the merge goes by component and index.
+- A lender's E edge that a later stage holds at 0 (an edge inside a
+  conductor the walls count open) still took the borrowed terms, with
+  the medium it had when the walls were built. The terms now step with
+  the E's medium as the run has it, on the CPU and the GPU.
+- Lenders' E edges on the PML's face must take their terms too (without
+  them the fields diverged within 2 ns), but faces lying in that face
+  must not borrow: their E step in the PML, and a coax running into it
+  grew 1.2 times over a run's second half. They count as larger, as
+  before, and the port's check compares an H along its normal there as
+  it does in the PML.
+- A strip that borrowed across a guide's run mixed its H with its
+  neighbors' across it, which a TEM mode carries: a coax reflected 0.7 %
+  and its V/I was 1.5 % off.
+
+The power iteration of the step's operator (random fields, stepped and
+renormalized, its peak's place printed) found each growing mode's place
+in one run. Guarded by `conformal_walls_converge_at_second_order`: TE11
+off by −0.251, −0.069, −0.017 %, order 2.03.

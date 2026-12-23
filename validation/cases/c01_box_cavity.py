@@ -126,7 +126,11 @@ def analyze(case, tol):
             fm = float(np.mean(got)) if got else float("nan")
             per_mode[f].append(fm)
             ranks = residue_rank(lv["found"], fm, floor=0.1)[0] if got else 0
-            counts.setdefault(f, []).append(max(len(got), ranks))
+            # The rank finds a degenerate set's modes when they fall in one
+            # cluster; it cannot count past the set, as the fitter drops a
+            # pair's weak cross terms: c02's TE111+TM111, degenerate to
+            # 10⁻⁵, read as a diagonal matrix of rank 3.
+            counts.setdefault(f, []).append(max(len(got), min(ranks, len(expected[f]))))
         extras[lv["h_mm"]] = [c / 1e9 for c in cl if c not in matched]
     hs = [lv["h_mm"] for lv in levels]
     metrics, worst = {}, 0.0

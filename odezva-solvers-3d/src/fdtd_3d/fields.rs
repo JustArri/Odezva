@@ -293,8 +293,9 @@ impl Fields {
         Ok(())
     }
 
-    /// Steps E; `then` changes it before `general`'s points take their own
-    /// values and periodic axes copy it.
+    /// Steps E; `then` changes it before the borrowing faces add their
+    /// part, `general`'s points take their own values and periodic axes
+    /// copy it.
     pub fn update_e(
         &mut self,
         space: &Space,
@@ -304,6 +305,7 @@ impl Fields {
         general.keep(space, self, true);
         arrays!(&mut self.storage, arrays => arrays.update(space, true));
         then(self);
+        space.walls.apply_e(space, self);
         general.step(space, self, true)?;
         arrays!(&mut self.storage, arrays => arrays.wrap(space));
         Ok(())

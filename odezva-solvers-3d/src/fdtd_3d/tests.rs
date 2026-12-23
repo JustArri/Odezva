@@ -1854,6 +1854,65 @@ fn curved_walls_stay_stable_over_a_long_run() {
 }
 
 #[test]
+fn a_conductor_in_a_dispersive_medium_runs_and_stays_stable() {
+    // A conductor's small faces borrow area only from neighbors whose E
+    // all take the main update: a dispersive medium's E steps its own,
+    // which the borrowed terms cannot join. Such a sphere was refused.
+    use crate::data::material::DispersionTerm;
+    let mut project = project(("12", "12", "40"), Boundary::Periodic, Boundary::Open);
+    let lorentz = named(
+        &mut project,
+        "lorentz",
+        NormalMaterial {
+            electric_dispersion: vec![DispersionTerm::Lorentz {
+                delta: "1".into(),
+                resonance_frequency: "12".into(),
+                damping: "1".into(),
+            }],
+            ..normal("2")
+        },
+    );
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            lorentz,
+            cuboid(("0", "0", "16"), ("12", "12", "24")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "pec",
+            PEC,
+            Shape::Sphere {
+                center: point("6", "6", "16"),
+                radius: "4.3".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "40");
+    probe(&mut project, Component::X, ("2", "3", "30"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "50"),
+    )
+    .unwrap();
+    let (_, _, values) = signal(&results, 0);
+    let peak = values.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+    let tail = values[values.len() * 9 / 10..]
+        .iter()
+        .fold(0.0f64, |p, v| p.max(v.abs()));
+    assert!(
+        tail < 1e-4 * peak,
+        "the tail is {} of the peak",
+        tail / peak
+    );
+}
+
+#[test]
 fn general_materials_step_on_the_gpu_as_on_the_cpu() {
     use crate::data::material::{DispersionTerm, Nonlinear};
     if let Err(why) = super::gpu::probe() {
@@ -6881,4 +6940,56 @@ fn conformal_walls_into_the_pml_stay_stable() {
     let growth = open_coax(&Fdtd3dGpu, "fdtd_3d_gpu");
     eprintln!("GPU growth: {growth:.3e}");
     assert!(growth < 1.0, "grew {growth} times on the GPU");
+}
+
+#[test]
+fn conformal_walls_converge_at_second_order() {
+    // A circular guide's TE11, whose H_z meets the wall as a Neumann
+    // condition, from the port's mode solver. A floor on cut faces' areas
+    // kept the step but made the walls first order: −0.87, −0.37, −0.25 %
+    // at 15, 30, 60 cells per wavelength. Faces that borrow area from
+    // their neighbors instead converge at second order.
+    let mut project = guide(("26", "26", "30"), ("8", "10"));
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            PEC,
+            cuboid(("0", "0", "0"), ("26", "26", "30")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "bore",
+            VACUUM,
+            Shape::Cylinder {
+                start: point("13", "13", "0"),
+                end: point("13", "13", "30"),
+                radius: "12".into(),
+                inner_radius: None,
+            },
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    // c j'₁₁ / (2π r), j'₁₁ = 1.841184.
+    let analytic = C_0 * 1.841_184 / (2.0 * PI * 12e-3);
+    let errors: Vec<f64> = ["15", "30", "60"]
+        .iter()
+        .map(|cells| {
+            let setup = project
+                .create_setup(SetupInput {
+                    name: format!("td {cells}"),
+                    setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", cells),
+                })
+                .unwrap();
+            let spec = JobSpec::new(&project, setup, None).unwrap();
+            let survey = crate::jobs::solver::port_modes_job(&spec, &Fdtd3d)
+                .unwrap()
+                .expect("the 3D FDTD solves port modes");
+            real(&survey.arrays["0.cutoff"].array.data)[0] / analytic - 1.0
+        })
+        .collect();
+    let order = (errors[1] / errors[2]).abs().log2();
+    eprintln!("TE11 off by {errors:?}, order {order:.2}");
+    assert!(order > 1.7, "order {order} from {errors:?}");
+    assert!(errors[2].abs() < 3e-4, "{errors:?}");
 }
