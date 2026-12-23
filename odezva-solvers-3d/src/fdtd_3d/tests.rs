@@ -3745,6 +3745,96 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     );
 }
 
+/// The first resonance (of c/2L, L = 150 mm) of a dipole of wires
+/// `pieces` (straight or along the axes, each its points in mm) of radius
+/// 0.5 mm fed by a port from (100, 100, 149) to (100, 100, 151), at 40
+/// cells per wavelength.
+fn joined_dipole(pieces: &[(bool, Vec<[f64; 3]>)]) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("200", "200", "300"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    for (k, (straight, path)) in pieces.iter().enumerate() {
+        let path = path
+            .iter()
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .collect();
+        project
+            .create_node(NodeInput::new(
+                format!("piece {k}"),
+                NodeKind::Wire {
+                    material: PEC,
+                    path,
+                    radius: "0.5".into(),
+                    straight: *straight,
+                },
+            ))
+            .unwrap();
+    }
+    dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with("frequency_points", "401")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    first_resonance(&results) / (C_0 / 0.3)
+}
+
+#[test]
+fn straight_wires_join_wires_along_the_axes() {
+    // A dipole's upper arm half along the axes and half straight, joined
+    // end to end at 190 mm. The two models differ a little per length, so
+    // the arm is a stepped line and either order swings the resonance
+    // its own way (±2.2 % at 40 cells per wavelength, ±1.4 % at 80); the
+    // two orders' mean is the arm's, between the dipole with that arm all
+    // along the axes and all straight, where a fault in the joint would
+    // move both alike. Without its outer half the arm is short; a
+    // straight stub off the middle of an arm along the axes lowers the
+    // resonance.
+    let z = |a: f64, b: f64| vec![[100.0, 100.0, a], [100.0, 100.0, b]];
+    let lower = (true, z(75.0, 149.0));
+    let straight = joined_dipole(&[lower.clone(), (true, z(151.0, 225.0))]);
+    let upper_along = joined_dipole(&[lower.clone(), (false, z(151.0, 225.0))]);
+    let inner_along = joined_dipole(&[
+        lower.clone(),
+        (false, z(151.0, 190.0)),
+        (true, z(190.0, 225.0)),
+    ]);
+    let inner_straight = joined_dipole(&[
+        lower.clone(),
+        (true, z(151.0, 190.0)),
+        (false, z(190.0, 225.0)),
+    ]);
+    let short = joined_dipole(&[lower, (false, z(151.0, 190.0))]);
+    let along = joined_dipole(&[(false, z(75.0, 149.0)), (false, z(151.0, 225.0))]);
+    let stub = joined_dipole(&[
+        (false, z(75.0, 149.0)),
+        (false, z(151.0, 225.0)),
+        (true, vec![[100.0, 100.0, 190.0], [120.0, 100.0, 190.0]]),
+    ]);
+    let mean = (inner_along + inner_straight) / 2.0;
+    eprintln!(
+        "of c/2L: upper arm straight {straight:.4}, along the axes {upper_along:.4}; joined \
+         {inner_along:.4} and {inner_straight:.4}, mean {mean:.4}; short {short:.4}; all \
+         along the axes {along:.4}, with a stub {stub:.4}"
+    );
+    let (low, high) = (straight.min(upper_along), straight.max(upper_along));
+    assert!(
+        mean > low * 0.998 && mean < high * 1.002,
+        "the joined arms' mean {mean} is not within {low}–{high}"
+    );
+    assert!(short > high * 1.1, "without its outer half: {short}");
+    assert!(stub < along * 0.995, "with a stub: {stub} against {along}");
+}
+
 /// A line of a straight wire of radius 0.1 mm, 4 mm over an electric
 /// z_min, 200 mm long, of lossy metal of conductivity `sigma` (S/m): fed
 /// by a port from the ground to its start and ended in its impedance by a

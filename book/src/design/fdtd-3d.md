@@ -405,8 +405,19 @@ wire along the axes is a staircase on them (`fdtd_3d/oblique.rs`).
   60 acosh(h/a) = 263 Ω, the wire takes R' ℓ/Z of the power within
   2.1 % from 0.7 to 1.3 GHz (2.8–3.9 %), the balance closing within
   10⁻³; the GPU agrees within 3·10⁻⁷ in S11.
-- **Not yet**: joins with wires along the axes, and wires outside a
-  subgrid's box on the GPU; each is refused.
+- **Joins with wires along the axes**: where one's end lies on the
+  other (an end on a straight wire's path, or a straight wire's end on a
+  run), the mesher puts a node, the wire along the axes takes its end
+  as joined rather than free, and the straight wire joins the grid node
+  as it does a device's end: its node there holds no charge, its
+  segments carry theirs to the node, and the edges the wire along the
+  axes holds take what reaches them. Joins within one model are neutral;
+  across the two, the models' small difference per length makes a
+  stepped line, so a dipole's arm half of each swings its resonance by
+  ±2.2 % at 40 cells per wavelength, ±1.4 % at 80, by which half is
+  nearer the feed, the two orders' mean where the arm's halves put it
+  ([pitfall](pitfalls.md#a-wire-half-straight-half-along-the-axes-that-resonated-by-its-order)).
+- **Not yet**: wires outside a subgrid's box on the GPU; refused.
 
 ## On a GPU
 

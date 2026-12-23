@@ -339,6 +339,59 @@ fn pieces(points: &[[f64; 3]]) -> Vec<([f64; 3], [f64; 3], f64)> {
         .collect()
 }
 
+/// Where straight wires and wires along the axes join: a wire along the
+/// axes' end on a straight wire's path, or a straight wire's end on a run
+/// of one along the axes. The mesher puts nodes there, the wire along the
+/// axes takes it as joined rather than free, and the straight wire joins
+/// it at its grid node, as it does a device's end.
+pub(super) fn junctions(materials: &Materials) -> Vec<[f64; 3]> {
+    let near =
+        |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() <= 1e-9 * (1.0 + a[k].abs()));
+    let on_run = |&(axis, from, to): &(usize, [f64; 3], [f64; 3]), at: [f64; 3]| {
+        let (lo, hi) = (from[axis].min(to[axis]), from[axis].max(to[axis]));
+        (0..3).all(|b| {
+            let tolerance = 1e-9 * (1.0 + at[b].abs());
+            if b == axis {
+                at[b] >= lo - tolerance && at[b] <= hi + tolerance
+            } else {
+                (at[b] - from[b]).abs() <= tolerance
+            }
+        })
+    };
+    let mut found: Vec<[f64; 3]> = Vec::new();
+    for wire in materials.wires.iter().filter(|w| w.straight) {
+        let path = pieces(&wire.points);
+        let scale = wire
+            .points
+            .iter()
+            .flatten()
+            .fold(1.0f64, |m, v| m.max(v.abs()));
+        let ends = [wire.points.first(), wire.points.last()];
+        for other in materials.wires.iter().filter(|w| !w.straight) {
+            let (Some(first), Some(last)) = (other.runs.first(), other.runs.last()) else {
+                continue;
+            };
+            for at in [first.1, last.2] {
+                if arc_of(&path, at, 1e-9 * scale).is_some() {
+                    found.push(at);
+                }
+            }
+            for &at in ends.iter().flatten() {
+                if other.runs.iter().any(|run| on_run(run, *at)) {
+                    found.push(*at);
+                }
+            }
+        }
+    }
+    let mut unique: Vec<[f64; 3]> = Vec::new();
+    for point in found {
+        if !unique.iter().any(|&p| near(p, point)) {
+            unique.push(point);
+        }
+    }
+    unique
+}
+
 /// The point at arc length `s` along `pieces`.
 fn point_at(pieces: &[([f64; 3], [f64; 3], f64)], mut s: f64) -> [f64; 3] {
     for &(start, t, length) in pieces {
@@ -373,14 +426,17 @@ impl Oblique {
     /// The straight wires of `materials` on `space`'s grid. `devices` are
     /// the elements' and ports' ends: a wire through one joins the device
     /// at its grid node, and leaves a stretch between both a device's
-    /// ends to the device.
+    /// ends to the device; it joins a wire along the axes at its
+    /// `junctions` alike.
     pub fn new(
         space: &Space,
         materials: &Materials,
         devices: &[([f64; 3], [f64; 3])],
+        junctions: &[[f64; 3]],
         max_frequency: f64,
     ) -> Result<Self, String> {
-        let joints: Vec<[f64; 3]> = devices.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let mut joints: Vec<[f64; 3]> = devices.iter().flat_map(|&(a, b)| [a, b]).collect();
+        joints.extend(junctions);
         let straight: Vec<&Wire> = materials.wires.iter().filter(|w| w.straight).collect();
         let mut oblique = Self::default();
         if straight.is_empty() {
@@ -407,19 +463,6 @@ impl Oblique {
                         "a port or element ends on straight wire '{}' off the mesh lines",
                         wire.name
                     ));
-                }
-            }
-            for other in materials.wires.iter().filter(|w| !w.straight) {
-                for &(_, from, to) in &other.runs {
-                    for end in [from, to] {
-                        if arc_of(path, end, SAME * h).is_some() {
-                            return Err(format!(
-                                "wire '{}' along the axes meets straight wire '{}'; make both \
-                                 straight",
-                                other.name, wire.name
-                            ));
-                        }
-                    }
                 }
             }
         }

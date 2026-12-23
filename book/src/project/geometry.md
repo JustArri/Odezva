@@ -406,8 +406,10 @@ Resolving them would cost cells for nothing.
   to it, so a port from `middle` feeds a straight dipole as it does one
   along the axes. Of lossy metal it takes its skin loss, the metal's
   surface impedance over its girth, where the skin depth is well under
-  its radius. The 3D FDTD takes them on the CPU and the GPU; joins with
-  wires along the axes are refused for now ([design](../design/fdtd-3d.md)).
+  its radius. The 3D FDTD takes them on the CPU and the GPU. A straight
+  wire joins a wire along the axes where one's end lies on the other, at
+  a mesh node there; the two models differ a little per length, so keep
+  a resonant stretch of one kind ([design](../design/fdtd-3d.md)).
 - Ports and elements anchor on a wire: a discrete port from `middle`
   feeds a dipole, and the wire leaves its edge to it.
 - Sheets and wires copy in copy nodes, and take transforms, but are no

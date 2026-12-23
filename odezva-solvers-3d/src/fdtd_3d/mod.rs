@@ -1481,6 +1481,8 @@ impl<'a> Problem<'a> {
                     breakpoints.push(to[axis]);
                 }
             }
+            // Where straight wires join wires along the axes, at a node.
+            breakpoints.extend(oblique::junctions(&materials).iter().map(|p| p[axis]));
             // Dielectric slabs, whose faces may give way if they are thin.
             let mut slabs = Vec::new();
             for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {

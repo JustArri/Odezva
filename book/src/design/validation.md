@@ -321,7 +321,10 @@ a local change.
     subgrid's box on the GPU, and lossy straight wires. **Lossy straight
     wires built**: their skin loss, the surface impedance over the girth;
     a matched line over ground loses R' ℓ/Z within 2.1 % from 0.7 to
-    1.3 GHz, on the GPU as on the CPU.
+    1.3 GHz, on the GPU as on the CPU. **Joins with wires along the
+    axes built**, end to end or a straight end on a run; across the two
+    models a resonant arm swings ±2.2 % by which half is nearer the feed
+    (±1.4 % at 80 cells per wavelength), the mean where it belongs.
 14. **A staircased thin wire diverges under a plane wave.** Found while
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells
