@@ -1096,10 +1096,13 @@ mod tests {
         assert_eq!(again.excitations, Some(vec![ExcitationId(0)]));
     }
 
-    /// The test solver, noting the GPU each run was given.
+    /// The test solver, noting the GPU each run was given. Its first
+    /// `together` runs wait for one another to start, so they run at once.
     struct Noting {
         solver: TestSolver,
         gpus: Arc<Mutex<Vec<Option<String>>>>,
+        together: usize,
+        started: (Mutex<usize>, Condvar),
     }
 
     impl Solver for Noting {
@@ -1119,6 +1122,15 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(context.gpu().map(str::to_owned));
+            let (started, all) = &self.started;
+            let mut started = started.lock().unwrap();
+            *started += 1;
+            all.notify_all();
+            let (started, timeout) = all
+                .wait_timeout_while(started, Duration::from_secs(30), |n| *n < self.together)
+                .unwrap();
+            assert!(!timeout.timed_out(), "only {} runs started", *started);
+            drop(started);
             self.solver.run(input, context)
         }
     }
@@ -1214,8 +1226,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("odezva-app-jobs-{}", uuid::Uuid::new_v4()));
         let gpus = Arc::new(Mutex::new(Vec::new()));
         let solver = Noting {
-            solver: TestSolver::new(TestKind::TimeDomain).with_step_delay(Duration::from_millis(5)),
+            solver: TestSolver::new(TestKind::TimeDomain),
             gpus: gpus.clone(),
+            together: 2,
+            started: Default::default(),
         };
         let (notifications, events) = broadcast::channel(1024);
         let manager = JobManager::start(
@@ -1233,7 +1247,7 @@ mod tests {
         let manager = &fixture.manager;
         manager.set_gpus(vec!["0".into(), "3090".into()]);
         let project = project();
-        // Both workers busy at once.
+        // Both workers busy at once: neither run goes on until both started.
         let jobs: Vec<Job> = (0..2).map(|_| submit(manager, &project)).collect();
         for job in jobs {
             wait(manager, job.id, ended);
