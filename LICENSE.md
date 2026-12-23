@@ -1,4 +1,4 @@
-Required Notice: Copyright Samuel Trávníček (https://github.com/SuperiorArri/Odezva)
+Required Notice: Copyright Samuel Trávníček (https://github.com/JustArri/Odezva)
 
 # PolyForm Noncommercial License 1.0.0
 

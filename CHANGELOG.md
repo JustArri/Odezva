@@ -12,5 +12,5 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - licensed under the PolyForm Noncommercial License 1.0.0: free for noncommercial use only
 
 
-[0.0.2]: https://github.com/SuperiorArri/Odezva/compare/v0.0.1...v0.0.2
-[0.0.1]: https://github.com/SuperiorArri/Odezva/compare/v0.0.0...v0.0.1
+[0.0.2]: https://github.com/JustArri/Odezva/compare/v0.0.1...v0.0.2
+[0.0.1]: https://github.com/JustArri/Odezva/compare/v0.0.0...v0.0.1
