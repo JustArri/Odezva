@@ -212,7 +212,8 @@ grew on staircased wires). A 150 mm dipole resonates at 0.91–0.92 c/2L for rad
 wavelength. Δ/r below e is refused: a cylinder is right there. The anchors
 are `start`, `end`, `middle` (half its length) and `points[k]`, so a
 discrete port on the middle edge feeds a dipole; the element's edge keeps
-its E. A lossy wire runs as PEC, with a warning. Its points and radius
+its E. A lossy wire along the axes runs as PEC, with a warning; a
+straight one takes its loss. Its points and radius
 must be constant.
 
 ### Symmetry

@@ -58,6 +58,8 @@ const WIRE_NODE_AT: u32 = {WIRE_NODE_AT}u;
 const EDGE_AT: u32 = {EDGE_AT}u;
 const CURRENT_AT: u32 = {CURRENT_AT}u;
 const CHARGE_AT: u32 = {CHARGE_AT}u;
+const MIDDLE_AT: u32 = {MIDDLE_AT}u;
+const FIELD_AT: u32 = {FIELD_AT}u;
 const NARROW: bool = {NARROW};
 // Whether the corrections read a Bloch-periodic run's feed samples, from
 // SAMPLES_AT in a step's drives, rather than the 1D grids.
@@ -665,7 +667,7 @@ fn energy(local: u32, group: u32) {
     while j < WIRE_SEGMENTS + WIRE_NODES {
         if j < WIRE_SEGMENTS {
             let current = real(lumped[CURRENT_AT + j]);
-            sum += real(lumped[SEGMENT_AT + 8u * j + 6u]) * current * current;
+            sum += real(lumped[SEGMENT_AT + 12u * j + 6u]) * current * current;
         } else {
             let n = j - WIRE_SEGMENTS;
             let charge = real(lumped[CHARGE_AT + n]);
@@ -691,15 +693,16 @@ fn wire_potential(n: u32) -> f32 {
     return real(lumped[WIRE_NODE_AT + 4u * n]) * real(lumped[CHARGE_AT + n]);
 }
 
-// Steps each segment's current half a step past E, from E along its taps
-// and its nodes' charges.
+// Steps each segment's current half a step past E, from E along its taps,
+// its nodes' charges and a lossy metal's impedance, implicit in the new
+// current; then the impedance's inductor currents.
 @compute @workgroup_size(64)
 fn wire_current(@builtin(global_invocation_id) id: vec3<u32>) {
     let s = id.x;
     if s >= WIRE_SEGMENTS {
         return;
     }
-    let h = SEGMENT_AT + 8u * s;
+    let h = SEGMENT_AT + 12u * s;
     let first = lumped[h + 2u];
     var e = 0.0;
     for (var t = 0u; t < lumped[h + 3u]; t++) {
@@ -707,8 +710,32 @@ fn wire_current(@builtin(global_invocation_id) id: vec3<u32>) {
         e += real(lumped[o + 1u]) * f[lumped[o]];
     }
     let drop = wire_potential(lumped[h + 1u]) - wire_potential(lumped[h]);
-    let current = real(lumped[CURRENT_AT + s]) + real(lumped[h + 4u]) * (e - drop * real(lumped[h + 5u]));
-    lumped[CURRENT_AT + s] = bitcast<u32>(current);
+    let terms = lumped[h + 8u];
+    let count = lumped[h + 9u];
+    let inductors = lumped[h + 10u];
+    var memory = 0.0;
+    var resistance = 0.0;
+    for (var t = 0u; t < count; t++) {
+        let r = real(lumped[terms + 3u * t]);
+        memory += r * real(lumped[inductors + t]);
+        resistance += r;
+    }
+    let before = real(lumped[CURRENT_AT + s]);
+    let after = real(lumped[h + 4u]) * before
+        + real(lumped[h + 5u]) * (e - drop * real(lumped[h + 7u]) + memory);
+    lumped[CURRENT_AT + s] = bitcast<u32>(after);
+    if count == 0u {
+        return;
+    }
+    let middle = (before + after) / 2.0;
+    lumped[MIDDLE_AT + s] = bitcast<u32>(middle);
+    lumped[FIELD_AT + s] = bitcast<u32>(resistance * middle - memory);
+    for (var t = 0u; t < count; t++) {
+        let o = terms + 3u * t;
+        let next = real(lumped[o + 1u]) * real(lumped[inductors + t])
+            + real(lumped[o + 2u]) * (before + after);
+        lumped[inductors + t] = bitcast<u32>(next);
+    }
 }
 
 // Gives the currents to the E edges they cross, one thread per edge, and

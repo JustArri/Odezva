@@ -415,7 +415,12 @@ impl Space {
             &settings.joints,
         )?;
         space.hold_closed_edges(input, super::walls::MARGIN / (courant * courant));
-        space.oblique = super::oblique::Oblique::new(&space, materials, &settings.devices)?;
+        space.oblique = super::oblique::Oblique::new(
+            &space,
+            materials,
+            &settings.devices,
+            settings.max_frequency,
+        )?;
         Ok(space)
     }
 

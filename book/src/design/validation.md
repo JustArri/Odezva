@@ -318,7 +318,10 @@ a local change.
     0.48, 0.50, 0.51 dB at 15, 20, 30 cells per wavelength, 11.9–12.0 dBi,
     the sense of its winding. **Narrowed** to what is still refused: a
     straight wire meeting one along the axes, a straight wire outside a
-    subgrid's box on the GPU, and lossy straight wires.
+    subgrid's box on the GPU, and lossy straight wires. **Lossy straight
+    wires built**: their skin loss, the surface impedance over the girth;
+    a matched line over ground loses R' ℓ/Z within 2.1 % from 0.7 to
+    1.3 GHz, on the GPU as on the CPU.
 14. **A staircased thin wire diverges under a plane wave.** Found while
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells

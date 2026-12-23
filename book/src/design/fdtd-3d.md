@@ -395,8 +395,18 @@ wire along the axes is a staircase on them (`fdtd_3d/oblique.rs`).
   one per node for the charges; the wires' words and state lie in the
   elements' buffer, so no binding is added. A 30° dipole with its port
   beside a loaded wire agrees with the CPU within 5·10⁻⁷ in S11.
-- **Not yet**: joins with wires along the axes, wires outside a
-  subgrid's box on the GPU, and lossy wires' loss; each is refused.
+- **Lossy metal**: the surface impedance per length, Zs/2πa, fitted as
+  the walls' is, a series of R jω/(jω + p) terms (exact for the
+  admittance's branches, since Zs = (jωμ/σ) Ys), stepped with the
+  current, implicit in the new one, by the trapezoidal rule; the balance
+  takes each segment's current against the impedance's voltage. It holds
+  where the skin depth is well under the radius. On a line of a wire of
+  radius 0.1 mm, σ 5·10⁶ S/m, 4 mm over ground, 200 mm, ended in its
+  60 acosh(h/a) = 263 Ω, the wire takes R' ℓ/Z of the power within
+  2.1 % from 0.7 to 1.3 GHz (2.8–3.9 %), the balance closing within
+  10⁻³; the GPU agrees within 3·10⁻⁷ in S11.
+- **Not yet**: joins with wires along the axes, and wires outside a
+  subgrid's box on the GPU; each is refused.
 
 ## On a GPU
 

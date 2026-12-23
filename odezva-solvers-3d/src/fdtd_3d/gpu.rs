@@ -402,7 +402,7 @@ struct Pipelines {
 }
 
 /// Words per straight wire's segment, node and E edge in `lumped`.
-const SEGMENT_WORDS: usize = 8;
+const SEGMENT_WORDS: usize = 12;
 const WIRE_NODE_WORDS: usize = 4;
 const EDGE_WORDS: usize = 4;
 
@@ -417,15 +417,21 @@ struct WireLayout {
     edge_at: usize,
     current_at: usize,
     charge_at: usize,
+    middle_at: usize,
+    field_at: usize,
 }
 
 /// Appends the straight wires to `words`: per segment its nodes, its taps'
-/// first and count, dt/L', 1/length and L' length/2; per node 1/(C' dual),
+/// first and count, the current's own share from step to step and what
+/// the push on it adds, L' length/2, 1/length, its impedance's terms'
+/// first and count and where their inductor currents lie; per node 1/(C' dual),
 /// 0 where it is grounded, and its segments' first and count, each a
 /// segment ORed with NEGATE where it leaves the node; per E edge they give
 /// to its place and its entries' first and count; the taps (E's place,
-/// κ ℓ/Δs) and entries (segment, −b κ/A); then the currents and charges,
-/// as the CPU's `Oblique` steps them.
+/// κ ℓ/Δs), entries (segment, −b κ/A) and terms (R, α, β); then the
+/// currents, the charges, each segment's current at the step's middle and
+/// its impedance's voltage per length, and the inductor currents, as the
+/// CPU's `Oblique` steps them.
 fn wire_words(space: &Space, words: &mut Vec<u32>) -> WireLayout {
     let oblique = &space.oblique;
     let size = space.layout.size();
@@ -458,22 +464,34 @@ fn wire_words(space: &Space, words: &mut Vec<u32>) -> WireLayout {
     words.extend(std::iter::repeat_n(0, WIRE_NODE_WORDS * nodes));
     layout.edge_at = words.len();
     words.extend(std::iter::repeat_n(0, EDGE_WORDS * edges.len()));
+    let mut inductors = 0;
     for (s, segment) in oblique.segments.iter().enumerate() {
         let first = words.len() as u32;
         for &(component, index, weight, _) in &segment.taps {
             words.extend([(component.index() * size + index) as u32, float(weight)]);
         }
+        let terms = words.len() as u32;
+        for term in &segment.terms {
+            words.extend([term.resistance, term.alpha, term.beta].map(float));
+        }
+        let resistance: f64 = segment.terms.iter().map(|term| term.resistance).sum();
+        let g = resistance * space.dt / (2.0 * segment.inductance);
         let at = layout.segment_at + SEGMENT_WORDS * s;
         words[at..at + SEGMENT_WORDS].copy_from_slice(&[
             segment.from as u32,
             segment.to as u32,
             first,
             segment.taps.len() as u32,
-            float(space.dt / segment.inductance),
-            float(1.0 / segment.length),
+            float((1.0 - g) / (1.0 + g)),
+            float(space.dt / segment.inductance / (1.0 + g)),
             float(segment.inductance * segment.length / 2.0),
+            float(1.0 / segment.length),
+            terms,
+            segment.terms.len() as u32,
+            inductors as u32,
             0,
         ]);
+        inductors += segment.terms.len();
     }
     for (k, (node, list)) in oblique.nodes.iter().zip(&ends).enumerate() {
         let first = words.len() as u32;
@@ -503,6 +521,16 @@ fn wire_words(space: &Space, words: &mut Vec<u32>) -> WireLayout {
     words.extend(std::iter::repeat_n(0, segments));
     layout.charge_at = words.len();
     words.extend(std::iter::repeat_n(0, nodes));
+    layout.middle_at = words.len();
+    words.extend(std::iter::repeat_n(0, segments));
+    layout.field_at = words.len();
+    words.extend(std::iter::repeat_n(0, segments));
+    // The inductor currents, each segment's from where its header says.
+    let inductor_at = words.len() as u32;
+    for s in 0..segments {
+        words[layout.segment_at + SEGMENT_WORDS * s + 10] += inductor_at;
+    }
+    words.extend(std::iter::repeat_n(0, inductors));
     layout
 }
 
@@ -523,8 +551,11 @@ pub(super) struct Gpu {
     sheets: usize,
     varying: Vec<Option<usize>>,
     /// What every step gathers first beyond the fields: the sheets' E,
-    /// then the surfaces' middle H and wall's E.
+    /// then the surfaces' middle H and wall's E, then the lossy straight
+    /// wires' middle current and impedance's voltage.
     extras: usize,
+    /// The surfaces' share of them, after the sheets'.
+    wall_extras: usize,
     /// Whether a diode's or a circuit's step is solved on the CPU between
     /// the GPU's, so that a batch takes one step; and those sheets.
     sync: bool,
@@ -902,7 +933,9 @@ impl Gpu {
         let mut every_step = mesh.map(GridMesh::step_reads).unwrap_or_default();
         let wall_losses = mesh.map(GridMesh::wall_losses).unwrap_or_default();
         // A batch takes at least one step, whatever it reads.
-        let extra_reads = lumped.sheets.len() + 2 * wall_losses.len();
+        let extra_reads = lumped.sheets.len()
+            + 2 * wall_losses.len()
+            + 2 * mesh.map_or(0, |mesh| mesh.wire_losses().len());
         let gather_capacity =
             (4 * parts * (largest + every_step.len() + extra_reads)).max(GATHER_FLOOR);
         let groups = size.div_ceil(256).clamp(1, ENERGY_GROUPS);
@@ -1104,6 +1137,12 @@ impl Gpu {
             let at = surfaces[k] as usize;
             let state = at + 3 + 3 * lumped_words[at + 2] as usize;
             extras.extend([beyond(state + 1), beyond(state + 2)]);
+        }
+        // Then each lossy straight wire's segment's current at the step's
+        // middle and its impedance's voltage.
+        let wire_losses = mesh.map(GridMesh::wire_losses).unwrap_or_default();
+        for &k in &wire_losses {
+            extras.extend([beyond(wires.middle_at + k), beyond(wires.field_at + k)]);
         }
         if 6 * size + lumped_words.len() >= NEGATE as usize {
             return Err("the grid has too many points for the GPU's indices".into());
@@ -1456,6 +1495,7 @@ impl Gpu {
             parts,
             samples,
             extras: extra_count,
+            wall_extras: 2 * wall_losses.len(),
             aux: (ae, ah),
             gather_capacity,
             groups,
@@ -1670,7 +1710,14 @@ impl Gpu {
     /// Step `n`'s middle H and wall's E of each surface the energy balance
     /// takes, in pairs, in field set `part`.
     pub fn surface_losses(&self, n: usize, part: usize) -> &[f32] {
-        &self.step_extras(n, part)[self.sheets..]
+        &self.step_extras(n, part)[self.sheets..self.sheets + self.wall_extras]
+    }
+
+    /// Step `n`'s current at the step's middle and impedance's voltage per
+    /// length of each lossy straight wire's segment the energy balance
+    /// takes, in pairs, in field set `part`.
+    pub fn wire_losses(&self, n: usize, part: usize) -> &[f32] {
+        &self.step_extras(n, part)[self.sheets + self.wall_extras..]
     }
 
     fn step_extras(&self, n: usize, part: usize) -> &[f32] {
@@ -2503,6 +2550,8 @@ fn wrap_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
         .replace("{EDGE_AT}", &spec.wires.edge_at.to_string())
         .replace("{CURRENT_AT}", &spec.wires.current_at.to_string())
         .replace("{CHARGE_AT}", &spec.wires.charge_at.to_string())
+        .replace("{MIDDLE_AT}", &spec.wires.middle_at.to_string())
+        .replace("{FIELD_AT}", &spec.wires.field_at.to_string())
         .replace("{WG}", &WORKGROUP.map(|size| size.to_string()).join(", "))
         .replace(
             "{WG_SIZE}",

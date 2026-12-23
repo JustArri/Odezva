@@ -3745,6 +3745,128 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     );
 }
 
+/// A line of a straight wire of radius 0.1 mm, 4 mm over an electric
+/// z_min, 200 mm long, of lossy metal of conductivity `sigma` (S/m): fed
+/// by a port from the ground to its start and ended in its impedance by a
+/// resistor, at 1 mm cells, on `solver`. Its impedance 60 acosh(h/a), Ω.
+fn lossy_wire_line(sigma: &str, solver: &str) -> (Results<Array>, f64) {
+    use crate::data::element::{Circuit, ElementInput, Topology};
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("240", "40", "30"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.5", "1.5"),
+    );
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let metal = lossy_metal(&mut project, sigma);
+    project
+        .create_node(NodeInput::new(
+            "line",
+            NodeKind::Wire {
+                material: metal,
+                path: vec![point("20", "20", "4"), point("220", "20", "4")],
+                radius: "0.1".into(),
+                straight: true,
+            },
+        ))
+        .unwrap();
+    let impedance = 60.0 * 40f64.acosh();
+    dipole(&mut project, "feed", ("20", "20"), ("0", "4"));
+    project
+        .create_element(ElementInput {
+            placing: Default::default(),
+            name: "end".into(),
+            position: point("220", "20", "0"),
+            end: Some(point("220", "20", "4")),
+            circuit: Circuit::Rlc {
+                topology: Topology::Series,
+                resistance: Some(impedance.to_string()),
+                inductance: None,
+                capacitance: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let setup = SolverSetup::new(solver)
+        .with("cells_per_wavelength", "200")
+        .with("frequency_points", "101")
+        .with_choice("stop", "energy_decay")
+        .with("level_db", "-50");
+    let results = match solver {
+        "fdtd_3d_gpu" => run_on(&mut project, setup, &Fdtd3dGpu),
+        _ => run_on(&mut project, setup, &Fdtd3d),
+    }
+    .unwrap();
+    (results, impedance)
+}
+
+#[test]
+fn a_lossy_straight_wire_loses_what_its_surface_resistance_says() {
+    // σ = 5·10⁶ S/m: the skin depth at 1 GHz is 7 µm, a fourteenth of the
+    // radius, and R' = Rs/2πa about 45 Ω/m. On a line ended in its
+    // impedance the current is the same all along, so the wire takes
+    // R' ℓ / Z of the power the line carries in, some 3.4 %.
+    let (results, impedance) = lossy_wire_line("5e6", "fdtd_3d");
+    let balance = balance_of(&results);
+    let own = real(&balance.frequencies.data);
+    let count = own.len();
+    let row = |table: &Array, r: usize, k: usize| real(&table.data)[r * count + k];
+    let mut worst: f64 = 0.0;
+    for k in (0..count).filter(|&k| own[k] >= 0.7e9 && own[k] <= 1.3e9) {
+        let f = own[k];
+        let accepted = real(&balance.incident.data)[k] - row(&balance.ports, 0, k);
+        let share = row(&balance.materials, 0, k) / accepted;
+        let rs = (std::f64::consts::PI * f * super::medium::MU_0 / 5e6).sqrt();
+        let expected = rs / (2.0 * std::f64::consts::PI * 0.1e-3) * 0.2 / impedance;
+        let residual = real(&balance.residual.data)[k] / accepted;
+        eprintln!(
+            "{f:.3e} Hz: the wire takes {share:.5} of the accepted, R' ℓ/Z {expected:.5}; \
+             residual {residual:.1e}"
+        );
+        worst = worst.max((share / expected - 1.0).abs());
+        assert!(
+            residual.abs() < 0.01,
+            "the balance is off by {residual} at {f} Hz"
+        );
+    }
+    assert!(
+        worst < 0.04,
+        "the wire's loss is off R' ℓ/Z by up to {worst}"
+    );
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let (gpu, _) = lossy_wire_line("5e6", "fdtd_3d_gpu");
+    let ((_, _, a), (_, _, b)) = (s_matrix(&results), s_matrix(&gpu));
+    let off = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let differ = balances_differ(&results, &gpu);
+    eprintln!("on the GPU S11 off by up to {off:.2e}, the balance by {differ:.2e}");
+    assert!(off < 1e-3, "S11 on the GPU is off by up to {off}");
+    assert!(
+        differ < 1e-3,
+        "the balance on the GPU is off by up to {differ}"
+    );
+}
+
 #[test]
 fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     // Half of the 150 mm dipole on an electric z_min with no padding, fed

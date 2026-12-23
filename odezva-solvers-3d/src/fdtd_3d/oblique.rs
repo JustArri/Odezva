@@ -23,6 +23,12 @@
 //! there holds no charge, its segments carrying theirs from the splines
 //! to the end's grid node, where the device's path takes it on.
 //!
+//! A wire of lossy metal adds its surface impedance per length, Zs/2πa,
+//! fitted as the walls' is, to L' ∂I/∂t: a series of R jω/(jω + p)
+//! terms, each a resistance beside an inductance, stepped with the
+//! current by the trapezoidal rule. It holds where the skin depth is well
+//! under the wire's radius.
+//!
 //! A current spread with the same splines along the path, but not so that
 //! it conserves charge, left spurious charge along a slanted wire, where
 //! the components' lattices are staggered apart: it rang 1 % off,
@@ -30,9 +36,11 @@
 
 use super::{
     fields::Fields,
-    medium::{Materials, Wire},
+    medium::{MU_0, Materials, Wire},
     space::{Component, Lattice, Space},
+    walls::SURFACE_BAND,
 };
+use crate::data::material::lossy_metal;
 use odezva_fdtd::grid::{End, Line};
 
 /// The least ln(R0/a): a wire thicker than this is too thick for its cells.
@@ -269,6 +277,22 @@ pub(super) struct Segment {
     /// (component, index, κ ℓ / Δs, κ / A): ⟨E·t⟩ = Σ κ ℓ E / Δs, and the
     /// edge's current density per ampere, A its dual area.
     pub taps: Vec<(Component, usize, f64, f64)>,
+    /// A lossy metal's impedance per length, its terms; none for PEC.
+    pub terms: Vec<Term>,
+    /// Its material's index.
+    pub material: usize,
+}
+
+/// One term of a wire's impedance per length, R jω / (jω + p), stepped by
+/// the trapezoidal rule.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Term {
+    /// R / (1 + p dt/2), Ω/m.
+    pub resistance: f64,
+    /// The inductor current's own share from one step to the next.
+    pub alpha: f64,
+    /// What the step's two currents add to it.
+    pub beta: f64,
 }
 
 /// A node between segments, or a wire's end.
@@ -290,11 +314,17 @@ pub(super) struct Oblique {
     pub nodes: Vec<Node>,
 }
 
-/// The wires' currents (A, half a step after E) and charges (C).
+/// The wires' currents (A, half a step after E) and charges (C); per
+/// segment its impedance's inductor currents, and for the energy balance
+/// its current at the step's middle (E's time) and the impedance's
+/// voltage per length it met, V/m.
 #[derive(Debug, Clone, Default)]
 pub(super) struct WireState {
     pub current: Vec<f64>,
     pub charge: Vec<f64>,
+    pub inductor: Vec<Vec<f64>>,
+    pub middle: Vec<f64>,
+    pub field: Vec<f64>,
 }
 
 /// A wire's path as pieces: (start, unit tangent, length).
@@ -348,6 +378,7 @@ impl Oblique {
         space: &Space,
         materials: &Materials,
         devices: &[([f64; 3], [f64; 3])],
+        max_frequency: f64,
     ) -> Result<Self, String> {
         let joints: Vec<[f64; 3]> = devices.iter().flat_map(|&(a, b)| [a, b]).collect();
         let straight: Vec<&Wire> = materials.wires.iter().filter(|w| w.straight).collect();
@@ -467,7 +498,16 @@ impl Oblique {
                     let from = node_of(pa, &mut oblique.nodes);
                     let to = node_of(pb, &mut oblique.nodes);
                     let joints = [joint_at(pa), joint_at(pb)];
-                    let segment = segment(space, materials, wire, path, a, b, from, to, joints)?;
+                    let segment = segment(
+                        space,
+                        materials,
+                        wire,
+                        path,
+                        (a, b),
+                        (from, to),
+                        joints,
+                        max_frequency,
+                    )?;
                     capacitances.resize(oblique.nodes.len(), (0.0, 0.0));
                     let c = segment.1;
                     for node in [from, to] {
@@ -513,9 +553,17 @@ impl Oblique {
     }
 
     pub fn state(&self) -> WireState {
+        let count = self.segments.len();
         WireState {
-            current: vec![0.0; self.segments.len()],
+            current: vec![0.0; count],
             charge: vec![0.0; self.nodes.len()],
+            inductor: self
+                .segments
+                .iter()
+                .map(|segment| vec![0.0; segment.terms.len()])
+                .collect(),
+            middle: vec![0.0; count],
+            field: vec![0.0; count],
         }
     }
 
@@ -537,7 +585,31 @@ impl Oblique {
                 .map(|&(component, index, w, _)| w * fields.at(component, index))
                 .sum();
             let drop = self.potential(state, segment.to) - self.potential(state, segment.from);
-            state.current[s] += dt / segment.inductance * (e - drop / segment.length);
+            let push = e - drop / segment.length;
+            if segment.terms.is_empty() {
+                state.current[s] += dt / segment.inductance * push;
+                continue;
+            }
+            // L' ∂I/∂t + Σ R (I_mid − I_L) = push, I_L the inductors' at
+            // the step's middle, implicit in the step's new current.
+            let inductors = &mut state.inductor[s];
+            let resistance: f64 = segment.terms.iter().map(|term| term.resistance).sum();
+            let memory: f64 = segment
+                .terms
+                .iter()
+                .zip(inductors.iter())
+                .map(|(term, current)| term.resistance * current)
+                .sum();
+            let g = resistance * dt / (2.0 * segment.inductance);
+            let before = state.current[s];
+            let after =
+                ((1.0 - g) * before + dt / segment.inductance * (push + memory)) / (1.0 + g);
+            state.current[s] = after;
+            state.middle[s] = (before + after) / 2.0;
+            state.field[s] = resistance * state.middle[s] - memory;
+            for (term, current) in segment.terms.iter().zip(inductors.iter_mut()) {
+                *current = term.alpha * *current + term.beta * (before + after);
+            }
         }
     }
 
@@ -584,18 +656,19 @@ fn path_tangent(pieces: &[([f64; 3], [f64; 3], f64)], mut s: f64) -> [f64; 3] {
     pieces.last().expect("a piece").1
 }
 
-/// The segment of `path` from arc length `a` to `b`, and its C' (F/m).
+/// The segment of `path` from arc length `a` to `b`, between nodes `from`
+/// and `to`, and its C' (F/m); a lossy metal's impedance fitted up to
+/// `max_frequency` (Hz).
 #[allow(clippy::too_many_arguments)]
 fn segment(
     space: &Space,
     materials: &Materials,
     wire: &Wire,
     path: &[([f64; 3], [f64; 3], f64)],
-    a: f64,
-    b: f64,
-    from: usize,
-    to: usize,
+    (a, b): (f64, f64),
+    (from, to): (usize, usize),
     joints: [Option<[usize; 3]>; 2],
+    max_frequency: f64,
 ) -> Result<(Segment, f64), String> {
     let length = b - a;
     // The share κ of the segment's current on each E edge, deposited so
@@ -703,6 +776,27 @@ fn segment(
     }
     let medium = &materials.media[materials.at(middle)];
     let two_pi = 2.0 * std::f64::consts::PI;
+    // The surface's impedance over the wire's girth, as the walls fit it:
+    // each admittance branch L, R = p L gives R' jω/(jω + p), R' = μ/(σ L).
+    let terms = match materials.axes[0].list[wire.material].metal {
+        Some((sigma, mu_r)) => {
+            lossy_metal::fit(sigma, mu_r, SURFACE_BAND * max_frequency, max_frequency)
+                .into_iter()
+                .map(|branch| {
+                    let pole = branch.resistance / branch.inductance;
+                    let resistance =
+                        mu_r * MU_0 / (sigma * branch.inductance) / (two_pi * wire.radius);
+                    let half = pole * space.dt / 2.0;
+                    Term {
+                        resistance: resistance / (1.0 + half),
+                        alpha: (1.0 - half) / (1.0 + half),
+                        beta: half / (1.0 + half),
+                    }
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
     Ok((
         Segment {
             from,
@@ -710,6 +804,8 @@ fn segment(
             length,
             inductance: medium.mu * log / two_pi,
             taps,
+            terms,
+            material: wire.material,
         },
         two_pi * medium.eps / log,
     ))

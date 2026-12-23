@@ -60,7 +60,9 @@ current before E's update, from E along its taps and its nodes' charges;
 after it, before the walls read E, the currents given to the E edges and
 the charges stepped. Segments share edges, and a GPU adds no floats at
 once, so each edge gathers the segments that give to it, one thread per
-edge. Their energy joins the grid's in the balance. A straight wire
+edge. A lossy wire's impedance steps with its current, and the balance
+gathers its loss each step. Their energy joins the grid's in the
+balance. A straight wire
 outside a subgrid's box is refused on the GPU for now.
 
 Elements, discrete ports and sources step on the GPU too, after E's

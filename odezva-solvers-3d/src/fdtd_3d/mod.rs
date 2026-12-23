@@ -330,13 +330,15 @@ fn solve(
     for wire in &input.model.wires {
         let material = input.model.materials.iter().find(|m| m.id == wire.material);
         if let Some(material) = material
+            && !wire.straight
             && matches!(
                 material.kind,
                 odezva_core::data::material::MaterialKind::LossyMetal(_)
             )
         {
             results.warnings.push(format!(
-                "wire '{}' of lossy metal '{}' runs as a perfect conductor: its loss is left out",
+                "wire '{}' of lossy metal '{}' runs as a perfect conductor: its loss is left out; \
+                 a straight wire takes it",
                 wire.name, material.name
             ));
         }
@@ -2626,6 +2628,7 @@ impl<'a> Problem<'a> {
         // and what the recording reads after each step.
         let materials = &self.materials;
         let wall_losses = mesh.wall_losses();
+        let wire_losses = mesh.wire_losses();
         // On a GPU, the elements' steps planned ahead, batch by batch.
         let mut planner = match (&gpu, &edge_run) {
             (Some(_), Some(edges)) => Some(edges.planner(input).map_err(failed)?),
@@ -2834,11 +2837,19 @@ impl<'a> Problem<'a> {
                     wall_state.middle[k] = pair[0] as f64;
                     wall_state.field[k] = pair[1] as f64;
                 }
+                for (pair, &k) in gpu.wire_losses(n, 0).chunks(2).zip(&wire_losses) {
+                    fields.wires.middle[k] = pair[0] as f64;
+                    fields.wires.field[k] = pair[1] as f64;
+                }
                 if let Some(part) = &mut imaginary {
                     gpu.refresh(n, 1, part.fields.doubles_mut());
                     for (pair, &k) in gpu.surface_losses(n, 1).chunks(2).zip(&wall_losses) {
                         part.walls.middle[k] = pair[0] as f64;
                         part.walls.field[k] = pair[1] as f64;
+                    }
+                    for (pair, &k) in gpu.wire_losses(n, 1).chunks(2).zip(&wire_losses) {
+                        part.fields.wires.middle[k] = pair[0] as f64;
+                        part.fields.wires.field[k] = pair[1] as f64;
                     }
                 }
                 // The elements' engine replays the GPU's step from the E
