@@ -6,7 +6,7 @@
         sameImpedance,
         type Impedance
     } from '$lib/impedance';
-    import type { Snippet } from 'svelte';
+    import { untrack, type Snippet } from 'svelte';
     import { terminalLabel } from '$lib/excitations';
     import { copyNumberName } from '$lib/copies';
     import type { NpyArray } from '$lib/api/npy';
@@ -90,6 +90,8 @@
         type ComplexView
     } from '$lib/complexViews';
     import { SeriesFrames } from '$lib/seriesFrames';
+    import type { SavedView } from '$lib/viewCamera';
+    import { keepFieldView, nearestNode, recallFieldView } from '$lib/state/fieldView';
     import { extrudeSegments, perTriangle } from '$lib/surfaceView';
     import {
         defaultNormal,
@@ -878,6 +880,60 @@
     let fieldTime = $state<'instant' | 'peak' | 'rms'>('instant');
     /** Whether the player over a map plays, so it hides unless pointed at. */
     let playerPlaying = $state(false);
+
+    // Results of one kind in a project open as the last was left: the camera, the cutting
+    // plane, the 3D planes and what the map shows. Positions are kept in the grid's units and
+    // land on the nearest node of the next result's grid.
+    const viewKey = $derived(`${store.id}/${result.data.type}`);
+    const remembered = untrack(() => recallFieldView(viewKey));
+    if (remembered) {
+        sliceNormal = remembered.normal;
+        component = remembered.component;
+        mapComponent = remembered.mapComponent;
+        fieldTime = remembered.fieldTime;
+        for (const axis of AXES3) planes3d[axis].on = remembered.planes[axis].on;
+    }
+    /** Whether the remembered positions are placed, after which the view is kept. */
+    let positioned = !remembered;
+    const nodesAlong = (axis: Axis3) => loadedGrid?.[`grid.${axis}`]?.data;
+    $effect(() => {
+        if (positioned || !loadedGrid || !remembered) return;
+        untrack(() => {
+            const along = nodesAlong(normal);
+            if (remembered.at !== null && along && remembered.normal === normal)
+                sliceIndex = nearestNode(along, remembered.at);
+            for (const axis of AXES3) {
+                const at = remembered.planes[axis].at;
+                const nodes = nodesAlong(axis);
+                if (at !== null && nodes) planes3d[axis].index = nearestNode(nodes, at);
+            }
+        });
+        positioned = true;
+    });
+    $effect(() => {
+        if (!loadedGrid) return;
+        const at = (axis: Axis3, index: number) => nodesAlong(axis)?.[index] ?? null;
+        const view = {
+            normal: sliceNormal,
+            at: sliceIndex === null ? null : at(normal, planeIndex),
+            planes: Object.fromEntries(
+                AXES3.map((axis) => [
+                    axis,
+                    {
+                        on: planes3d[axis].on,
+                        at: planes3d[axis].index === null ? null : at(axis, index3d(axis))
+                    }
+                ])
+            ) as Record<Axis3, { on: boolean | null; at: number | null }>,
+            component,
+            mapComponent,
+            fieldTime
+        };
+        untrack(() => {
+            if (positioned) keepFieldView(viewKey, view);
+        });
+    });
+    const keepCamera = (camera: SavedView) => keepFieldView(viewKey, { camera });
     /** Whether the result shows as a map, whose side column then holds the downloads. */
     /** A map's arrays still loading: an empty view holds its place, laid out as it will be. */
     const mapPending = $derived(
@@ -2947,6 +3003,8 @@ the domain out along marked, what that means in their tooltip. -->
     {#if surfaceGrid && surfaceBox}
         {@const source = seriesRefs ? seriesFrames : grid}
         <FieldView3D
+            camera={remembered?.camera}
+            oncamera={keepCamera}
             grid={surfaceBox}
             planes={[]}
             surface={{
@@ -2976,6 +3034,8 @@ the domain out along marked, what that means in their tooltip. -->
             mode={volume && !volumeLine ? viewMode : undefined} />
     {:else if shows3d && planeValues && grid3d}
         <FieldView3D
+            camera={remembered?.camera}
+            oncamera={keepCamera}
             grid={grid3d}
             planes={fieldPlanes(
                 shown.planeValues ?? planeValues,

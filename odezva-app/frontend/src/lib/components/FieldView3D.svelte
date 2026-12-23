@@ -57,7 +57,7 @@
     import { fitToPane } from '$lib/fitPane';
     import * as THREE from 'three';
     import { labeledAxes } from '$lib/axes3d';
-    import { ViewCamera } from '$lib/viewCamera';
+    import { ViewCamera, type SavedView } from '$lib/viewCamera';
     import { VolumeFog } from '$lib/volumeFog';
     import ViewCube from './ViewCube.svelte';
     import LimitHandles from './LimitHandles.svelte';
@@ -89,6 +89,8 @@
         overlay,
         panel,
         mode,
+        camera: savedCamera = null,
+        oncamera,
         iso = null,
         fog = null,
         isolines: isolineCount = null,
@@ -150,6 +152,10 @@
         panel?: Snippet;
         /** What the view is, such as a cut or a 3D view, a switch at its top middle. */
         mode?: Snippet;
+        /** Where the camera opens, as `oncamera` last gave it; fitted to the volume when null. */
+        camera?: SavedView | null;
+        /** Called as the camera moves, with where it is. */
+        oncamera?: (camera: SavedView) => void;
         /** Isosurfaces of `values` over the whole volume, at `level` of the color range;
          * a signed range has one at each sign. */
         /** How many isolines each plane draws, inside the color scale; none when null. */
@@ -1183,10 +1189,18 @@
         camera.controls.addEventListener('change', () => {
             render();
             readProbe();
+            if (placed) oncamera?.(camera.save());
         });
         renderer.domElement.addEventListener('pointermove', movePointer);
         renderer.domElement.addEventListener('pointerleave', leavePointer);
         resize();
+        const saved = untrack(() => savedCamera);
+        if (saved) {
+            camera.restore(saved);
+            orthographic = camera.orthographic;
+            placed = true;
+            render();
+        }
         return () => {
             camera.dispose();
             dispose(structure);
