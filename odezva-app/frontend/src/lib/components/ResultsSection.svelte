@@ -13,6 +13,7 @@
     import DiagnosticView from './DiagnosticView.svelte';
     import ResultView from './ResultView.svelte';
     import SweepOverlay from './SweepOverlay.svelte';
+    import { resultsIndex } from '$lib/state/warnings.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -47,8 +48,6 @@
         });
     }
 
-    // Results indexes never change, so each is fetched once.
-    const indexes = new Map<string, Promise<ResultsArrayRef>>();
     let results = $state.raw<ResultsArrayRef | null>(null);
     let error = $state<string | null>(null);
     $effect(() => {
@@ -57,13 +56,7 @@
         error = null;
         if (!id) return;
         let current = true;
-        let entry = indexes.get(id);
-        if (!entry) {
-            entry = api.results(id).then((response) => ok(response).data);
-            indexes.set(id, entry);
-            entry.catch(() => indexes.delete(id));
-        }
-        entry
+        resultsIndex(id)
             .then((index) => {
                 if (current) results = index;
             })
@@ -207,15 +200,6 @@
                 {points.length} points; a point that failed has no results.
             </span>
         </div>
-    {/if}
-    {#if results?.warnings?.length}
-        <ul
-            class="border-line text-warn max-h-32 shrink-0 overflow-auto border-b px-5 py-2 text-xs"
-            aria-label="Warnings">
-            {#each results.warnings as warning, index (index)}
-                <li>{warning}</li>
-            {/each}
-        </ul>
     {/if}
     {#if !finished.length}
         <p class="text-muted p-5">No results yet: they appear here when a job finishes.</p>

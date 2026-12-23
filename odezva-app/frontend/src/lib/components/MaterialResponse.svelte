@@ -4,6 +4,7 @@
     import { errorMessage, ok } from '$lib/api/fetch';
     import { formatNumber, frequencyScale, frequencyUnits } from '$lib/units';
     import Plot, { type PlotSeries } from './Plot.svelte';
+    import { isFitWarning } from '$lib/state/warnings.svelte';
 
     let {
         projectId,
@@ -141,8 +142,9 @@
     {#if error}
         <p class="text-danger">{error}</p>
     {:else if response}
-        {#each response.warnings as warning (warning)}
-            <p class="text-warn">{warning}</p>
+        <!-- A table's poor fit is listed under Issues; the rest say why a curve is missing. -->
+        {#each response.warnings.filter((warning) => !isFitWarning(warning)) as note (note)}
+            <p class="text-muted">{note}</p>
         {/each}
         {#each response.tables ?? [] as table (table.property)}
             {#if table.order != null && table.error != null}

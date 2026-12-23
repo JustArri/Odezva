@@ -153,23 +153,6 @@
     }
 
     /** The coordinates a search moves: each parameter and each free cell of a mask. */
-    const dimension = (target: OptimizationInfo) =>
-        (target.parameters ?? []).length +
-        (target.masks ?? []).reduce(
-            (sum, varied) =>
-                sum + (details.masks.find((mask) => mask.name === varied.mask)?.free ?? 0),
-            0
-        );
-
-    /** The points the search's first batch asks for, as the job service counts them. */
-    const firstBatch = (target: OptimizationInfo) => {
-        const n = dimension(target);
-        const cma = 4 + Math.floor(3 * Math.log(Math.max(n, 1)));
-        if (target.algorithm === 'nelder_mead') return n + 1;
-        if (target.algorithm === 'genetic') return Math.max(4, target.batch ?? 2 * cma);
-        return Math.max(2, target.batch ?? cma);
-    };
-
     function addMask(target: OptimizationInfo) {
         const free = details.masks.find(
             (mask) => !(target.masks ?? []).some((varied) => varied.mask === mask.name)
@@ -498,12 +481,6 @@
                         <p class="text-muted text-xs">
                             Each varies every free cell, from its value in the project; the best
                             point's mask applies as a parameter's value does.
-                            {#if (target.masks ?? []).length && target.algorithm !== 'genetic'}
-                                <span class="text-warn">
-                                    {algorithms[target.algorithm ?? 'nelder_mead']} moves numbers and
-                                    rounds cells to states; the genetic algorithm suits masks.
-                                </span>
-                            {/if}
                         </p>
                         {#each target.masks ?? [] as varied, index (varied.mask)}
                             {@const mask = details.masks.find(
@@ -1070,12 +1047,6 @@
                                 )} />
                         </label>
                     </div>
-                    {#if target.drive !== 'external' && (target.budget ?? 100) < firstBatch(target)}
-                        <p class="text-warn text-xs">
-                            The search's first batch takes {firstBatch(target)} points: a budget below
-                            that cannot run.
-                        </p>
-                    {/if}
                 </section>
 
                 <section class="grid gap-2">
