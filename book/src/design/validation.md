@@ -421,7 +421,6 @@ Where a first setup was wrong, here are its value and the corrected one:
   - c23, c29, c40 and c43 are Tier 3, which the checklist runs only after
     the owner agrees to their cost.
 - **Partly run**:
-  - c14's even mode was not run: open issue 10.
   - c38's oblique incidence and its Floquet modes' power were not run.
   - c28's efficiencies ran at the middle level only, on the CPU.
   - c24's magnetic dual is UNSUPPORTED: there is no magnetic current
