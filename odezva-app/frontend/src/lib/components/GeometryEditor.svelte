@@ -1422,6 +1422,18 @@
                                 {unit}
                                 info={wire.radius}
                                 commit={(radius) => patch(wire.id, { radius })} />
+                            <label class="flex items-center gap-2 self-end pb-1.5 text-sm">
+                                <input
+                                    type="checkbox"
+                                    checked={!!wire.straight}
+                                    onchange={(event) =>
+                                        attempt(() =>
+                                            patch(wire.id, {
+                                                straight: event.currentTarget.checked
+                                            })
+                                        )} />
+                                Straight
+                            </label>
                         </div>
                         <div class="grid gap-2">
                             <div
@@ -1479,10 +1491,12 @@
                         </div>
                         <p class="text-muted text-xs">
                             A thin wire runs along x, then y, then z from each point to the next, on
-                            the mesh lines, which it puts through its points. Its radius, far below
-                            the cells, sets its inductance; it needs constant values. A port or
-                            element anchors to its start, end, middle or points[k]. Lossy wires run
-                            as perfect conductors for now.
+                            the mesh lines, which it puts through its points; a straight one runs
+                            straight from each point to the next, at any angle and off the lines
+                            (the 3D FDTD on the CPU, with no ports or elements on it yet). Its
+                            radius, far below the cells, sets its inductance; it needs constant
+                            values. A port or element anchors to its start, end, middle or
+                            points[k]. Lossy wires run as perfect conductors for now.
                         </p>
                     </section>
                 {/if}

@@ -6891,6 +6891,7 @@ mod tests {
                     material: PEC,
                     path: vec![p("0", "0", "-10"), p("0", "0", "0"), p("6", "0", "0")],
                     radius: "0.2".into(),
+                    straight: false,
                 },
             ))
             .unwrap();
@@ -6952,6 +6953,7 @@ mod tests {
                         Point::xz("1".into(), "0".into())
                     ],
                     radius: "0.1".into(),
+                    straight: false,
                 },
             ))
             .is_err()

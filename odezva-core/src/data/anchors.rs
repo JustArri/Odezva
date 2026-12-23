@@ -527,8 +527,8 @@ fn normalized(name: &str) -> Vec<String> {
 
 /// A wire's named points, in its own frame: `start`, `end`, `middle`
 /// (halfway along its path, which runs along x, then y, then z from each
-/// point to the next) and `points[k]`.
-pub fn wire_features(points: &[[Real; 3]]) -> Vec<Feature> {
+/// point to the next, or `straight`) and `points[k]`.
+pub fn wire_features(points: &[[Real; 3]], straight: bool) -> Vec<Feature> {
     let feature = |name: String, point: [Real; 3]| Feature {
         name,
         point,
@@ -536,6 +536,14 @@ pub fn wire_features(points: &[[Real; 3]]) -> Vec<Feature> {
     };
     let mut runs = Vec::new();
     for pair in points.windows(2) {
+        if straight {
+            let length = (0..3)
+                .map(|axis| (pair[1][axis] - pair[0][axis]).powi(2))
+                .sum::<Real>()
+                .sqrt();
+            runs.push((pair[0], pair[1], length));
+            continue;
+        }
         let mut at = pair[0];
         for axis in 0..3 {
             let mut next = at;
@@ -573,7 +581,7 @@ pub fn wire_features(points: &[[Real; 3]]) -> Vec<Feature> {
 /// Whether `name` names a point of a wire of `count` points; the error
 /// lists the names it has.
 pub fn check_wire_name(count: usize, name: &str) -> Result<(), String> {
-    if wire_features(&vec![[0.0; 3]; count])
+    if wire_features(&vec![[0.0; 3]; count], false)
         .iter()
         .any(|feature| feature.name == name.trim())
     {
@@ -749,6 +757,33 @@ mod tests {
 
     fn p(x: Real, y: Option<Real>, z: Real) -> Point<Real> {
         Point::new(Some(x), y, Some(z))
+    }
+
+    #[test]
+    fn a_straight_wires_middle_lies_halfway_along_its_pieces() {
+        let points = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [3.0, 4.0, 10.0]];
+        let middle = |straight| {
+            wire_features(&points, straight)
+                .into_iter()
+                .find(|f| f.name == "middle")
+                .map(|f| f.point)
+        };
+        // 15 long straight, 17 along the axes.
+        assert_eq!(middle(true), Some([3.0, 4.0, 2.5]));
+        assert_eq!(middle(false), Some([3.0, 4.0, 1.5]));
+    }
+
+    #[test]
+    fn a_wire_keeps_its_meaning_without_the_flag() {
+        let kind: crate::data::node::NodeKind<String> = serde_json::from_str(
+            r#"{"kind":"wire","material":1,"radius":"0.5","path":[{"x":"0","y":"0","z":"0"},{"x":"1","y":"1","z":"1"}]}"#,
+        )
+        .unwrap();
+        let crate::data::node::NodeKind::Wire { straight, .. } = &kind else {
+            panic!("a wire");
+        };
+        assert!(!straight);
+        assert!(!serde_json::to_string(&kind).unwrap().contains("straight"));
     }
 
     #[test]

@@ -193,7 +193,8 @@ GPU too, but not of lossy metal, which it does not support.
   resonance does not shift with the cell size.
 - The path runs along mesh edges, along x, then y, then z between its
   points, as elements' paths do; the mesher puts lines through its
-  points. Slanted wires come later.
+  points. With `straight` it runs straight from each point to the next,
+  at any angle and off the lines (built 2026-12-23, issue 13).
 - An element may sit in a wire: its anchor is a point on the path
   (`{ "anchor": "dipole", "at": 0.5 }`, the middle), and the wire leaves
   that edge to it. That is a loaded or fed wire antenna.

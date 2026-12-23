@@ -337,6 +337,48 @@ Built on 2026-12-17, to review: 2D's Bloch runs
 - **Refused**: waveguide ports, elements, discrete ports and sources,
   nonlinear materials and the GPU.
 
+## Straight thin wires
+
+Built on 2026-12-23 on the CPU (issue 13 of the
+[validation](validation.md)): a wire with `straight` runs straight from
+each point to the next, at any angle and off the mesh lines, where a
+wire along the axes is a staircase on them (`fdtd_3d/oblique.rs`).
+
+- **A line beside the grid** (Holland and Simpson; at any angle
+  Guiffaut, Reineix and Pecqueux, 2012): currents on segments about a
+  cell long along the true path, charges at the nodes between them, the
+  telegrapher's equations L' ∂I/∂t = ⟨E·t⟩ − ∂(q/C')/∂s, ∂q/∂t = −∂I/∂s.
+  I steps half a step after E, from E and the charges, and enters E's
+  update as a current density; the charges step with E.
+- **Charge-conserving deposition** (Esirkepov, 2001). The grid holds the
+  wire's charge spread over its nodes by quadratic B-splines; a segment's
+  current goes on the E edges so that each node's charge changes by what
+  its edges carry, moving a unit charge along the path in steps of at
+  most half a cell. The segment sees the voltage along the same edges,
+  the transpose, so the update keeps its energy. A first version spread
+  the current with the same splines but did not conserve charge: a
+  slanted wire rang 0.9 % high at 30° and 1.2 % low at 45°, with a
+  spurious mode at 6 GHz ([pitfalls](pitfalls.md)).
+- **The in-cell part**: the grid carries the wire as one of radius R0,
+  what its splines spread it over, and L' = μ ln(R0/a)/2π, C' =
+  2π ε/ln(R0/a) hold the field between R0 and the radius a. R0 comes
+  from the square lattice's Green function over the splines across each
+  component's axis at the segment's middle, weighted by the tangent's
+  share along it: 0.61 to 0.72 of a cell, by where the wire lies in it.
+  ln(R0/a) below 0.5 is refused.
+- **Ends and joins**: wires that share an end point join there, at one
+  node; a free end's node has half a segment's length; one in a
+  conductor or on an electric face is grounded, at no potential. Splines
+  that reach past an electric face land on their images inside it (a
+  charge and a current along the face change sign, a current across it
+  keeps it): dropped, a monopole on the face rang 4.6 % high.
+- **Checked** against a moment method: a free 150 mm wire of radius
+  0.5 mm backscatters most at 0.930 GHz; along z 0.9356, half a cell off
+  the lines 0.9368, at 30° 0.9347, at 45° 0.9338 GHz, at 40 cells per
+  wavelength. Its time step is the grid's.
+- **Not yet**: ports and elements on a straight wire, joins with wires
+  along the axes, the GPU, and lossy wires' loss; each is refused.
+
 ## On a GPU
 
 Built on 2026-12-17, to review: `fdtd_3d_gpu`, phase 1 stepped on the

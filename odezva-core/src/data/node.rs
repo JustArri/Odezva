@@ -224,11 +224,15 @@ pub enum NodeKind<F> {
     },
     /// 3D: a conductor of `radius`, below a cell, along `path`, which runs
     /// along x, then y, then z from each point to the next, as an element's
-    /// edge path does. Its `material` is PEC or a lossy metal.
+    /// edge path does, or `straight` from each point to the next, at any
+    /// angle and off the mesh lines. Its `material` is PEC or a lossy
+    /// metal.
     Wire {
         material: MaterialId,
         path: Vec<Point<F>>,
         radius: F,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        straight: bool,
     },
     /// 3D: a KiCad board, its file kept in the project's `boards` under
     /// `source`, its hash ([`crate::data::board`]). Its copper is sheets
@@ -402,12 +406,14 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 material,
                 path,
                 radius,
+                straight,
             } => {
                 let path = path.into_iter().map(|point| point.map(f)).collect();
                 NodeKind::Wire {
                     material,
                     path,
                     radius: f(&crate::data::object::RADIUS, radius),
+                    straight,
                 }
             }
             NodeKind::Board {
@@ -772,6 +778,9 @@ pub struct NodePatch {
     pub path: Option<Vec<Point<String>>>,
     /// A wire's.
     pub radius: Option<String>,
+    /// A wire's: straight from each point to the next rather than along
+    /// x, then y, then z.
+    pub straight: Option<bool>,
     /// A board's: its dielectric layers' materials; replaces them all.
     pub dielectrics: Option<BTreeMap<String, MaterialId>>,
     /// A board's; replaces it whole.
@@ -1755,7 +1764,11 @@ impl Nodes {
                     material,
                     path,
                     radius,
+                    straight,
                 } => {
+                    if let Some(new) = patch.straight {
+                        *straight = new;
+                    }
                     if let Some(Some(new)) = patch.material {
                         *material = new;
                     }

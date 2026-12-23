@@ -782,6 +782,11 @@ impl Gpu {
                 taps.insert((tap, needs), reads);
             }
         }
+        if !space.oblique.is_empty() {
+            return Err(
+                "straight thin wires do not step on the GPU yet; run the setup with fdtd_3d".into(),
+            );
+        }
         if mesh.is_some_and(GridMesh::dispersive_losses) {
             return Err(
                 "the energy balance of dispersive materials is not taken on the GPU yet; run \

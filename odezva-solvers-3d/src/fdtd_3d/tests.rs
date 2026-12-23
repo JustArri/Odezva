@@ -979,6 +979,7 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
                             point("18", "14", "12"),
                         ],
                         radius: "0.1".into(),
+                        straight: false,
                     },
                 ))
                 .unwrap();
@@ -3333,6 +3334,7 @@ fn wire_dipole(radius: &str, cells: &str) -> f64 {
                 material: PEC,
                 path: vec![point("100", "100", "75"), point("100", "100", "225")],
                 radius: radius.into(),
+                straight: false,
             },
         ))
         .unwrap();
@@ -3382,6 +3384,165 @@ fn a_thin_wire_dipole_resonates_by_its_length_and_radius() {
     );
 }
 
+/// The backscattering resonance (Hz) of the wires `paths` (mm) of radius
+/// 0.5 mm, in an open box 200 × 200 × 300 mm (× 150 with an electric
+/// z_min), under a plane wave along y with E at `tilt`° from z towards x:
+/// the peak of the backscatter over 0.85 to 1.05 GHz, a parabola through
+/// its three highest points.
+fn backscatter_resonance(paths: &[Vec<[f64; 3]>], straight: bool, tilt: f64, ground: bool) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let height = if ground { "150" } else { "300" };
+    let mut project = project_in(
+        ("200", "200", height),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    if ground {
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces {
+                    x_min: Some(Boundary::Open),
+                    x_max: Some(Boundary::Open),
+                    y_min: Some(Boundary::Open),
+                    y_max: Some(Boundary::Open),
+                    z_min: Boundary::Electric,
+                    z_max: Boundary::Open,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    for (k, path) in paths.iter().enumerate() {
+        let path = path
+            .iter()
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .collect();
+        project
+            .create_node(NodeInput::new(
+                format!("wire {k}"),
+                NodeKind::Wire {
+                    material: PEC,
+                    path,
+                    radius: "0.5".into(),
+                    straight,
+                },
+            ))
+            .unwrap();
+    }
+    plane_wave(&mut project, "90", "90", &format!("{tilt}"));
+    let frequencies: Vec<f64> = (0..9).map(|k| 0.85 + 0.025 * k as f64).collect();
+    for f in &frequencies {
+        far_field(&mut project, &format!("{f}"), "10");
+    }
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let backscatter: Vec<f64> = results
+        .outputs
+        .iter()
+        .filter_map(|result| match &result.data {
+            OutputData::FarField(far) => {
+                let rcs = real(&far.rcs.as_ref().expect("an RCS").data);
+                let columns = far.phi.shape[0];
+                Some(rcs[9 * columns + 27])
+            }
+            _ => None,
+        })
+        .collect();
+    let k = (1..backscatter.len() - 1)
+        .max_by(|&a, &b| backscatter[a].total_cmp(&backscatter[b]))
+        .expect("a peak");
+    let (y0, y1, y2) = (backscatter[k - 1], backscatter[k], backscatter[k + 1]);
+    let shift = 0.5 * (y0 - y2) / (y0 - 2.0 * y1 + y2);
+    (frequencies[k] + 0.025 * shift) * 1e9
+}
+
+/// A straight 150 mm wire, its middle at (100 + `offset`, 100, 150) mm,
+/// tilted by `tilt`° from z towards x: its two ends.
+fn tilted(tilt: f64, offset: f64) -> Vec<[f64; 3]> {
+    let (sin, cos) = tilt.to_radians().sin_cos();
+    [-1.0, 1.0]
+        .map(|sign| {
+            [
+                100.0 + offset + sign * 75.0 * sin,
+                100.0,
+                150.0 + sign * 75.0 * cos,
+            ]
+        })
+        .to_vec()
+}
+
+#[test]
+fn straight_wires_scatter_as_a_moment_method_says_at_any_angle() {
+    // The free 150 mm wire of radius 0.5 mm, broadside: its backscatter
+    // peaks at 0.930 GHz by a moment method (mixed potentials, triangle
+    // basis, reduced kernel; 0.9305 and 0.9291 GHz with 150 and 300
+    // segments, and its fed dipole resonates at 0.944 GHz, as the thin
+    // wire test's reference). Tilted, off the mesh lines, drawn as two
+    // wires that join, or as a monopole on an electric face, it is the
+    // same wire. With a current spread over the edges as the wire runs
+    // (not charge-conserving), the grid held spurious charge along a
+    // slanted wire, which rang 0.9 % high at 30° and 1.2 % low at 45°.
+    let reference = 0.930e9;
+    let found: Vec<(&str, f64)> = vec![
+        (
+            "along z",
+            backscatter_resonance(&[tilted(0.0, 0.0)], true, 0.0, false),
+        ),
+        (
+            "off the lines",
+            backscatter_resonance(&[tilted(0.0, 2.7)], true, 0.0, false),
+        ),
+        (
+            "at 30°",
+            backscatter_resonance(&[tilted(30.0, 0.0)], true, 30.0, false),
+        ),
+        (
+            "at 45°",
+            backscatter_resonance(&[tilted(45.0, 1.3)], true, 45.0, false),
+        ),
+        (
+            "in two",
+            backscatter_resonance(
+                &[
+                    vec![[100.0, 100.0, 75.0], [100.0, 100.0, 150.0]],
+                    vec![[100.0, 100.0, 150.0], [100.0, 100.0, 225.0]],
+                ],
+                true,
+                0.0,
+                false,
+            ),
+        ),
+        (
+            "monopole",
+            backscatter_resonance(
+                &[vec![[100.0, 100.0, 0.0], [100.0, 100.0, 75.0]]],
+                true,
+                0.0,
+                true,
+            ),
+        ),
+    ];
+    eprintln!("backscatter resonances {found:?} Hz against {reference}");
+    let along = found[0].1;
+    for &(what, f) in &found {
+        assert!(
+            (f / reference - 1.0).abs() < 0.01,
+            "{what}: {f} Hz against {reference}"
+        );
+        assert!(
+            (f / along - 1.0).abs() < 0.004,
+            "{what}: {f} Hz against {along} along z"
+        );
+    }
+}
+
 #[test]
 fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     // Half of the 150 mm dipole on an electric z_min with no padding, fed
@@ -3415,6 +3576,7 @@ fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
                 material: PEC,
                 path: vec![point("100", "100", "0"), point("100", "100", "75")],
                 radius: "0.5".into(),
+                straight: false,
             },
         ))
         .unwrap();
@@ -3470,6 +3632,7 @@ fn fed_monopole(through: bool) -> f64 {
                 material: PEC,
                 path: vec![point("100", "100", foot), point("100", "100", "75")],
                 radius: "0.5".into(),
+                straight: false,
             },
         ))
         .unwrap();
@@ -3531,6 +3694,7 @@ fn closed_staircase(max_time: &str) -> f64 {
                 material: PEC,
                 path,
                 radius: "0.01".into(),
+                straight: false,
             },
         ))
         .unwrap();

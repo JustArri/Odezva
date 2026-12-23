@@ -298,10 +298,31 @@ a local change.
     so the staircase's perimeter 8r is λ at 10 GHz (r = λ/8, pitch λ tan
     13°), and checks the axial mode there; the circle C = λ is reported
     beside it. The oblique model stays open, with this design note.
+    **Steps 1–2 built** (2026-12-23): a wire's `straight` flag (off by
+    default, so stored projects keep their meaning) and its model on the
+    CPU: currents and charges along the true path, deposited on the grid
+    so that its charge is the wire's ([design](fdtd-3d.md#straight-thin-wires)).
+    A free 150 mm wire's backscatter peaks within 0.3 % at 0°, 30°, 45°
+    and half a cell off the lines, 0.4–0.7 % above a moment method's
+    0.930 GHz. **Still open**: ports and elements on a straight wire
+    (step 3), the GPU (step 4), and c30 drawn for C = λ (step 5).
+14. **A staircased thin wire diverges under a plane wave.** Found while
+    building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
+    open box under a plane wave along y, diverged at 8.5 ns at 40 cells
+    per wavelength, on the way to −60 dB. The same wire straight does
+    not. Not diagnosed yet.
 
 ## Bugs found and fixed
 
 Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
+
+- **A slanted thin wire whose current left charge on the grid**
+  (`odezva-solvers-3d`, `fdtd_3d/oblique.rs`, new with issue 13's
+  straight wires). Spread with splines but not conserving charge, a
+  slanted wire's current left spurious charge along it, so it rang up
+  to 1.2 % off, by its angle. Deposited as Esirkepov's scheme does, it
+  rings alike at every angle. Guarded by
+  `straight_wires_scatter_as_a_moment_method_says_at_any_angle`.
 
 - **Conformal walls that converged at first order** (`odezva-solvers-3d`,
   `fdtd_3d/walls.rs`, `modes.rs`, `port.rs`, `fields.rs`, `gpu.rs`,

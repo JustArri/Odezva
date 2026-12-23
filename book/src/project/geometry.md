@@ -18,7 +18,7 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 ├── polar     { axis?, origin?, count }          turned count times about an axis
 ├── symmetric { group, axis?, origin? }          a point group's copies of one part
 ├── sheet   { axis, at, profile, material, thickness? }   a conductor of no thickness
-├── wire    { path, radius, material }           a thin wire, 3D
+├── wire    { path, radius, material, straight } a thin wire, 3D
 ├── board   { source, copper, dielectrics?, components?, leave_out? }   a KiCad board
 └── mesh    { source, material, scale? }         a triangle mesh, such as an STL file
 
@@ -394,6 +394,15 @@ Resolving them would cost cells for nothing.
   size. A radius above a cell's width over e is refused: make it a
   cylinder. Its points and radius must be constant; a lossy wire runs as
   PEC, with a warning.
+- A wire with `"straight": true` runs straight from each point to the
+  next, at any angle, and its points need not lie on mesh lines: a
+  slanted wire, a loop or a helix drawn as a polygon keeps its length,
+  where a wire along the axes is a staircase up to √2 longer. It is off
+  by default, so a stored project keeps its meaning. Straight wires that
+  share an end point join there; one ending on a conductor or an electric
+  face is grounded. The 3D FDTD takes them on the CPU; ports and elements
+  on a straight wire, and joins with wires along the axes, are refused
+  for now ([design](../design/fdtd-3d.md)).
 - Ports and elements anchor on a wire: a discrete port from `middle`
   feeds a dipole, and the wire leaves its edge to it.
 - Sheets and wires copy in copy nodes, and take transforms, but are no
@@ -670,7 +679,7 @@ The features, in the shape's own coordinates:
 | Cylinder, cone | `center`, `start`, `end` (its axis' ends) |
 | Torus | `center` |
 | Revolve | `center` (of its bounds), `origin` |
-| Wire node | `start`, `end`, `middle` (half its length along its runs), `points[k]` |
+| Wire node | `start`, `end`, `middle` (half its length along its runs, or its pieces when straight), `points[k]` |
 | Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
 | Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
