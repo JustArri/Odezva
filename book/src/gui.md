@@ -42,6 +42,16 @@
   it is. An
   issue links to the entity and field it is about. A project opens with its
   model built, so this is needed only after edits.
+- **Every warning is in the Issues tab**, in one list, and nowhere else:
+  - the model's errors and warnings;
+  - the solver's warnings from each setup's newest finished job, and from
+    the job open in Results or Jobs, each linking to that job's results;
+  - a setup its solver cannot run as given: a missing solver, excitations
+    together, a setting or diagnostic the solver does not take;
+  - an optimization that cannot run as set;
+  - a dispersion table fitted past its limit.
+
+  A form keeps only what explains an input or the action just taken.
 - **Selection is shared** between the geometry view and the editors.
 
 ## Editing in the 1D view

@@ -743,13 +743,6 @@
                                 </li>
                             {/each}
                         </ul>
-                        {#if results.warnings?.length}
-                            <ul class="text-warn text-xs">
-                                {#each results.warnings as warning, index (index)}
-                                    <li>{warning}</li>
-                                {/each}
-                            </ul>
-                        {/if}
                         {#if results.diagnostics?.length}
                             <h4 class="eyebrow mt-2">Solver data</h4>
                             <ul class="text-xs">

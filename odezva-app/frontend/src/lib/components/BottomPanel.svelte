@@ -22,6 +22,15 @@
     import JobState from './JobState.svelte';
     import ParametersEditor from './ParametersEditor.svelte';
     import MasksEditor from './MasksEditor.svelte';
+    import {
+        fitIssues,
+        jobIssues,
+        loadFitWarnings,
+        loadJobWarnings,
+        settingIssues,
+        warnedJobs,
+        type AppWarning
+    } from '$lib/state/warnings.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -36,6 +45,22 @@
     const parts = $derived(partLabels(jobs));
     const issues = $derived(store.issues);
     const errors = $derived(issues.filter((issue) => !issue.warning).length);
+    // The job opened in Results or Jobs, whose warnings show even when older.
+    const opened = $derived(
+        page.url.pathname.endsWith('/results')
+            ? page.url.searchParams.get('job')
+            : page.url.pathname.endsWith('/jobs')
+              ? page.url.searchParams.get('id')
+              : null
+    );
+    const warned = $derived(warnedJobs(jobs, opened));
+    $effect(() => loadJobWarnings(warned));
+    $effect(() => loadFitWarnings(projectId, store.details));
+    const warnings: AppWarning[] = $derived([
+        ...settingIssues(projectId, store.details),
+        ...fitIssues(projectId, store.details),
+        ...jobIssues(projectId, warned)
+    ]);
     /** Whether an issue needs no setup prefix: a model issue, or about its setup. */
     const ownSetup = (issue: Issue) =>
         issue.setup == null || (issue.target.kind === 'setup' && issue.target.id === issue.setup);
@@ -58,7 +83,7 @@
         {
             id: 'issues' as const,
             label: 'Issues',
-            count: errors || issues.length,
+            count: errors || issues.length + warnings.length,
             tone: errors ? 'danger' : 'warn'
         },
         { id: 'jobs' as const, label: 'Jobs', count: active, tone: 'accent' },
@@ -85,6 +110,21 @@
         window.addEventListener('pointerup', up);
     }
 </script>
+
+{#snippet row(href: string, isWarning: boolean, where: string, message: string)}
+    <li>
+        <a {href} class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
+            <Icon
+                icon={isWarning ? warning : alert}
+                class={[
+                    'size-3.5 shrink-0 self-center',
+                    isWarning ? 'text-warn' : 'text-danger'
+                ]} />
+            <span class="text-muted shrink-0 text-xs">{where}</span>
+            <span>{message}</span>
+        </a>
+    </li>
+{/snippet}
 
 <section
     class="border-line bg-panel relative flex shrink-0 flex-col border-t"
@@ -153,43 +193,34 @@
                 ui.bottomTab === 'jobs' ? 'px-1' : 'px-3'
             ]}>
             {#if ui.bottomTab === 'issues'}
-                {#if store.model == null}
+                {#if store.model == null && !warnings.length}
                     <p class="text-muted">Check the project to see its issues.</p>
-                {:else if issues.length === 0}
+                {:else if issues.length === 0 && !warnings.length}
                     <p class="text-muted">
                         No issues{store.dirty
                             ? ' in the last model; it misses the latest edits'
                             : ''}.
                     </p>
                 {:else}
-                    {#if store.dirty}
+                    {#if store.dirty && issues.length}
                         <p class="text-warn mb-1 text-xs">
-                            These are the last model's issues; it misses the latest edits.
+                            The model's issues are the last model's; it misses the latest edits.
                         </p>
                     {/if}
                     <ul>
                         {#each issues as issue, index (index)}
-                            <li>
-                                <a
-                                    href={issueLink(issue)}
-                                    class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
-                                    <Icon
-                                        icon={issue.warning ? warning : alert}
-                                        class={[
-                                            'size-3.5 shrink-0 self-center',
-                                            issue.warning ? 'text-warn' : 'text-danger'
-                                        ]} />
-                                    <span class="text-muted shrink-0 text-xs">
-                                        {ownSetup(issue)
-                                            ? ''
-                                            : `${setupName(issue.setup!)}: `}{describeTarget(
-                                            issue.target,
-                                            store.details
-                                        )}{issue.field ? ` · ${issue.field}` : ''}
-                                    </span>
-                                    <span>{issue.message}</span>
-                                </a>
-                            </li>
+                            {@render row(
+                                issueLink(issue),
+                                issue.warning ?? false,
+                                `${ownSetup(issue) ? '' : `${setupName(issue.setup!)}: `}${describeTarget(
+                                    issue.target,
+                                    store.details
+                                )}${issue.field ? ` · ${issue.field}` : ''}`,
+                                issue.message
+                            )}
+                        {/each}
+                        {#each warnings as entry, index (index)}
+                            {@render row(entry.href, true, entry.where, entry.message)}
                         {/each}
                     </ul>
                 {/if}

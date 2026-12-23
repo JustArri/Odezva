@@ -419,13 +419,6 @@
                         </a>
                         v{runner.version}. Settings left at their default follow the solver.
                     </p>
-                {:else if solversLoaded()}
-                    <p class="text-warn text-xs">
-                        The job service has no solver <code>{settings.solver}</code>
-                        , so this setup cannot run and its settings cannot be checked.
-                        <a class="underline" href="/solvers">See the solvers</a>
-                        .
-                    </p>
                 {/if}
 
                 {#if listed.length}
@@ -521,11 +514,6 @@
                     {#if settings.simultaneous}
                         {@const together = settings.simultaneous}
                         {@const drives = drivesOf(target)}
-                        {#if runner && !runner.capabilities.simultaneous}
-                            <p class="text-warn text-xs">
-                                {runner.name} does not solve excitations together.
-                            </p>
-                        {/if}
                         <p class="text-muted text-xs">
                             Each drive is its excitation's signal times its amplitude, starting
                             after its delay. A phase shifts it further by its share of a period of
@@ -857,7 +845,7 @@
                             {#each unknownDiagnostics as id (id)}
                                 <li class="flex items-center gap-2 text-sm">
                                     <code>{id}</code>
-                                    <span class="text-warn text-xs">
+                                    <span class="text-muted text-xs">
                                         not offered by {runner?.name ?? 'the solver'}
                                     </span>
                                     <button
