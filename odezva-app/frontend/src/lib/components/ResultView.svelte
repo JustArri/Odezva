@@ -3297,6 +3297,7 @@ the domain out along marked, what that means in their tooltip. -->
                         </label>
                         <DragNumber
                             label="Fog density"
+                            narrow
                             title="How thick the fog is: drag, click to type, or scroll"
                             min={1}
                             max={100}
@@ -3305,6 +3306,7 @@ the domain out along marked, what that means in their tooltip. -->
                             onchange={(density) => (ui.fieldFog = { ...fog, density })} />
                         <DragNumber
                             label="Where the fog starts"
+                            narrow
                             title={`Where the fog starts, as a share of the color range: weaker values stay clear. ${db ? 'This start is for dB scales, where weak fields take much of the range; linear scales keep their own' : 'This start is for linear scales; dB scales keep their own'}. Drag, click to type, or scroll`}
                             prefix="from "
                             suffix={db ? ' % (dB)' : ' %'}

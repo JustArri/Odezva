@@ -13,6 +13,8 @@
         suffix = '',
         title,
         disabled = false,
+        /** Narrower, for a row of several. */
+        narrow = false,
         onchange
     }: {
         value: number;
@@ -25,6 +27,7 @@
         suffix?: string;
         title?: string;
         disabled?: boolean;
+        narrow?: boolean;
         onchange: (value: number) => void;
     } = $props();
 
@@ -69,7 +72,7 @@
 {#if editing}
     <input
         bind:this={input}
-        class="control h-7 w-24 py-0 text-center text-xs tabular-nums"
+        class={['control h-7 py-0 text-center text-xs tabular-nums', narrow ? 'w-16' : 'w-24']}
         type="number"
         aria-label={label}
         {min}
@@ -84,7 +87,8 @@
 {:else}
     <div
         class={[
-            'control group flex h-7 w-auto min-w-24 items-center justify-between gap-0.5 px-0.5 py-0 text-xs whitespace-nowrap tabular-nums select-none',
+            'control group flex h-7 w-auto items-center justify-between gap-0.5 px-0.5 py-0 text-xs whitespace-nowrap tabular-nums select-none',
+            narrow ? 'min-w-16' : 'min-w-24',
             disabled ? 'opacity-40' : 'cursor-ew-resize'
         ]}
         role="spinbutton"
