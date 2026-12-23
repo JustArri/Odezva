@@ -23,7 +23,13 @@
     import ViewCube from './ViewCube.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
-    import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
+    import type {
+        Boundary,
+        ExprInfo,
+        Face,
+        ModeExprInfo,
+        PointExprInfo
+    } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { constant } from '$lib/geometry';
     import {
@@ -61,6 +67,17 @@
     import { currentLoop, voltagePath, type MeshLines } from '$lib/integrals';
     import { portLines } from '$lib/excitations';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
+    import {
+        circuitSymbol,
+        devicePlace,
+        keepVisible,
+        loadSymbol,
+        reversed,
+        tint,
+        type SymbolKind
+    } from '$lib/loadSymbols';
+    import { copiersOf, holderWorld3, worldCopies } from '$lib/copies';
+    import { apply3, compose3, IDENTITY3, type Affine3 } from '$lib/solids';
     import MeshPicker from './MeshPicker.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -135,6 +152,7 @@
         const camera = view?.camera;
         if (!renderer || !view || !camera) return;
         turn = view.turn();
+        keepVisible(loadPickable, camera, renderer.domElement.clientHeight);
         const planes = slice();
         // The cells shown are those on the kept side, which turns with the camera.
         const side = planes.length
@@ -272,6 +290,8 @@
 
     /** Object meshes by object id, for picking. */
     let pickable: THREE.Mesh[] = [];
+    /** Elements' and sources' symbols, picked before the objects. */
+    let loadPickable: THREE.Object3D[] = [];
 
     function buildMesh() {
         if (!host) return;
@@ -289,6 +309,7 @@
         content = new THREE.Group();
         scene.add(content);
         pickable = [];
+        loadPickable = [];
         const accent = themeColor('--color-accent');
         const line = themeColor('--color-line-strong');
         const fg = themeColor('--color-fg');
@@ -419,6 +440,7 @@
         }
 
         buildMesh();
+        addLoads(accent);
         if (section === 'excitations') addExcitation(accent);
         if (section === 'elements') addElement(accent);
         if (section === 'outputs') addOutput(accent);
@@ -776,6 +798,96 @@
         }
     }
 
+    /** A port mode's polarization angle, where it has one: a TEM mode's. */
+    const portAngle = (mode: ModeExprInfo | undefined) =>
+        mode && 'polarization' in mode ? mode.polarization.angle : null;
+
+    /** Where the copy nodes holding `parent` put what sits in it: one map each copy. */
+    function copyMaps(parent: unknown, excitation: boolean): Affine3[] {
+        let maps: Affine3[] = [IDENTITY3];
+        for (const copier of copiersOf(details, parent as number | null, excitation)) {
+            const copies = worldCopies(copier, holderWorld3(details, copier.id));
+            if (!copies) continue;
+            maps = maps.flatMap((outer) => copies.map(({ map }) => compose3(outer, map)));
+        }
+        return maps;
+    }
+
+    /**
+     * Every lumped element and discrete source as a part at its device's
+     * edge, its path as a thin wire, in each copy; the selected one in the
+     * accent color.
+     */
+    function addLoads(accent: THREE.Color) {
+        const wire = themeColor('--color-muted');
+        const loads: {
+            section: 'elements' | 'excitations';
+            id: number;
+            parent: unknown;
+            position: PointExprInfo;
+            end?: PointExprInfo | null;
+            kind: SymbolKind;
+        }[] = [];
+        for (const element of details.elements)
+            loads.push({
+                section: 'elements',
+                id: element.id,
+                parent: element.parent,
+                position: element.position,
+                end: element.end,
+                kind: circuitSymbol(element.circuit)
+            });
+        for (const excitation of details.excitations) {
+            const kind = excitation.kind;
+            if (kind.type === 'discrete_port')
+                loads.push({
+                    section: 'excitations',
+                    id: excitation.id,
+                    parent: excitation.parent,
+                    position: kind.position,
+                    end: kind.end,
+                    kind: { type: 'port', reverse: reversed(portAngle(kind.modes[0])) }
+                });
+            else if (kind.type === 'voltage_source' || kind.type === 'current_source')
+                loads.push({
+                    section: 'excitations',
+                    id: excitation.id,
+                    parent: excitation.parent,
+                    position: kind.position,
+                    end: kind.end,
+                    kind: {
+                        type: kind.type === 'voltage_source' ? 'voltage' : 'current',
+                        reverse: reversed(kind.polarization.angle)
+                    }
+                });
+        }
+        for (const load of loads) {
+            const start = pointOf(load.position);
+            const last = load.end ? pointOf(load.end) : null;
+            if (!start || !last) continue;
+            const chosen = section === load.section && selected === load.id;
+            for (const map of copyMaps(load.parent, load.section === 'excitations')) {
+                const [a, b] = [start, last].map(
+                    (point) => new THREE.Vector3(...apply3(map, point.toArray() as Vec3))
+                );
+                const symbol = loadSymbol(load.kind, a, b);
+                if (!symbol) continue;
+                if (chosen) tint(symbol, accent);
+                symbol.traverse((object) => {
+                    object.userData.load = { section: load.section, id: load.id };
+                });
+                content.add(symbol);
+                loadPickable.push(symbol);
+                content.add(
+                    new THREE.Line(
+                        new THREE.BufferGeometry().setFromPoints(devicePlace(a, b).points),
+                        new THREE.LineBasicMaterial({ color: chosen ? accent : wire })
+                    )
+                );
+            }
+        }
+    }
+
     /** The selected excitation: a plane wave's travel and E, or a port's place. */
     function addExcitation(accent: THREE.Color) {
         const excitation = details.excitations.find((e) => e.id === selected);
@@ -869,8 +981,8 @@
     }
 
     /**
-     * A path of edges as the solver meshes it: from the point along x, then
-     * y, then z to the end, with its device at the middle of its length.
+     * A path of edges as the solver meshes it, in front of everything: from
+     * the point along x, then y, then z to the end.
      */
     function addPath(
         position: Parameters<typeof pointOf>[0],
@@ -893,18 +1005,8 @@
                 new THREE.LineBasicMaterial({ color: accent, depthTest: false })
             )
         );
-        // The device: halfway along the path.
-        const lengths = points.slice(1).map((point, k) => point.distanceTo(points[k]));
-        let rest = lengths.reduce((a, b) => a + b, 0) / 2;
-        let middle = start.clone();
-        for (let k = 0; k < lengths.length; k++) {
-            if (rest <= lengths[k] && lengths[k] > 0) {
-                middle = points[k].clone().lerp(points[k + 1], rest / lengths[k]);
-                break;
-            }
-            rest -= lengths[k];
-        }
-        content.add(marker(middle, accent, span));
+        // With an end, its symbol shows the device; without, a dot where it is.
+        if (!last) content.add(marker(start, accent, span));
     }
 
     function marker(at: THREE.Vector3, color: THREE.Color, span: number): THREE.Mesh {
@@ -1236,6 +1338,24 @@
         return nodes;
     }
 
+    /** The element or source whose symbol is under the pointer, if any. */
+    function loadAt(clientX: number, clientY: number) {
+        const camera = view?.camera;
+        if (!camera || !loadPickable.length) return null;
+        const bounds = host.getBoundingClientRect();
+        const pointer = new THREE.Vector2(
+            ((clientX - bounds.left) / bounds.width) * 2 - 1,
+            -((clientY - bounds.top) / bounds.height) * 2 + 1
+        );
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(pointer, camera);
+        const hit = ray.intersectObjects(loadPickable, true)[0];
+        return (
+            (hit?.object.userData.load as { section: 'elements' | 'excitations'; id: number }) ??
+            null
+        );
+    }
+
     /** Each node followed by the groups that hold it, innermost first, each
      * once, to be selected as groups. */
     function withParents(nodes: { id: number; boolean: boolean }[]) {
@@ -1286,10 +1406,16 @@
             clearTimeout(holdTimer);
             holdTimer = null;
         }
-        if (!down || !view || section !== 'geometry') return;
+        if (!down || !view) return;
         const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
         down = null;
         if (moved > 4) return;
+        const load = loadAt(event.clientX, event.clientY);
+        if (load) {
+            select(store.id, load.section, load.id);
+            return;
+        }
+        if (section !== 'geometry') return;
         const through = ui.clickThrough(store.id);
         const hit = nodesAt(event.clientX, event.clientY).find(
             (node) => !through.some((held) => isWithin(details, node.id, held))
