@@ -73,6 +73,7 @@
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
     import { geometryOf, matrixOf, sheetGeometry, treeGeometry } from '$lib/solidMeshes';
     import { conductorMaterial, shownConductors } from '$lib/conductors';
+    import type { Vec3 } from '$lib/solids';
     import { arrowCells, centroids, cornerCells, cornerValues } from '$lib/surfaceView';
     import { vectorColor } from '$lib/vectorColormaps';
     import { placedBodies, unionSolids } from '$lib/solids';
@@ -716,21 +717,26 @@
         }
         // Sheets as flat polygons, wires as lines.
         if (extruded) return;
-        for (const { node, pieces } of shownConductors(details)) {
+        for (const { node, pieces, faces } of shownConductors(details)) {
             const material = details.materials.find((m) => m.id === conductorMaterial(node));
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
-            for (const points of pieces) {
-                const line = new THREE.BufferGeometry().setFromPoints(
+            const line = (points: Vec3[]) =>
+                new THREE.BufferGeometry().setFromPoints(
                     points.map((p) => new THREE.Vector3(...p))
                 );
-                if (node.kind === 'wire') {
-                    structure.add(new THREE.Line(line, new THREE.LineBasicMaterial({ color })));
-                    continue;
+            if (node.kind === 'wire') {
+                for (const points of pieces) {
+                    structure.add(
+                        new THREE.Line(line(points), new THREE.LineBasicMaterial({ color }))
+                    );
                 }
+                continue;
+            }
+            for (const face of faces) {
                 structure.add(
                     new THREE.Mesh(
-                        sheetGeometry(points),
+                        sheetGeometry(face.outer, face.holes),
                         new THREE.MeshStandardMaterial({
                             color,
                             transparent: true,
@@ -741,9 +747,11 @@
                         })
                     )
                 );
+            }
+            for (const points of pieces) {
                 structure.add(
                     new THREE.LineLoop(
-                        line,
+                        line(points),
                         new THREE.LineBasicMaterial({
                             color: edges,
                             transparent: true,

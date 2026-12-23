@@ -303,9 +303,9 @@
                         class="text-accent hover:underline">
                         {info.name}
                     </a>
-                    : free for noncommercial purposes, such as personal study, research, hobby
-                    projects and use by schools, charities, public research and government. Any
-                    commercial use needs a separate license from the licensor.
+                    : free for noncommercial purposes, such as personal study, research, hobby projects
+                    and use by schools, charities, public research and government. Any commercial use
+                    needs a separate license from the licensor.
                 </p>
                 <p class="text-muted text-xs">{info.notice}</p>
                 <p class="text-muted text-xs">

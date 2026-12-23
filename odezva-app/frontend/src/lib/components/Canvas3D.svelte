@@ -567,26 +567,28 @@
 
     /** Sheets as flat polygons, wires as lines, each copy where it is. */
     function addConductors(inGeometry: boolean, accent: THREE.Color, fg: THREE.Color) {
-        for (const { node, pieces } of shownConductors(details)) {
+        for (const { node, pieces, faces } of shownConductors(details)) {
             if (hidden(node.id)) continue;
             const material = details.materials.find((m) => m.id === conductorMaterial(node));
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
             const isSelected = inGeometry && chosen(node.id);
-            for (const points of pieces) {
-                const vectors = points.map((p) => new THREE.Vector3(...p));
-                if (node.kind === 'wire') {
+            if (node.kind === 'wire') {
+                for (const points of pieces) {
                     const wire = new THREE.Line(
-                        new THREE.BufferGeometry().setFromPoints(vectors),
+                        new THREE.BufferGeometry().setFromPoints(
+                            points.map((p) => new THREE.Vector3(...p))
+                        ),
                         new THREE.LineBasicMaterial({ color: isSelected ? accent : color })
                     );
                     if (isSelected) wire.renderOrder = 2;
                     content.add(wire);
-                    continue;
                 }
-                const geometry = sheetGeometry(points);
+                continue;
+            }
+            for (const face of faces) {
                 const sheet = new THREE.Mesh(
-                    geometry,
+                    sheetGeometry(face.outer, face.holes),
                     new THREE.MeshStandardMaterial({
                         color,
                         emissive: isSelected ? accent : new THREE.Color(0),
@@ -600,9 +602,13 @@
                 sheet.userData.kind = node.kind;
                 pickable.push(sheet);
                 content.add(sheet);
+            }
+            for (const points of pieces) {
                 content.add(
                     new THREE.LineLoop(
-                        new THREE.BufferGeometry().setFromPoints(vectors),
+                        new THREE.BufferGeometry().setFromPoints(
+                            points.map((p) => new THREE.Vector3(...p))
+                        ),
                         new THREE.LineBasicMaterial({
                             color: isSelected ? accent : fg,
                             transparent: !isSelected,

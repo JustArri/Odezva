@@ -1568,3 +1568,20 @@ inside (charge and a current along the face change sign, a current
 across it keeps it), and the monopole rings with its dipole within
 0.01 %. Guarded by
 `straight_wires_scatter_as_a_moment_method_says_at_any_angle`.
+
+## Sheets the GUI drew without their bevels, arcs and holes
+
+**Symptom.** A sheet's mitered bends, fillets, arcs and holes were in the
+model and the solver meshed them, but the GUI drew the sheet with square
+corners and no holes; a sheet profiled as a path, circle, ellipse or ring
+was not drawn at all.
+
+**Cause.** The GUI drew sheets with their own outline code, which took a
+box's or a polygon's bare points and nothing else, while objects went
+through the shared outline code that cuts bevels and turns arcs.
+
+**Fix.** A sheet's profile is moved into x and z the way the solver
+reads it (its plane's axes become x and z, bevels' edges renamed so) and
+drawn by the same outline code as objects, as faces with their holes. A
+hole turns against its outline, so a nonzero fill leaves it open in the
+field views. Guarded by `conductors.test.ts`.

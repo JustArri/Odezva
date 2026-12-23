@@ -554,8 +554,8 @@ export function featureEdges(geometry: THREE.BufferGeometry, angle: number): THR
     return edges;
 }
 
-/** A sheet's outline as a flat polygon, triangulated in the plane it spans. */
-export function sheetGeometry(points: Vec3[]): THREE.BufferGeometry {
+/** A sheet's face as a flat polygon, triangulated around its holes in the plane it spans. */
+export function sheetGeometry(points: Vec3[], holes: Vec3[][] = []): THREE.BufferGeometry {
     const vectors = points.map((p) => new THREE.Vector3(...p));
     const normal = new THREE.Vector3();
     for (let k = 0; k < vectors.length; k++) {
@@ -567,8 +567,13 @@ export function sheetGeometry(points: Vec3[]): THREE.BufferGeometry {
     const across = [normal.x, normal.y, normal.z].map(Math.abs);
     const drop = across.indexOf(Math.max(...across));
     const [u, v] = [0, 1, 2].filter((i) => i !== drop);
-    const flat = points.map((p) => new THREE.Vector2(p[u], p[v]));
-    const geometry = new THREE.BufferGeometry().setFromPoints(vectors);
-    if (vectors.length > 2) geometry.setIndex(THREE.ShapeUtils.triangulateShape(flat, []).flat());
+    const flat = (loop: Vec3[]) => loop.map((p) => new THREE.Vector2(p[u], p[v]));
+    const all = [...points, ...holes.flat()];
+    const geometry = new THREE.BufferGeometry().setFromPoints(
+        all.map((p) => new THREE.Vector3(...p))
+    );
+    if (points.length > 2) {
+        geometry.setIndex(THREE.ShapeUtils.triangulateShape(flat(points), holes.map(flat)).flat());
+    }
     return geometry;
 }

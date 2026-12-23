@@ -12,6 +12,9 @@ import { copyMaps, isCopying } from '$lib/copies';
 import { compose3, apply3, transform3, profileAxes, type Affine3, type Vec3 } from '$lib/solids';
 import { ancestors, groupEnabled } from '$lib/transform';
 import { formatNumber } from '$lib/units';
+import { outline, outlineLoops, type Outline } from '$lib/shapes';
+import { oriented, signedArea } from '$lib/contours';
+import type { XZ } from '$lib/transform';
 import { boardCopper, boardSummary, type BoardInfo } from '$lib/boards';
 import type { BoardView } from '$lib/generated/editor/models';
 
@@ -66,21 +69,19 @@ function vec(point: PointExprInfo): Vec3 | null {
     return x == null || y == null || z == null ? null : [x, y, z];
 }
 
-/** A sheet's outline in its own frame: its profile's corners at `at`. */
-export function sheetOutline(sheet: SheetInfo, space: boolean): Vec3[] | null {
+/** A filled face of a sheet: its outline and the holes it leaves out. */
+export type SheetFace = { outer: Vec3[]; holes: Vec3[][] };
+
+/**
+ * A sheet's faces in its own frame, at `at`: its profile as the solver
+ * takes it, bevels cut, arcs and fillets in short chords, holes kept. A 2D
+ * sheet is a segment along the plane's other axis, one face of two points.
+ */
+export function sheetFaces(sheet: SheetInfo, space: boolean): SheetFace[] | null {
     const at = value(sheet.at);
     if (at == null) return null;
-    const [u, v] = profileAxes[sheet.axis];
-    const place = (a: number, b: number): Vec3 => {
-        const p: Vec3 = [0, 0, 0];
-        p[index[sheet.axis]] = at;
-        p[index[u]] = a;
-        p[index[v]] = b;
-        return p;
-    };
     const shape = sheet.profile;
     if (!space) {
-        // A 2D sheet is a segment along the plane's other axis.
         if (shape.type !== 'box') return null;
         const along: Axis = sheet.axis === 'x' ? 'z' : 'x';
         const [start, end] = [value(shape.min[along]), value(shape.max[along])];
@@ -91,35 +92,100 @@ export function sheetOutline(sheet: SheetInfo, space: boolean): Vec3[] | null {
             q[index[along]] = t;
             return q;
         };
-        return [p(start), p(end)];
+        return [{ outer: [p(start), p(end)], holes: [] }];
     }
-    const corners = profileCorners(shape, u, v);
-    return corners && corners.map(([a, b]) => place(a, b));
+    const [u, v] = profileAxes[sheet.axis];
+    const drawn = outline(inPlane(shape, u, v));
+    if (!drawn) return null;
+    const place = ([a, b]: XZ): Vec3 => {
+        const p: Vec3 = [0, 0, 0];
+        p[index[sheet.axis]] = at;
+        p[index[u]] = a;
+        p[index[v]] = b;
+        return p;
+    };
+    return planeFaces(drawn).map((face) => ({
+        outer: face.outer.map(place),
+        holes: face.holes.map((hole) => hole.map(place))
+    }));
+}
+
+/**
+ * A profile in its plane's axes as a shape in x and z, as the solver reads
+ * it: `u` becomes x, `v` z, and bevels' edges are named so. Radii and
+ * angles already lie in the plane.
+ */
+function inPlane(shape: ShapeExprInfo, u: Axis, v: Axis): ShapeExprInfo {
+    const coordinates = new Set(['x', 'y', 'z']);
+    const isPoint = (node: Record<string, unknown>) =>
+        !('expression' in node) && Object.keys(node).some((key) => coordinates.has(key));
+    const edge = (name: string) =>
+        name
+            .split('·')
+            .map((part) => {
+                const [axis, side] = part.trim().split('_');
+                return axis === u ? `x_${side}` : axis === v ? `z_${side}` : part;
+            })
+            .join('·');
+    const map = (node: unknown, key = ''): unknown => {
+        if (Array.isArray(node)) {
+            return key === 'edges'
+                ? node.map((name) => edge(String(name)))
+                : node.map((n) => map(n));
+        }
+        if (!node || typeof node !== 'object' || key === 'radii') return node;
+        const record = node as Record<string, unknown>;
+        const out: Record<string, unknown> = {};
+        for (const [field, inner] of Object.entries(record)) {
+            if (isPoint(record) && coordinates.has(field)) continue;
+            out[field] = map(inner, field);
+        }
+        if (isPoint(record)) {
+            if (record[u] !== undefined) out.x = record[u];
+            if (record[v] !== undefined) out.z = record[v];
+        }
+        return out;
+    };
+    return map(shape) as ShapeExprInfo;
+}
+
+/**
+ * An outline's faces: each loop that turns counterclockwise with the holes
+ * inside it that turn the other way. A trace's overlapping parts are faces
+ * of their own.
+ */
+function planeFaces(drawn: Outline): { outer: XZ[]; holes: XZ[][] }[] {
+    const loops = outlineLoops(drawn);
+    // Holes turn against their outline, so the nonzero rule leaves them out.
+    if (drawn.kind === 'ring') {
+        // Both of a ring's circles turn the same way: the inner one is its hole.
+        return [{ outer: oriented(loops[0]), holes: loops.slice(1).map((l) => oriented(l, true)) }];
+    }
+    if (drawn.kind !== 'loops')
+        return loops.map((outer) => ({ outer: oriented(outer), holes: [] }));
+    const faces = loops
+        .filter((loop) => signedArea(loop) >= 0)
+        .map((outer) => ({ outer, holes: [] as XZ[][] }));
+    for (const hole of loops.filter((loop) => signedArea(loop) < 0)) {
+        const face = faces.find((each) => inside(hole[0], each.outer));
+        face?.holes.push(hole);
+    }
+    return faces;
+}
+
+/** Whether `point` lies inside the loop `points`. */
+function inside([x, z]: XZ, points: XZ[]): boolean {
+    let within = false;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        const [a, b] = [points[i], points[j]];
+        if (a[1] > z !== b[1] > z && x < ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1]) + a[0]) {
+            within = !within;
+        }
+    }
+    return within;
 }
 
 const index: Record<Axis, number> = { x: 0, y: 1, z: 2 };
-
-/** A box's or a polygon's corners on the plane of `u` and `v`; others have none here. */
-function profileCorners(shape: ShapeExprInfo, u: Axis, v: Axis): [number, number][] | null {
-    if (shape.type === 'box') {
-        const [a0, b0, a1, b1] = [shape.min[u], shape.min[v], shape.max[u], shape.max[v]].map(
-            (field) => value(field)
-        );
-        if (a0 == null || b0 == null || a1 == null || b1 == null) return null;
-        return [
-            [a0, b0],
-            [a1, b0],
-            [a1, b1],
-            [a0, b1]
-        ];
-    }
-    if (shape.type === 'polygon') {
-        const points = shape.points.map((point) => [value(point[u]), value(point[v])]);
-        if (points.some(([a, b]) => a == null || b == null)) return null;
-        return points as [number, number][];
-    }
-    return null;
-}
 
 /**
  * A wire's polyline as the solver meshes it: along x, then y, then z between
@@ -142,33 +208,52 @@ export function wirePath(wire: WireInfo): Vec3[] | null {
     return path;
 }
 
-/**
- * Each copy's points where they are: a sheet's outline, a wire's path, or
- * each piece of a board's copper once its view is fetched.
- */
+/** Each copy's loops where they are: a sheet's outline and holes, a wire's path, or a board's copper. */
 export function conductorPieces(details: ProjectDetails, node: ConductorInfo): Vec3[][] {
+    return conductorFaces(details, node).flatMap((face) => [face.outer, ...face.holes]);
+}
+
+/**
+ * Each copy's faces where they are: a sheet's, holes and all, or a wire's
+ * path and each piece of a board's copper as a face without holes.
+ */
+export function conductorFaces(details: ProjectDetails, node: ConductorInfo): SheetFace[] {
     const space = details.domain.dimension === 'three';
     if (node.kind === 'board') {
         const view = boardView(details, node);
         if (!view) return [];
         const pieces = boardCopper(view, node);
         return nodeMaps(details, node).flatMap((map) =>
-            pieces.map((piece) => piece.map((p) => apply3(map, p)))
+            pieces.map((piece) => ({ outer: piece.map((p) => apply3(map, p)), holes: [] }))
         );
     }
-    const local = node.kind === 'sheet' ? sheetOutline(node, space) : wirePath(node);
+    const path = node.kind === 'wire' ? wirePath(node) : null;
+    const local: SheetFace[] | null =
+        node.kind === 'sheet' ? sheetFaces(node, space) : path && [{ outer: path, holes: [] }];
     if (!local) return [];
-    return nodeMaps(details, node).map((map) => local.map((p) => apply3(map, p)));
+    const placed = (map: Affine3) => (points: Vec3[]) => points.map((p) => apply3(map, p));
+    return nodeMaps(details, node).flatMap((map) =>
+        local.map((face) => ({
+            outer: placed(map)(face.outer),
+            holes: face.holes.map(placed(map))
+        }))
+    );
 }
 
-/** The enabled sheets and wires, each with its copies' points where they are. */
+/**
+ * The enabled sheets and wires, each with its copies' faces where they are,
+ * and every loop of them, holes too, as pieces.
+ */
 export function shownConductors(
     details: ProjectDetails
-): { node: ConductorInfo; pieces: Vec3[][] }[] {
+): { node: ConductorInfo; pieces: Vec3[][]; faces: SheetFace[] }[] {
     return details.geometry
         .filter(isConductor)
         .filter((node) => node.enabled && groupEnabled(details, node.parent))
-        .map((node) => ({ node, pieces: conductorPieces(details, node) }))
+        .map((node) => {
+            const faces = conductorFaces(details, node);
+            return { node, faces, pieces: faces.flatMap((face) => [face.outer, ...face.holes]) };
+        })
         .filter((entry) => entry.pieces.length);
 }
 
