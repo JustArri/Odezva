@@ -218,7 +218,28 @@ a local change.
    own D and four of each other component's, 9 terms: 0.56 M terms, about
    20 µs or 4 % a step by the walls' rate; formed from H's curls instead,
    32 terms, 16 %. **Decision** by the 20 % rule: the full tensor goes
-   in, with D kept at the mixed points, in its own part of this work. The strip lines (c13) converge at first
+   in, with D kept at the mixed points, in its own part of this work.
+   **Tried, not kept.** The off-diagonal terms n_u n_v (⟨ε⁻¹⟩ − ⟨ε⟩⁻¹)
+   were stepped after E on the CPU, each E_u taking the mean of the four
+   D_v around it (Farjadpour et al., as MEEP does), D kept at the points.
+   The test: a rod of εr 4, radius 8 mm, along z in a closed 30 mm box
+   with periodic ends, its TE resonance at 15, 30, 60, 120 cells per
+   wavelength (a Hann-windowed probe's peak). Diagonal only: 7.1075,
+   7.1109, 7.1077, 7.1054 GHz, not monotone. Symmetric couplings (each
+   pair the mean of its points' terms, so the update keeps its energy):
+   7.0641, 7.0868, 7.0951, 7.0990, first order and further off. Each
+   point its own row (not symmetric): 7.0794, 7.0948, 7.0995, 7.1012,
+   order 1.7 falling to 1.5, toward about 7.1025: off by −0.042 and
+   −0.019 % at 60 and 120, the diagonal's size (+0.073, +0.040 %).
+   Symmetrizing gives points beside the interface a coupling their own
+   tensor lacks, or halves the edge points' own; averaging D_v across the
+   interface, where its tangential part jumps, keeps a first-order term
+   either way. Neither is worth an update that loses its symmetry, so
+   the diagonal stays and the issue stays open. What could close it: D_v
+   interpolated along the interface rather than across it, or the
+   off-diagonal terms placed at the cell's corners where both
+   components' D are defined (Werner and Cary, 2007), with the ports'
+   mode solver taking them too. The strip lines (c13) converge at first
    order for their edges; see [Setup corrections](#setup-corrections).
 7. Fixed: **conformal PEC walls converged at first order** (c02, c03's
    sphere, c11's TE11); see [Bugs found and fixed](#bugs-found-and-fixed).
