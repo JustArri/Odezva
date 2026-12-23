@@ -340,11 +340,10 @@
         addLabel="New"
         empty="No lumped elements.">
         {#snippet row(entry)}
-            <!-- The eye where geometry rows have theirs, before their two other toggles. -->
             <div class="group">
                 <div class="flex items-center gap-2">
                     <span class="truncate">{entry.name}</span>
-                    <span class="mr-9 ml-auto flex shrink-0">
+                    <span class="ml-auto flex shrink-0">
                         <HideToggle projectId={store.id} entry="elements/{entry.id}" />
                     </span>
                 </div>
