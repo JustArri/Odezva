@@ -89,7 +89,9 @@
         symbolColor,
         terminal
     } from '$lib/loadSymbols';
-    import { apply3 } from '$lib/solids';
+    import { apply3, extent3d } from '$lib/solids';
+    import { excitationMarks } from '$lib/excitationMarks';
+    import { GLYPH_COLORS } from '$lib/schematic';
     import { isBoard } from '$lib/boards';
     import { outline as shapeOutline } from '$lib/shapes';
     import { ui } from '$lib/state/ui.svelte';
@@ -116,6 +118,7 @@
         range: fixed = null,
         limits = null,
         details,
+        driven = null,
         blank = null,
         lengthUnit,
         valueName,
@@ -149,6 +152,8 @@
         } | null;
         /** The project, whose objects are drawn with the field, in its length unit. */
         details: ProjectDetails;
+        /** The excitations the job drove; all of them when `null`. */
+        driven?: number[] | null;
         /** Materials that hold no field, left clear on the planes. */
         blank?: ReadonlySet<number> | null;
         lengthUnit: string;
@@ -545,10 +550,19 @@
                 for (const line of leadLines(
                     symbol,
                     devicePlace(a, b).points,
-                    new THREE.LineBasicMaterial({ color: wire })
-                ))
+                    new THREE.LineBasicMaterial({ color: wire, depthTest: false })
+                )) {
+                    line.renderOrder = 2;
                     structure.add(line);
+                }
             }
+        }
+        // Plane waves, waveguide ports and current densities the job drove.
+        const outer = extent3d(details)?.outer ?? box;
+        for (const excitation of details.excitations) {
+            if (driven && !driven.includes(excitation.id)) continue;
+            for (const mark of excitationMarks(excitation.kind, outer, GLYPH_COLORS.port))
+                structure.add(mark);
         }
     }
 
@@ -1272,7 +1286,7 @@
     });
 
     $effect(() => {
-        void [details.geometry, details.materials, details.elements, details.excitations];
+        void [details.geometry, details.materials, details.elements, details.excitations, driven];
         void [boxKey, dark];
         void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         void [ui.structure.show, ui.structure.opacity];

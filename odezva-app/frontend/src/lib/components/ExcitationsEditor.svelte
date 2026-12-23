@@ -44,6 +44,7 @@
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
     import EntityList from './EntityList.svelte';
+    import HideToggle from './HideToggle.svelte';
     import ExprInput from './ExprInput.svelte';
     import Placement from './Placement.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
@@ -417,8 +418,13 @@
         select={(id) => select(store.id, 'excitations', id)}
         empty="No excitations: runs have nothing to drive them.">
         {#snippet row(entry)}
-            <div class="truncate">{entry.name}</div>
-            <div class="text-muted truncate text-xs">{summary(entry)}</div>
+            <div class="group flex items-center gap-1">
+                <div class="min-w-0 flex-1">
+                    <div class="truncate">{entry.name}</div>
+                    <div class="text-muted truncate text-xs">{summary(entry)}</div>
+                </div>
+                <HideToggle projectId={store.id} entry="excitations/{entry.id}" />
+            </div>
         {/snippet}
         {#snippet footer()}
             <select

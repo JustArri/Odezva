@@ -1,4 +1,5 @@
 <script lang="ts">
+    import * as THREE from 'three';
     import LimitHandles from './LimitHandles.svelte';
     import ViewPanel from './ViewPanel.svelte';
     import type { Snippet } from 'svelte';
@@ -22,6 +23,8 @@
     import closeIcon from '@iconify-icons/lucide/x';
     import { sampleAlong } from '$lib/fieldLine';
     import VectorLegend from './VectorLegend.svelte';
+    import { glyph, glyphPaths } from '$lib/schematic';
+    import { symbolColor, type SymbolKind } from '$lib/loadSymbols';
 
     let {
         overlay,
@@ -45,8 +48,15 @@
         maxHeight = 720,
         axes = ['x', 'z'],
         vectors = null,
-        isolines = null
+        isolines = null,
+        devices = []
     }: {
+        /**
+         * Ports, sources and elements in display units: those along the map
+         * as glyphs from `from` to `to`, those across it (`to` null) as a
+         * mark where they cross.
+         */
+        devices?: { from: [number, number]; to: [number, number] | null; kind: SymbolKind }[];
         /** How many isolines to draw, inside the color scale; none when null. */
         isolines?: number | null;
         /** Ascending node coordinates, in display units. */
@@ -227,6 +237,39 @@
         `translate(${-xMin * scale} ${box.height + zMin * scale}) scale(${scale})`
     );
 
+    /** Pixels a device's glyph is long at least, as the 3D views keep it. */
+    const GLYPH_PIXELS = 30;
+    const color = (kind: SymbolKind) => `#${new THREE.Color(symbolColor(kind)).getHexString()}`;
+    // Each device's glyph as a matrix from its own frame, along x from −½ to ½,
+    // and the leads beside it, in world units with y = −z.
+    const drawnDevices = $derived(
+        devices.map(({ from, to, kind }) => {
+            const [a, b] = [from, to ?? from].map(([u, v]) => [u, -v]);
+            const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+            const total = Math.hypot(dx, dy);
+            const length = Math.max(total * 0.5, GLYPH_PIXELS / (scale || 1));
+            const [ux, uy] = total > 0 ? [dx / total, dy / total] : [1, 0];
+            const middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+            const lead = (sign: number) => [
+                middle[0] + sign * ux * length * 0.5,
+                middle[1] + sign * uy * length * 0.5
+            ];
+            const leads =
+                to && total > length
+                    ? `M${a[0]},${a[1]} L${lead(-1).join(',')} M${lead(1).join(',')} L${b[0]},${b[1]}`
+                    : '';
+            const matrix = `matrix(${ux * length} ${uy * length} ${-uy * length} ${ux * length} ${middle[0]} ${middle[1]})`;
+            return {
+                across: !to,
+                at: a,
+                leads,
+                matrix,
+                color: color(kind),
+                ...glyphPaths(glyph(kind), 1)
+            };
+        })
+    );
+
     let hover = $state<{ i: number; k: number } | null>(null);
 
     // The field along a line: with the ruler on, a drag on the map draws the line, and a
@@ -385,6 +428,46 @@
                                             vector-effect="non-scaling-stroke" />
                                     {/if}
                                 </g>
+                            {/each}
+                        </g>
+                    </svg>
+                {/if}
+                {#if drawnDevices.length}
+                    <svg width={box.width} height={box.height} overflow="hidden">
+                        <g transform={world}>
+                            {#each drawnDevices as device, index (index)}
+                                {#if device.across}
+                                    <circle
+                                        cx={device.at[0]}
+                                        cy={device.at[1]}
+                                        r={5 / (scale || 1)}
+                                        fill="none"
+                                        stroke={device.color}
+                                        stroke-width="2"
+                                        vector-effect="non-scaling-stroke" />
+                                    <circle
+                                        cx={device.at[0]}
+                                        cy={device.at[1]}
+                                        r={1.5 / (scale || 1)}
+                                        fill={device.color} />
+                                {:else}
+                                    <path
+                                        d={device.leads}
+                                        fill="none"
+                                        class="stroke-fg"
+                                        stroke-width="1"
+                                        vector-effect="non-scaling-stroke" />
+                                    <g transform={device.matrix}>
+                                        <path
+                                            d={device.stroke}
+                                            fill="none"
+                                            stroke={device.color}
+                                            stroke-width="1.5"
+                                            stroke-linejoin="round"
+                                            vector-effect="non-scaling-stroke" />
+                                        <path d={device.fill} fill={device.color} />
+                                    </g>
+                                {/if}
                             {/each}
                         </g>
                     </svg>

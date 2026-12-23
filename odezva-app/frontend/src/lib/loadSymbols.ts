@@ -183,12 +183,14 @@ export function glyphLength(place: ReturnType<typeof devicePlace>): number {
     return length < place.total * 0.2 ? place.total * 0.3 : length;
 }
 
+// Devices draw in front of the geometry, so ones inside solids show.
 const material = (color: THREE.ColorRepresentation) =>
     new THREE.MeshStandardMaterial({
         color,
         roughness: 0.6,
         metalness: 0.05,
-        side: THREE.DoubleSide
+        side: THREE.DoubleSide,
+        depthTest: false
     });
 
 /**
@@ -225,6 +227,7 @@ function shape(kind: SymbolKind, length: number): THREE.Group {
         plate.translate(0, 0, -r);
         group.add(new THREE.Mesh(plate, material(color)));
     }
+    group.traverse((object) => (object.renderOrder = 2));
     return group;
 }
 

@@ -45,7 +45,12 @@
     import { fieldSymbols, monitorFields, type Parameter } from '$lib/outputs';
     import { colormapsOf, type ColormapId, type ColormapKind } from '$lib/colormaps';
     import { isVectorColormap, vectorColormaps } from '$lib/vectorColormaps';
-    import type { MonitorField } from '$lib/generated/runtime/models';
+    import type { JobSnapshot, MonitorField } from '$lib/generated/runtime/models';
+    import type { ExprInfo, PointExprInfo, ProjectDetails } from '$lib/generated/editor/models';
+    import { shownDevices } from '$lib/hiddenDevices';
+    import { withPlacedLoads } from '$lib/anchors';
+    import { loadsOf, type SymbolKind } from '$lib/loadSymbols';
+    import { apply3, type Vec3 } from '$lib/solids';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
         formatNumber,
@@ -114,7 +119,8 @@
         result,
         parameters = [],
         field = null,
-        snapshotUnits = null
+        snapshotUnits = null,
+        snapshot = null
     }: {
         store: ProjectStore;
         job: Job;
@@ -125,9 +131,27 @@
         field?: MonitorField | null;
         /** The units of the job's snapshot, which map queries are in. */
         snapshotUnits?: Units | null;
+        /** What the job's snapshot defined: its devices are drawn as the job had them. */
+        snapshot?: JobSnapshot | null;
     } = $props();
 
     const details = $derived(store.details!);
+    /**
+     * The project with the job's own elements and excitations, those its setup
+     * left out gone, while its units are the project's: what the run had.
+     */
+    const ran = $derived.by((): ProjectDetails => {
+        if (!snapshot || JSON.stringify(snapshot.units) !== JSON.stringify(details.units))
+            return shownDevices(details);
+        const left = new Set(snapshot.left_out);
+        return shownDevices({
+            ...details,
+            elements: snapshot.elements as unknown as ProjectDetails['elements'],
+            excitations: snapshot.excitations.filter(
+                (excitation) => !left.has(excitation.id)
+            ) as unknown as ProjectDetails['excitations']
+        });
+    });
     // Boards draw in the maps and the 3D view once their views are fetched,
     // which the geometry editor may not have done yet.
     $effect(() => loadBoards(details));
@@ -747,6 +771,47 @@
         const start = constant(details.frequencies_of_interest.start.value);
         const end = constant(details.frequencies_of_interest.end.value);
         return start != null && end != null ? { start, end } : null;
+    });
+
+    /**
+     * Ports, sources and elements on the map: along the cut plane as glyphs,
+     * across it as marks where they cross; in 2D, those that span y as marks.
+     */
+    type MapDevice = { from: [number, number]; to: [number, number] | null; kind: SymbolKind };
+    const devices = $derived.by((): MapDevice[] => {
+        if (!ui.structure.show) return [];
+        const cut = volume && !volumeLine;
+        if (!cut && ran.domain.dimension !== 'two') return [];
+        const [across, up] = (cut ? planeAxes[normal] : ['x', 'z']).map((axis) =>
+            ['x', 'y', 'z'].indexOf(axis)
+        );
+        const n = cut ? ['x', 'y', 'z'].indexOf(normal) : 1;
+        const at = cut ? planeAt : 0;
+        const tolerance = Math.max(cut ? planeTolerance : 0, 1e-9);
+        const coordinate = (info: ExprInfo | undefined) => (info ? constant(info.value) : 0);
+        const point = (p: PointExprInfo | null | undefined): Vec3 | null => {
+            if (!p) return null;
+            const xyz = [coordinate(p.x), coordinate(p.y), coordinate(p.z)];
+            return xyz.some((v) => v == null) ? null : (xyz as Vec3);
+        };
+        const flat = (p: Vec3): [number, number] => [p[across], p[up]];
+        return loadsOf(withPlacedLoads(ran)).flatMap((load): MapDevice[] => {
+            const start = point(load.position);
+            if (!start) return [];
+            const end = load.end ? point(load.end) : null;
+            return load.copies.flatMap((map): MapDevice[] => {
+                const a = apply3(map, start);
+                if (!end) return [{ from: flat(a), to: null, kind: load.kind }];
+                const b = apply3(map, end);
+                const [da, db] = [a[n] - at, b[n] - at];
+                if (Math.abs(da) <= tolerance && Math.abs(db) <= tolerance)
+                    return [{ from: flat(a), to: flat(b), kind: load.kind }];
+                if (da * db > 0) return [];
+                const t = da / (da - db);
+                const crossing = a.map((v, i) => v + t * (b[i] - v)) as Vec3;
+                return [{ from: flat(crossing), to: null, kind: load.kind }];
+            });
+        });
     });
 
     // Objects behind field plots, in display length units.
@@ -3031,7 +3096,8 @@ the domain out along marked, what that means in their tooltip. -->
             diverging={shown.diverging}
             range={shown.range}
             limits={limitsOf(shown)}
-            {details}
+            details={ran}
+            driven={snapshot?.driven ?? null}
             lengthUnit={units.length.name}
             valueName={name}
             valueUnit={shown.unit}
@@ -3052,7 +3118,8 @@ the domain out along marked, what that means in their tooltip. -->
             diverging={shown.diverging}
             range={shown.range}
             limits={limitsOf(shown)}
-            {details}
+            details={ran}
+            driven={snapshot?.driven ?? null}
             blank={conductors}
             lengthUnit={units.length.name}
             valueName={name}
@@ -3083,6 +3150,7 @@ the domain out along marked, what that means in their tooltip. -->
                 limits={limitsOf(shown)}
                 structure={ui.structure.show ? structure : []}
                 structureOpacity={ui.structure.opacity}
+                {devices}
                 draft={playerPlaying}
                 overlay={player ? overlay : undefined}
                 {panel}

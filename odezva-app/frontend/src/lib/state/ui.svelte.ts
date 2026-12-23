@@ -47,6 +47,8 @@ interface Layout {
     clickThrough: Record<string, number[]>;
     /** Per project, the geometry nodes the views leave out. */
     hidden: Record<string, number[]>;
+    /** Per project, the elements and excitations the views leave out, as `elements/3`. */
+    hiddenDevices: Record<string, string[]>;
     /** Side cards folded closed, by name. */
     foldedCards: Record<string, boolean>;
     /** Whether a field view shows its panel of controls. */
@@ -148,6 +150,7 @@ const defaults: Layout = {
     meshViews: {},
     clickThrough: {},
     hidden: {},
+    hiddenDevices: {},
     foldedCards: {},
     viewPanel: true,
     menuCollapsed: false,
@@ -175,6 +178,9 @@ function stored(): Layout {
         }
         if (!layout.hidden || typeof layout.hidden !== 'object') {
             layout.hidden = {};
+        }
+        if (!layout.hiddenDevices || typeof layout.hiddenDevices !== 'object') {
+            layout.hiddenDevices = {};
         }
         if (!layout.foldedCards || typeof layout.foldedCards !== 'object') {
             layout.foldedCards = {};
@@ -488,6 +494,17 @@ export const ui = {
         const next = nodes.includes(node) ? nodes.filter((id) => id !== node) : [...nodes, node];
         if (next.length) state.hidden[projectId] = next;
         else delete state.hidden[projectId];
+        remember();
+    },
+    /** The elements and excitations a project's views leave out, as `elements/3`. */
+    hiddenDevices(projectId: string): string[] {
+        return state.hiddenDevices[projectId] ?? [];
+    },
+    toggleHiddenDevice(projectId: string, key: string) {
+        const keys = state.hiddenDevices[projectId] ?? [];
+        const next = keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key];
+        if (next.length) state.hiddenDevices[projectId] = next;
+        else delete state.hiddenDevices[projectId];
         remember();
     },
     meshSetting(projectId: string): MeshSetting {

@@ -73,6 +73,15 @@ const ring = (r: number): GlyphPoint[] =>
         return [r * Math.cos(t), r * Math.sin(t)];
     });
 
+/** A rhombus with its corners at ±`r` on both axes, closed. */
+const rhombus = (r: number): GlyphPoint[] => [
+    [-r, 0],
+    [0, -r],
+    [r, 0],
+    [0, r],
+    [-r, 0]
+];
+
 /** A rectangle `w` by `h` around the origin, closed. */
 const rect = (w: number, h: number): GlyphPoint[] => [
     [-w, -h],
@@ -217,12 +226,13 @@ export function glyph(kind: SymbolKind): Glyph {
         case 'current': {
             // The arrow shows the current through the source, which leaves at
             // its head: the solver's J = −I/p along the direction runs from
-            // `end` to `position` unless reversed.
+            // `end` to `position` unless reversed. A rhombus tells it from the
+            // voltage source's circle.
             const s = kind.reverse ? -1 : 1;
-            const r = 0.22;
-            const head = arrow(s * r * 0.6, -s * r * 0.6, r * 0.28);
+            const r = 0.24;
+            const head = arrow(s * r * 0.55, -s * r * 0.55, r * 0.22);
             return {
-                lines: [...leads(r), ring(r), head.shaft],
+                lines: [...leads(r), rhombus(r), head.shaft],
                 fills: [head.head],
                 color: GLYPH_COLORS.current
             };

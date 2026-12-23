@@ -9,6 +9,7 @@
 
 <script lang="ts">
     import { withPlacedLoads } from '$lib/anchors';
+    import { shownDevices } from '$lib/hiddenDevices';
     import { page } from '$app/state';
     import { onMount, untrack } from 'svelte';
     import * as THREE from 'three';
@@ -60,6 +61,7 @@
     import { meshView3d } from '$lib/meshView';
     import { currentLoop, voltagePath, type MeshLines } from '$lib/integrals';
     import { portLines } from '$lib/excitations';
+    import { excitationMarks, faceQuad } from '$lib/excitationMarks';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
     import {
         devicePlace,
@@ -76,8 +78,8 @@
 
     let { store }: { store: ProjectStore } = $props();
 
-    // Loads where the geometry puts them.
-    const details = $derived(withPlacedLoads(store.details!));
+    // Loads where the geometry puts them, less those the views leave out.
+    const details = $derived(shownDevices(withPlacedLoads(store.details!)));
     const unit = $derived(lengthUnits[details.units.length]);
     const section = $derived(page.params.section);
     const selected = $derived(selectedId());
@@ -228,36 +230,6 @@
             lines.computeLineDistances();
         }
         return lines;
-    }
-
-    /** A face of `box` as a flat quad. */
-    function faceQuad(box: Box3, face: Face, material: THREE.Material): THREE.Mesh {
-        const axis = axisIndex[face[0] as 'x' | 'y' | 'z'];
-        const at = face.endsWith('min') ? box.min[axis] : box.max[axis];
-        const [a, b] = [0, 1, 2].filter((i) => i !== axis);
-        const corner = (u: number, v: number) => {
-            const p: Vec3 = [0, 0, 0];
-            p[axis] = at;
-            p[a] = u ? box.max[a] : box.min[a];
-            p[b] = v ? box.max[b] : box.min[b];
-            return p;
-        };
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute(
-            'position',
-            new THREE.Float32BufferAttribute(
-                [
-                    corner(0, 0),
-                    corner(1, 0),
-                    corner(1, 1),
-                    corner(0, 0),
-                    corner(1, 1),
-                    corner(0, 1)
-                ].flat(),
-                3
-            )
-        );
-        return new THREE.Mesh(geometry, material);
     }
 
     const faces: Face[] = ['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max'];
@@ -831,9 +803,11 @@
                 for (const line of leadLines(
                     symbol,
                     devicePlace(a, b).points,
-                    new THREE.LineBasicMaterial({ color: chosen ? accent : wire })
-                ))
+                    new THREE.LineBasicMaterial({ color: chosen ? accent : wire, depthTest: false })
+                )) {
+                    line.renderOrder = 2;
                     content.add(line);
+                }
             }
         }
     }
@@ -844,58 +818,9 @@
         if (!excitation || !extent) return;
         const kind = excitation.kind;
         const outer = extent.outer;
-        const center = new THREE.Vector3(
-            ...([0, 1, 2].map((i) => (outer.min[i] + outer.max[i]) / 2) as Vec3)
-        );
         const span = Math.max(...[0, 1, 2].map((i) => outer.max[i] - outer.min[i]));
-        if (kind.type === 'plane_wave') {
-            const [theta, phi, psi] = [
-                value(kind.direction.theta),
-                value(kind.direction.phi),
-                value(kind.polarization.angle)
-            ];
-            if (theta == null || phi == null || psi == null) return;
-            const rad = Math.PI / 180;
-            const [st, ct, sp, cp, ss, cs] = [
-                Math.sin(theta * rad),
-                Math.cos(theta * rad),
-                Math.sin(phi * rad),
-                Math.cos(phi * rad),
-                Math.sin(psi * rad),
-                Math.cos(psi * rad)
-            ];
-            const k = new THREE.Vector3(st * cp, st * sp, ct);
-            const e = new THREE.Vector3(cs * ct * cp - ss * sp, cs * ct * sp + ss * cp, -cs * st);
-            const length = span * 0.45;
-            const tail = center.clone().addScaledVector(k, -span * 0.9);
-            content.add(new THREE.ArrowHelper(k, tail, length, accent, length * 0.2, length * 0.1));
-            content.add(
-                new THREE.ArrowHelper(e, tail, length * 0.5, 0xd9534f, length * 0.12, length * 0.06)
-            );
-        } else if (kind.type === 'waveguide_port') {
-            // A rectangle takes its part of the face; the face's own axis
-            // keeps the domain's.
-            const rectangle = kind.region && 'min' in kind.region ? kind.region : null;
-            const pick = (corner: 'min' | 'max', i: number) =>
-                (rectangle && value(rectangle[corner][(['x', 'y', 'z'] as const)[i]])) ??
-                outer[corner][i];
-            const area: Box3 = {
-                min: [0, 1, 2].map((i) => pick('min', i)) as Vec3,
-                max: [0, 1, 2].map((i) => pick('max', i)) as Vec3
-            };
-            content.add(
-                faceQuad(
-                    area,
-                    kind.face,
-                    new THREE.MeshBasicMaterial({
-                        color: accent,
-                        transparent: true,
-                        opacity: 0.3,
-                        depthWrite: false,
-                        side: THREE.DoubleSide
-                    })
-                )
-            );
+        for (const mark of excitationMarks(kind, outer, accent)) content.add(mark);
+        if (kind.type === 'waveguide_port') {
             // Each mode's voltage path and current loop, on the face.
             const bounds = [0, 1, 2].map((i) => [outer.min[i], outer.max[i]] as [number, number]);
             for (const line of portLines(kind, bounds)) {

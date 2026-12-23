@@ -32,6 +32,7 @@
     } from '$lib/units';
     import CircuitEditor from './CircuitEditor.svelte';
     import EntityList from './EntityList.svelte';
+    import HideToggle from './HideToggle.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
     import Placement from './Placement.svelte';
@@ -338,8 +339,13 @@
         addLabel="New"
         empty="No lumped elements.">
         {#snippet row(entry)}
-            <div class="truncate">{entry.name}</div>
-            <div class="text-muted truncate text-xs tabular-nums">{summary(entry)}</div>
+            <div class="group flex items-center gap-1">
+                <div class="min-w-0 flex-1">
+                    <div class="truncate">{entry.name}</div>
+                    <div class="text-muted truncate text-xs tabular-nums">{summary(entry)}</div>
+                </div>
+                <HideToggle projectId={store.id} entry="elements/{entry.id}" />
+            </div>
         {/snippet}
     </EntityList>
 

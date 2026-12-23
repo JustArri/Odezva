@@ -277,7 +277,8 @@
                             {result}
                             {parameters}
                             {field}
-                            snapshotUnits={snapshot?.units} />
+                            snapshotUnits={snapshot?.units}
+                            {snapshot} />
                         {#if points.length}
                             <SweepOverlay {store} {job} {results} {result} />
                         {/if}

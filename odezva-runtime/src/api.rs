@@ -20,7 +20,8 @@ use odezva_core::{
     api_error::{ErrorBody, ErrorCode},
     data::{
         capability::{MesherInfo, SolverInfo},
-        excitation::ExcitationInfo,
+        element::ElementInfo,
+        excitation::{ExcitationId, ExcitationInfo},
         material_map::{MapQuery, MaterialMap, query_map},
         model::ModelIssue,
         output::{OutputId, OutputInfo},
@@ -261,6 +262,13 @@ pub struct JobSnapshot {
     pub units: Units,
     pub outputs: Vec<OutputInfo>,
     pub excitations: Vec<ExcitationInfo>,
+    /// The elements its setup's model holds.
+    pub elements: Vec<ElementInfo>,
+    /// The excitations its setup leaves out of its model.
+    pub left_out: Vec<ExcitationId>,
+    /// The excitations the job drives; absent, all its model holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driven: Option<Vec<ExcitationId>>,
 }
 
 /// An error answer: its JSON body, with the status its code stands for.
@@ -1268,8 +1276,9 @@ async fn approve(
     get,
     path = "/{job_id}/snapshot",
     params(JobPath),
-    description = "The outputs and excitations of the project snapshot a job ran, with their \
-        parameters as written, in the snapshot's units.",
+    description = "The outputs, excitations and elements of the project snapshot a job ran, \
+        with their parameters as written, in the snapshot's units, and which excitations its \
+        setup leaves out and the job drives.",
     responses(
         (status = OK, body = JobSnapshot, description = "The snapshot's outputs and excitations"),
         (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
@@ -1280,10 +1289,26 @@ async fn snapshot(
     Path(JobPath { job_id }): Path<JobPath>,
 ) -> JobResult<Json<JobSnapshot>> {
     let spec = blocking(&state, move |jobs| Ok(jobs.store().spec(job_id)?)).await?;
+    let setup = spec.project.setup(spec.setup).map(|info| info.setup);
+    let disabled = setup
+        .as_ref()
+        .map(|setup| setup.disabled.clone())
+        .unwrap_or_default();
     Ok(Json(JobSnapshot {
         units: spec.project.units(),
         outputs: spec.project.outputs(),
         excitations: spec.project.excitations(),
+        elements: spec
+            .project
+            .elements()
+            .into_iter()
+            .filter(|element| !disabled.elements.contains(&element.id))
+            .collect(),
+        left_out: disabled.excitations,
+        driven: spec
+            .excitations
+            .clone()
+            .or_else(|| setup.and_then(|setup| setup.excitations)),
     }))
 }
 
