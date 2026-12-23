@@ -1603,8 +1603,9 @@ launches and reads is the line's in a box that narrow.
 Wilkinson's isolation moved by 1.4 dB at the finest level and the
 branch-line's split from 0.48 to 0.51 dB: a port region is part of the
 model. The branch-line's ports, a quarter wave apart on each face, can
-reach ±5.2 mm only, and the warning stays at the finer levels on both
-(open issue 15).
+reach ±5.2 mm only. The warning then stayed at the finer levels on
+both, which was the warning's own fault (below); measured by width, no
+c50 port warns.
 
 ## Sheets the GUI drew without their bevels, arcs and holes
 
@@ -1622,6 +1623,23 @@ reads it (its plane's axes become x and z, bevels' edges renamed so) and
 drawn by the same outline code as objects, as faces with their holes. A
 hole turns against its outline, so a nonzero fill leaves it open in the
 field views. Guarded by `conductors.test.ts`.
+
+## A port warning that counted its plane's outer tenth by nodes
+
+**Symptom.** c50's microstrip ports, their regions ±7 mm around a
+2.4 mm strip, warned of up to 3 % of their power by their walls at
+0.2 mm strips, none at 0.4 mm: the finer the mesh, the worse the
+warning, though the region was the same.
+
+**Cause.** The share was summed over the outer tenth of the plane's
+nodes. A grid graded fine around the strip crowds the nodes there, so
+a tenth of them reached from the wall to within 2 mm of the strip.
+
+**Fix.** The outer tenth is of the plane's width: each field point's
+distance from the plane's edge, by the cells' lengths. Guarded by
+`a_port_warns_of_power_by_its_walls_by_their_distance_not_by_its_nodes`:
+an air microstrip with its strip meshed at 0.1 mm warns with ±2 mm of
+region, not with ±8 mm.
 
 ## A study record lost to a write of its own
 

@@ -1284,22 +1284,38 @@ impl PortPlane {
             .count()
     }
 
-    /// The share of a profile's power in the outer tenth beside each wall
-    /// of the port's own.
+    /// The share of a profile's power in the outer tenth of the plane's
+    /// width beside each wall of the port's own. By width, not by nodes:
+    /// a grid graded fine around a line crowds the nodes there, so a tenth
+    /// of them may reach the line itself.
     fn edge_share(&self, profile: &Profile) -> f64 {
         let section = &self.section;
         let mut share: f64 = 0.0;
         for t in 0..2 {
-            let tenth = (section.nodes[t] / 10).max(1);
+            // Each node's and each cell's middle's distance from the
+            // plane's first node.
+            let mut nodes = vec![0.0; section.cells[t] + 1];
+            for (k, length) in section.cell_length[t].iter().enumerate() {
+                nodes[k + 1] = nodes[k] + length;
+            }
+            let width = nodes[section.cells[t]];
+            let at = |unknown: &super::modes::Unknown| {
+                let k = if t == 0 { unknown.a } else { unknown.b };
+                if unknown.component == t {
+                    nodes[k] + section.cell_length[t][k] / 2.0
+                } else {
+                    nodes[k]
+                }
+            };
             for end in 0..2 {
                 if !self.own[t][end] {
                     continue;
                 }
-                let near = |k: usize| {
+                let near = |s: f64| {
                     if end == 0 {
-                        k < tenth
+                        s < width / 10.0
                     } else {
-                        k + tenth >= section.nodes[t]
+                        s > width - width / 10.0
                     }
                 };
                 let power: f64 = self
@@ -1307,7 +1323,7 @@ impl PortPlane {
                     .unknowns
                     .iter()
                     .enumerate()
-                    .filter(|(_, unknown)| near(if t == 0 { unknown.a } else { unknown.b }))
+                    .filter(|(_, unknown)| near(at(unknown)))
                     .map(|(k, _)| self.operator.area[k] * profile.u[k] * profile.ku[k])
                     .sum();
                 share = share.max(power / profile.q);

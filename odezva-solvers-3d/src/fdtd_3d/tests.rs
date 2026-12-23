@@ -6586,6 +6586,106 @@ fn a_polygons_sides_along_the_axes_lie_on_mesh_lines() {
     }
 }
 
+/// The warnings of a short run of an air microstrip 2 mm wide, 1 mm over
+/// an electric floor, its port's region `half` mm either side of the
+/// strip and up to 6 mm, its strip meshed in 0.1 mm cells.
+fn microstrip_port_warnings(half: f64) -> Vec<String> {
+    use crate::data::{
+        geometry::Axis,
+        node::{NodeInput, NodeKind},
+    };
+    let mut project = project_in(
+        ("30", "20", "10"),
+        Boundary::Open,
+        Boundary::Open,
+        ("4", "6"),
+    );
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let strip = project
+        .create_node(NodeInput::new(
+            "strip",
+            NodeKind::Sheet {
+                axis: Axis::Z,
+                at: "1".into(),
+                material: PEC,
+                profile: Shape::Box {
+                    min: Point::new(Some("0".into()), Some("9".into()), None),
+                    max: Point::new(Some("30".into()), Some("11".into()), None),
+                    bevels: Vec::new(),
+                },
+                thickness: None,
+            },
+        ))
+        .unwrap();
+    let (low, high) = ((10.0 - half).to_string(), (10.0 + half).to_string());
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "port".into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                direction: None,
+                face: Face::XMin,
+                region: Some(crate::data::excitation::PortRegion::Rectangle(Region {
+                    min: Point {
+                        anchor: None,
+                        x: None,
+                        y: Some(low),
+                        z: Some("0".into()),
+                    },
+                    max: Point {
+                        anchor: None,
+                        x: None,
+                        y: Some(high),
+                        z: Some("6".into()),
+                    },
+                })),
+                modes: vec![Mode::Eigenmode {
+                    voltage: None,
+                    current: None,
+                    system: None,
+                    number: 1,
+                }],
+                reference_impedance: None,
+                reference_plane: None,
+            },
+        })
+        .unwrap();
+    let mut setup = SolverSetup::new("fdtd_3d")
+        .with("cells_per_wavelength", "20")
+        .with_choice("stop", "duration")
+        .with("duration", "0.01");
+    let mut rule = crate::data::setup::MeshRule::over(vec![strip]);
+    rule.step = Some("0.1".to_owned());
+    setup.mesh_rules.push(rule);
+    run_setup(&mut project, setup).unwrap().warnings
+}
+
+#[test]
+fn a_port_warns_of_power_by_its_walls_by_their_distance_not_by_its_nodes() {
+    // ±8 mm around a strip 2 mm wide leaves the mode's power far from the
+    // walls, but the strip's fine cells crowd the plane's nodes there, so
+    // a tenth of them reached within 2 mm of the strip; ±2 mm does cut
+    // into it.
+    let edge = |warnings: &[String]| warnings.iter().any(|w| w.contains("outer tenth"));
+    let wide = microstrip_port_warnings(8.0);
+    assert!(!edge(&wide), "{wide:?}");
+    let narrow = microstrip_port_warnings(2.0);
+    assert!(edge(&narrow), "{narrow:?}");
+}
+
 /// A dipole of two square conductors, 2 mm across and 36 mm long, fed
 /// across a 4 mm gap in the middle of an open box of 160 × 160 × 200 mm.
 fn fed_dipole() -> Project {
