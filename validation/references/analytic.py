@@ -356,6 +356,22 @@ def microstrip_hj(w, h, epsr):
 
 # c33, c34: physical optics
 
+def patch_resonance(L, W, h, epsr):
+    """A rectangular patch's resonance by the transmission-line model:
+    ε_eff of the patch as a microstrip, each radiating edge extended by
+    Hammerstad's ΔL; for thin substrates (Balanis, Antenna Theory)."""
+    e = (epsr + 1) / 2 + (epsr - 1) / 2 / np.sqrt(1 + 12 * h / W)
+    dl = 0.412 * h * (e + 0.3) * (W / h + 0.264) / ((e - 0.258) * (W / h + 0.8))
+    return C0 / (2 * (L + 2 * dl) * np.sqrt(e))
+
+
+def patch_length(f, W, h, epsr):
+    """The length for a resonance at f by the same model."""
+    e = (epsr + 1) / 2 + (epsr - 1) / 2 / np.sqrt(1 + 12 * h / W)
+    dl = 0.412 * h * (e + 0.3) * (W / h + 0.264) / ((e - 0.258) * (W / h + 0.8))
+    return C0 / (2 * f * np.sqrt(e)) - 2 * dl
+
+
 def plate_rcs_db(side, f):
     """Broadside RCS of a square plate, dB relative to λ²."""
     lam = C0 / f

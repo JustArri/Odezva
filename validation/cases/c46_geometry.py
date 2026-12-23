@@ -9,6 +9,7 @@ import json
 from common import *
 
 A_, B_, L = 22.86, 10.16, 50.0
+LEVELS = (15, 30, 60)
 
 
 def build(name, cut):
@@ -29,9 +30,10 @@ def build(name, cut):
                           "modes": [{"type": "eigenmode", "number": 1}]})
     s = p.output("S", {"type": "s_parameters"})
     bal = p.output("balance", {"type": "energy_balance"})
-    sts = {sp: p.setup(f"30 cells per wavelength, subpixel {sp}", "fdtd_3d_gpu",
-                       {"cells_per_wavelength": 30, "frequency_points": 641, "balance_points": 641, "subpixel": sp,
-                        "stop": ("choice", "duration"), "duration": 15}) for sp in (4, 1)}
+    sts = {(n, sp): p.setup(f"{n} cells per wavelength, subpixel {sp}", "fdtd_3d_gpu",
+                            {"cells_per_wavelength": n, "frequency_points": 641, "balance_points": 641,
+                             "subpixel": sp, "stop": ("choice", "duration"), "duration": 15})
+           for n in LEVELS for sp in (4, 1)}
     p.save()
     return p, s, bal, sts
 
@@ -53,28 +55,30 @@ def main():
     rows, wall = [], 0.0
     for name, cut in (("four slabs", False), ("cut out of a block", True)):
         p, s, bal, sts = build(name, cut)
-        for sp, st in sts.items():
+        for (n, sp), st in sts.items():
             job = oz.run(p, st)
             wall += job.wall
             loss, cutoff = measure(job, s, bal)
-            rows.append({"construction": name, "subpixel": sp, "job": job.id, "project": p.id, "wall_s": job.wall,
-                         "loss_dB_per_m": loss, "s21_half_GHz": cutoff / 1e9})
-            print(name, sp, job.id, round(job.wall, 1), loss, cutoff / 1e9)
-    by = {(r["construction"], r["subpixel"]): r for r in rows}
+            rows.append({"construction": name, "n": n, "subpixel": sp, "job": job.id, "project": p.id,
+                         "wall_s": job.wall, "loss_dB_per_m": loss, "s21_half_GHz": cutoff / 1e9})
+            print(name, n, sp, job.id, round(job.wall, 1), loss, cutoff / 1e9, flush=True)
+    by = {(r["construction"], r["n"], r["subpixel"]): r for r in rows}
     metrics = {}
     for sp in (4, 1):
-        a, b = by[("four slabs", sp)], by[("cut out of a block", sp)]
-        metrics[f"subpixel {sp}: loss, cut vs slabs"] = {
-            "value": b["loss_dB_per_m"], "reference": a["loss_dB_per_m"],
-            "error": b["loss_dB_per_m"] / a["loss_dB_per_m"] - 1, "tolerance": 0.005}
-        metrics[f"subpixel {sp}: |S21| = ½ frequency, cut vs slabs"] = {
-            "value": b["s21_half_GHz"], "reference": a["s21_half_GHz"],
-            "error": b["s21_half_GHz"] / a["s21_half_GHz"] - 1, "tolerance": 0.005}
+        for key, nm in (("loss_dB_per_m", "loss"), ("s21_half_GHz", "|S21| = ½ frequency")):
+            errs = [by["cut out of a block", n, sp][key] / by["four slabs", n, sp][key] - 1 for n in LEVELS]
+            metrics[f"subpixel {sp}: {nm}, cut vs slabs"] = {
+                "value": by["cut out of a block", LEVELS[-1], sp][key],
+                "reference": by["four slabs", LEVELS[-1], sp][key], "error": max(errs, key=abs),
+                "tolerance": 0.005, "per_level": errs,
+                "slabs_per_level": [by["four slabs", n, sp][key] for n in LEVELS],
+                "criterion": "the worst over the three levels"}
     ok = all(abs(m["error"]) <= m["tolerance"] for m in metrics.values())
     res = {"status": "PASS" if ok else "FAIL", "metrics": metrics, "levels": rows, "jobs": [r["job"] for r in rows],
-           "project": sorted({r["project"] for r in rows}), "mesh_levels": [30], "runtime_s": wall,
+           "project": sorted({r["project"] for r in rows}), "mesh_levels": list(LEVELS), "runtime_s": wall,
            "reference_source": "the clean construction (four slabs); analytic loss 0.1084 dB/m, cutoff 6.557 GHz",
-           "notes": "One mesh level: this case compares constructions, not convergence."}
+           "notes": "The two constructions compared at each of 15, 30, 60 cells per wavelength; the slabs' own "
+                    "values per level show how the guide converges."}
     oz.save_result("c46", res)
     print("c46", res["status"], json.dumps(metrics, default=float))
 

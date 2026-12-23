@@ -90,12 +90,24 @@ def c34():
                      "rcs_dB": float(10 * np.log10(sig[i, j])), "theta_deg": float(np.degrees(t[i])),
                      "peak_dB": float(10 * np.log10(sig.max()))})
         print("c34", n, job.id, round(job.wall, 1), rows[-1])
-    ref = A.trihedral_rcs_db(a * 1e-3, 10e9)
+    import sbr
+    ref = sbr.trihedral_axis_db(a * 1e-3, 10e9, 80)
     metrics = {"backscatter on the axis dB re λ²": conv([r["rcs_dB"] for r in rows], [1 / n for n in LEVELS],
-                                                        ref, 1.5)}
-    result("c34", metrics, rows, p.id, "high-frequency limit 4πa⁴/(3λ²)",
+                                                        ref, 1.0)}
+    metrics["backscatter on the axis dB re λ²"]["high_frequency_limit"] = A.trihedral_rcs_db(a * 1e-3, 10e9)
+    sweep = HERE.parent / "results" / "c34_sweep" / "result.json"
+    if sweep.exists():
+        off = [r["rcs_dB"] - sbr.trihedral_axis_db(r["edge_wavelengths"] * lam * 1e-3, 10e9, 80)
+               for r in json.load(open(sweep))["levels"]]
+        metrics["mean over the 3λ–15λ sweep, FDTD − PO dB"] = {
+            "value": float(np.mean(off)), "reference": 0.0, "error": float(np.mean(off)), "tolerance": 0.3,
+            "rms_dB": float(np.sqrt(np.mean(np.square(off)))), "per_size": off}
+    result("c34", metrics, rows, p.id,
+           "shooting and bouncing rays with physical optics at every bounce, 80 rays per wavelength "
+           "(references/sbr.py); it leaves out the plates' edge currents, of order λ/a, hence 1 dB at 5λ",
            f"Direction on the 5° far-field grid nearest the axis (θ = {rows[-1]['theta_deg']:.1f}° for "
-           f"{th:.2f}°, φ = 45°).", LEVELS)
+           f"{th:.2f}°, φ = 45°). The high-frequency limit 4πa⁴/(3λ²), which the case was first held to, is "
+           "PO's own limit at large a; the sweep's sizes are c34_sweep's runs.", LEVELS)
 
 
 def c34_sweep(sizes=(3, 4, 4.25, 4.5, 4.75, 5, 5.25, 5.5, 5.75, 6, 7, 8, 9, 10, 12, 15), cells=10):
@@ -219,7 +231,54 @@ def c47():
                                          "error": rows[-1]["reciprocity"], "tolerance": 0.005}
     result("c47", metrics, rows, p.id, "TEM line sections from the radii (references/analytic.py coax_step)",
            "S referred to each port's line impedance; ideal step (no step capacitance) in the reference. "
-           "TDR not run.", levels)
+           "The TDR step is c47_tdr.", levels)
+
+
+def c47_tdr():
+    """c47's 50 → 25 Ω step alone, each line 30 mm, both ports referred to
+    the step: the far port takes the 25 Ω line's wave whole, so the
+    reflection is the step's own. Its time-domain reflection, the band's
+    S11 under a Hann window transformed to time, peaks at the step with
+    Γ = (Z2 − Z1)/(Z2 + Z1) times the window's sum for a step without
+    capacitance."""
+    a, b, mid = 1.52, 3.5, 2.307
+    p = oz.Project("c47 coax step 50-25, TDR", f=(1, 9))
+    p.domain(boundaries={"x_min": "electric", "x_max": "electric", "y_min": "electric", "y_max": "electric"})
+    p.box("outer", (-4.5, -4.5, 0), (4.5, 4.5, 60), 1)
+    p.obj("bore", {"type": "cylinder", "start": oz.pt(0, 0, 0), "end": oz.pt(0, 0, 60), "radius": oz.s(b)}, 0)
+    p.obj("inner", {"type": "cylinder", "start": oz.pt(0, 0, 0), "end": oz.pt(0, 0, 30), "radius": oz.s(a)}, 1)
+    p.obj("middle", {"type": "cylinder", "start": oz.pt(0, 0, 30), "end": oz.pt(0, 0, 60), "radius": oz.s(mid)}, 1)
+    for nm, face, r in (("port 1", "z_min", a), ("port 2", "z_max", mid)):
+        mode = {"type": "eigenmode", "number": 1,
+                "voltage": {"position": {"x": oz.s(r), "y": "0"}, "end": {"x": oz.s(b), "y": "0"}},
+                "current": {"min": {"x": "-2.5", "y": "-2.5"}, "max": {"x": "2.5", "y": "2.5"}}}
+        p.excitation(nm, {"type": "waveguide_port", "face": face, "modes": [mode], "reference_plane": "-30"})
+    s = p.output("S", {"type": "s_parameters"})
+    levels = [4, 8, 16]
+    setups = {n: p.setup(f"{n} cells per radius", "fdtd_3d_gpu",
+                         {"cells_per_radius": n, "cells_per_wavelength": 20, "frequency_points": 801,
+                          "level_db": -80}) for n in levels}
+    p.save()
+    z1, z2 = A.coax_z0(a * 1e-3, b * 1e-3), A.coax_z0(mid * 1e-3, b * 1e-3)
+    gamma = (z2 - z1) / (z2 + z1)
+    rows = []
+    for n, st in setups.items():
+        job = oz.run(p, st)
+        f = job.data(s, "frequencies")
+        s11 = job.data(s, "values")[:, 0, 0]
+        w = np.hanning(len(f))
+        t = np.linspace(-0.5e-9, 0.5e-9, 1001)
+        h = (s11 * w) @ np.exp(2j * np.pi * np.outer(f, t)) / w.sum()
+        k = int(np.argmax(abs(h)))
+        rows.append({"n": n, "job": job.id, "wall_s": job.wall, "gamma_tdr": float(h[k].real),
+                     "gamma_tdr_imag": float(h[k].imag), "peak_ps": float(t[k] * 1e12)})
+        print("c47 tdr", n, job.id, round(job.wall, 1), rows[-1], flush=True)
+    metrics = {"TDR step Γ": conv([r["gamma_tdr"] for r in rows], [1 / n for n in levels], gamma, 0.01,
+                                  criterion="the windowed impulse response's value at its peak, which lies at the "
+                                            "step's reference plane")}
+    result("c47_tdr", metrics, rows, p.id, "(Z2 − Z1)/(Z2 + Z1) from the radii, without the step's capacitance",
+           "S11 over 1–9 GHz with a Hann window, transformed to time; both ports referred to the step. Port 2 is "
+           "on the 25 Ω line and refers S to it, so it reflects nothing.", levels)
 
 
 def c52():
@@ -256,4 +315,5 @@ def c52():
 
 if __name__ == "__main__":
     for c in sys.argv[1:]:
-        {"c33": c33, "c34": c34, "c34_sweep": c34_sweep, "c45": c45, "c47": c47, "c52": c52}[c]()
+        {"c33": c33, "c34": c34, "c34_sweep": c34_sweep, "c45": c45, "c47": c47, "c47_tdr": c47_tdr,
+         "c52": c52}[c]()
