@@ -45,7 +45,14 @@ dielectric guides and fibers, and periodic cells at normal incidence.
   modes degenerate with mode 1 whose E points most along the angle, from
   the face's first tangent axis towards its second (x towards y on z
   faces, y towards z on x faces, z towards x on y faces). Elsewhere it
-  is mode 1. Modes in one place must be perpendicular, as in 1D.
+  is mode 1. Modes in one place must be perpendicular, as in 1D. In a
+  closed box every TEM mode's mean E is 0, as the potential is constant
+  on each conductor's closed outline, so a degenerate set (two
+  conductors in one shield) gives an angle nothing to go by: the mode
+  takes the combination its voltage path sees most, apart from the
+  port's modes before it, and without a path the run is refused. Paths
+  from each conductor to the shield give each its own mode, as CST's
+  multipin ports do.
 - **Degenerate modes** (equal effective index to 10⁻⁶) are turned
   within their set so that the first has its mean E along the first
   tangent axis and the next is orthogonal to it, so profiles repeat

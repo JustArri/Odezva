@@ -215,7 +215,12 @@ defines S-parameters. It was called `port` before discrete ports came;
   periodic cell), the modes of the set are turned so that mode 1 has its
   mean E along the first tangent axis and mode 2 along the second; a
   `tem` mode takes the combination of mode 1's set whose E points along
-  its angle, from the first tangent axis towards the second.
+  its angle, from the first tangent axis towards the second. In a closed
+  box TEM modes have no mean E: there a `tem` mode of a degenerate set
+  (two conductors in one shield) takes the combination its voltage path
+  sees most, apart from the port's modes before it, so a path from each
+  conductor to the shield gives each its own mode; without a path the
+  run is refused.
 - Each mode carries **1 W** at the signal's peak, and its S-parameters
   are referred to that, unless it has a voltage path or current loop.
 

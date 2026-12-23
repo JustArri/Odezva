@@ -1406,3 +1406,24 @@ before). c14's even mode now extrapolates to 66.205 Ω against Cohn's
 66.168 Ω. A parallel-plate line between magnetic walls, reported to
 diverge at 0.04 ns, runs clean before and after this fix (\|S11\| 10⁻⁵
 at 600 and 1200 cells per wavelength): it does not reproduce.
+
+## Degenerate TEM modes in a closed box that a polarization could not part
+
+**Symptom.** Two strips in one shielded box (`c14`) carry two TEM modes
+of one index. A port listing `tem` at 0° and at 90° got one and the same
+mode for both terminals: its S-matrix sent all of the first terminal's
+power to both of the other port's terminals.
+
+**Cause.** A `tem` mode takes the combination of the degenerate set whose
+mean E points most along its angle. In a closed box E = −∇φ with φ
+constant on each conductor's closed outline and on the shield, so every
+TEM mode's mean E is 0, and the pick fell back to mode 1 whatever the
+angle.
+
+**Fix.** Where the set has no mean E, a `tem` mode takes the combination
+its voltage path sees most, out of what the port's earlier modes leave,
+so a path from each conductor to the shield gives each its own mode, as
+CST's multipin ports do; a `tem` mode without a path is refused there,
+with the advice to add one or list eigenmodes. Guarded by
+`tem_modes_in_a_closed_box_are_picked_by_their_voltage_paths`.
+

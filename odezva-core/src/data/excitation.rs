@@ -78,7 +78,9 @@ pub struct Polarization<F> {
 pub enum Mode<F> {
     /// A TEM mode with a known field direction, as a 1D line carries. In
     /// 2D, on a face of one material or a parallel-plate line, it is
-    /// eigenmode 1 of the system its angle picks.
+    /// eigenmode 1 of the system its angle picks. In 3D, of TEM modes
+    /// with no mean E, as several conductors in a closed box carry, it is
+    /// the one its voltage path sees most.
     Tem {
         polarization: Polarization<F>,
         /// The path its line impedance takes its voltage along, on a 2D or

@@ -217,12 +217,10 @@ a local change.
    7.3208 GHz), while TM01 extrapolates within 0.007 %.
 10. Fixed: **a waveguide port beside a magnetic wall took it for an
     electric one** (c14); see [Bugs found and fixed](#bugs-found-and-fixed).
-11. **Degenerate TEM modes in a closed box** (3D ports, c14). Two strips
-    in one shielded box carry two TEM modes of nearly one index, and a
-    TEM pick by polarization cannot tell them apart: in a closed PEC box
-    every TEM mode's mean transverse E is 0, so 0° and 90° picked the same
-    one. Eigenmodes 1 and 2 of the pair are a mix of even and odd. c14
-    uses the pair only for how little one mode turns into the other.
+11. Fixed: **degenerate TEM modes in a closed box picked alike** (c14);
+    see [Bugs found and fixed](#bugs-found-and-fixed). Eigenmodes 1 and 2
+    of such a set stay whatever mix the solver finds; c14 uses them only
+    for how little one turns into the other.
 12. Fixed: **a staircased thin wire grew and lost its helix** (c30); see
     [Bugs found and fixed](#bugs-found-and-fixed).
 
@@ -287,6 +285,16 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   launched. Now 66.205 Ω against 66.168 Ω, \|S11\| −93 dB; a square
   coaxial line's half reads twice its whole's Z within 0.03 %, 1 % off
   before.
+- **Degenerate TEM modes in a closed box picked alike**
+  (`odezva-solvers-3d`, `fdtd_3d/port.rs`). A `tem` mode takes the
+  combination of mode 1's degenerate set whose mean E points along its
+  angle, but in a closed box every TEM mode's mean E is 0: the pick fell
+  back to mode 1 for any angle. Found by c14: 0° and 90° on the coupled
+  striplines gave one mode twice. A `tem` mode of such a set now takes the
+  combination its voltage path sees most, apart from the port's modes
+  before it, and is refused without a path; two conductors in a box,
+  each with its path, pass through within 3·10⁻⁶ and cross 2·10⁻⁶, where
+  before the second terminal was the first's mode.
 - **A staircased thin wire that grew and lost its helix**
   (`odezva-solvers-3d`, `fdtd_3d/walls.rs`). The H face inside a bend
   took the weight of one run only, and Umashankar's thin wire, which

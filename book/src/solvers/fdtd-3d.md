@@ -267,7 +267,11 @@ its region or the whole face ([design](../design/fdtd-3d-ports.md)):
    periodic faces close it as they are. Degenerate modes are turned so
    that the first has its mean E along the face's first tangent axis
    and the next along the second; `tem` takes the combination of mode
-   1's set whose E points along its angle.
+   1's set whose E points along its angle. In a closed box no TEM mode
+   has a mean E, so a `tem` mode of a degenerate set (two conductors in
+   one shield) takes the combination its voltage path sees most, apart
+   from the port's modes listed before it, and one without a path is
+   refused.
 2. **Launching**: a listed mode enters through a total-field/scattered-
    field plane two cells inside the face, its profile at the mode
    frequency times a 1D wave whose wavenumber is the mode's there; 1 W

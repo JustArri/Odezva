@@ -117,7 +117,8 @@ enum Pick {
     /// From 1, by falling effective index.
     Number(usize),
     /// The combination of mode 1's degenerate set whose E points most
-    /// along the angle, rad, from u towards v.
+    /// along the angle, rad, from u towards v; where none has a mean E, as
+    /// TEM modes in a closed box, the one its voltage path sees most.
     Angle(f64),
 }
 
@@ -1102,26 +1103,71 @@ impl PortPlane {
         out
     }
 
-    /// What `pick` takes among `modes` (canonical) at ω̃².
-    fn pick(&self, modes: &[PlaneMode], pick: Pick, omega2: f64) -> Option<PlaneMode> {
-        match pick {
-            Pick::Number(number) => modes.get(number - 1).cloned(),
-            Pick::Angle(angle) => {
-                let set = self.set_of(modes, 0, omega2);
-                let basis = self.orthonormal(modes, &set);
-                let (c, s) = (angle.cos(), angle.sin());
-                let u = self
-                    .best(&basis, |x| {
-                        let [mu, mv] = self.means(x);
-                        c * mu + s * mv
-                    })
-                    .unwrap_or_else(|| modes[0].u.clone());
-                Some(PlaneMode {
-                    kappa2: modes.first()?.kappa2,
-                    u,
-                })
-            }
+    /// What `pick` takes among `modes` (canonical) at ω̃². In a closed box
+    /// every TEM mode's mean E is 0, so a TEM pick in a degenerate set of
+    /// them takes the combination its voltage `path` sees most, apart from
+    /// the modes the port has `taken` already.
+    fn pick(
+        &self,
+        modes: &[PlaneMode],
+        pick: Pick,
+        omega2: f64,
+        path: Option<&[(usize, f64)]>,
+        taken: &[Vec<f64>],
+    ) -> Result<Option<PlaneMode>, String> {
+        let angle = match pick {
+            Pick::Number(number) => return Ok(modes.get(number - 1).cloned()),
+            Pick::Angle(angle) => angle,
+        };
+        let Some(first) = modes.first() else {
+            return Ok(None);
+        };
+        let kappa2 = first.kappa2;
+        let set = self.set_of(modes, 0, omega2);
+        let basis = self.orthonormal(modes, &set);
+        let (c, s) = (angle.cos(), angle.sin());
+        if let Some(u) = self.best(&basis, |x| {
+            let [mu, mv] = self.means(x);
+            c * mu + s * mv
+        }) {
+            return Ok(Some(PlaneMode { kappa2, u }));
         }
+        if basis.len() <= 1 {
+            return Ok(Some(first.clone()));
+        }
+        let what = format!("the TEM mode at {:.0}°", angle.to_degrees());
+        let Some(path) = path else {
+            return Err(format!(
+                "port '{}' {what}: its first {} modes are TEM with no mean E, as in a closed \
+                 box, so a polarization cannot pick among them; give the mode a voltage path \
+                 from the conductor it drives, or list eigenmodes",
+                self.name,
+                basis.len()
+            ));
+        };
+        let rest: Vec<PlaneMode> = basis
+            .into_iter()
+            .map(|mut x| {
+                for t in taken {
+                    let d = self.operator.product(&x, t);
+                    for (x, t) in x.iter_mut().zip(t) {
+                        *x -= d * t;
+                    }
+                }
+                PlaneMode { kappa2, u: x }
+            })
+            .collect();
+        let basis = self.orthonormal(&rest, &(0..rest.len()).collect::<Vec<_>>());
+        let u = self
+            .best(&basis, |x| path.iter().map(|&(k, w)| x[k] * w).sum())
+            .ok_or_else(|| {
+                format!(
+                    "port '{}' {what}: its voltage path sees none of the TEM modes the \
+                     port's other modes leave",
+                    self.name
+                )
+            })?;
+        Ok(Some(PlaneMode { kappa2, u }))
     }
 
     /// The mode among `modes` that `reference` became: the combination of
@@ -1479,6 +1525,8 @@ struct PortModes {
     /// Modes solved at basis frequencies.
     solved: Vec<(f64, Vec<PlaneMode>)>,
     count: usize,
+    /// The profiles of the port's modes picked so far.
+    taken: Vec<Vec<f64>>,
 }
 
 impl PortModes {
@@ -1497,6 +1545,7 @@ impl PortModes {
             end: plane.solve(end, dt, count),
             solved: Vec::new(),
             count,
+            taken: Vec::new(),
         }
     }
 
@@ -1552,7 +1601,13 @@ impl PortModes {
         let frequency = settings.mode_frequency;
         let omega0 = grid_omega2(frequency, dt);
         let chosen = plane
-            .pick(&self.launch, pick, omega0)
+            .pick(
+                &self.launch,
+                pick,
+                omega0,
+                integrals.voltage.as_deref(),
+                &self.taken,
+            )?
             .filter(|mode| mode.kappa2 > 0.0)
             .and_then(|mode| plane.profile(&mode, frequency, dt));
         let Some(mut launch) = chosen else {
@@ -1596,6 +1651,7 @@ impl PortModes {
                 }
             }
         }
+        self.taken.push(launch.u.clone());
         let mut samples = self.samples(plane, &launch.u, launch.kappa2, settings);
         let cutoff = cutoff_of(&samples, frequency, dt);
         if cutoff > start {
@@ -2272,11 +2328,9 @@ pub(super) fn survey(
         let key = excitation.source().to_string();
         // Each listed mode's voltage, current and line impedance, from its
         // path or loop.
+        let mut taken = Vec::new();
         for (index, mode) in listed.iter().enumerate() {
             let (voltage, current) = mode.line();
-            if voltage.is_none() && current.is_none() {
-                continue;
-            }
             let pick = match mode {
                 Mode::Eigenmode { number, .. } => Pick::Number((*number).max(1) as usize),
                 Mode::Tem { polarization, .. } => {
@@ -2287,12 +2341,22 @@ pub(super) fn survey(
             let (integrals, _) = plane.integrals(space, voltage, current, &what)?;
             let omega0 = grid_omega2(frequency, dt);
             let Some(profile) = plane
-                .pick(&modes.launch, pick, omega0)
+                .pick(
+                    &modes.launch,
+                    pick,
+                    omega0,
+                    integrals.voltage.as_deref(),
+                    &taken,
+                )?
                 .filter(|mode| mode.kappa2 > 0.0)
                 .and_then(|mode| plane.profile(&mode, frequency, dt))
             else {
                 continue;
             };
+            taken.push(profile.u.clone());
+            if voltage.is_none() && current.is_none() {
+                continue;
+            }
             let (v, i, z) = integrals.of(&profile);
             if let Some(v) = v {
                 result = result.number(&format!("{key}.{index}.voltage"), v.abs(), "V");

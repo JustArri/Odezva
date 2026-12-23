@@ -5019,6 +5019,117 @@ fn a_port_beside_a_magnetic_wall_carries_the_half_lines_mode() {
     assert!(reflected < 1e-3, "|S11| up to {reflected}");
 }
 
+/// Two square conductors, 4 mm, side by side in a closed 24 × 12 mm box,
+/// 30 mm long, with ports on both ends listing two TEM modes, at 0° and
+/// 90°, each with the voltage path from one conductor up to the box if
+/// `paths`.
+fn twin_line(paths: bool) -> Project {
+    use crate::data::excitation::ModeVoltage;
+    let mut project = Project::new(
+        "twin line".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new("2".into(), "6".into()),
+    )
+    .unwrap();
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Electric),
+                x_max: Some(Boundary::Electric),
+                y_min: Some(Boundary::Electric),
+                y_max: Some(Boundary::Electric),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid(("0", "0", "0"), ("24", "12", "30")),
+        ))
+        .unwrap();
+    for (name, x0, x1) in [("left", "5", "9"), ("right", "15", "19")] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                PEC,
+                cuboid((x0, "4", "0"), (x1, "8", "30")),
+            ))
+            .unwrap();
+    }
+    let xy = |x: &str, y: &str| Point {
+        anchor: None,
+        x: Some(x.to_owned()),
+        y: Some(y.to_owned()),
+        z: None,
+    };
+    for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+        let modes = [("7", "0"), ("17", "90")]
+            .map(|(x, angle)| Mode::Tem {
+                polarization: Polarization {
+                    angle: angle.into(),
+                },
+                voltage: paths.then(|| ModeVoltage {
+                    position: xy(x, "8"),
+                    end: xy(x, "12"),
+                }),
+                current: None,
+            })
+            .to_vec();
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    direction: None,
+                    face,
+                    region: None,
+                    modes,
+                    reference_impedance: None,
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    project
+}
+
+#[test]
+fn tem_modes_in_a_closed_box_are_picked_by_their_voltage_paths() {
+    // In a closed box every TEM mode's mean E is 0, so a polarization
+    // picked the same one of the pair for both terminals. Each now takes
+    // the mode its path sees most, apart from the port's modes before it.
+    let mut project = twin_line(false);
+    let refused = run_on(&mut project, coax_setup(), &Fdtd3d).unwrap_err();
+    eprintln!("without paths: {refused}");
+    assert!(refused.to_string().contains("cannot pick"), "{refused}");
+    let mut project = twin_line(true);
+    s_parameters(&mut project);
+    let results = run_on(&mut project, coax_setup(), &Fdtd3d).unwrap();
+    let (_, n, s) = s_matrix(&results);
+    assert_eq!(n, 4);
+    // Terminals: in's modes 1, 2, then out's.
+    let (mut through, mut crossed): (f64, f64) = (0.0, 0.0);
+    for s in s.chunks(n * n) {
+        for mode in 0..2 {
+            let at = |i: usize| s[i * n + mode].abs();
+            through = through.max((at(2 + mode) - 1.0).abs());
+            crossed = crossed.max(at(1 - mode)).max(at(3 - mode)).max(at(mode));
+        }
+    }
+    eprintln!("||S through| − 1| ≤ {through:.2e}, others ≤ {crossed:.2e}");
+    assert!(through < 1e-3, "|S| through off by up to {through}");
+    assert!(
+        crossed < 1e-3,
+        "|S| to the other mode or back up to {crossed}"
+    );
+}
+
 #[test]
 fn a_coaxial_ports_line_impedance_is_its_z0_by_each_definition() {
     let z0 = 60.0 * (10.0f64 / 3.0).ln();
