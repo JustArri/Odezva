@@ -54,12 +54,12 @@
               : null
     );
     const warned = $derived(warnedJobs(jobs, opened));
-    $effect(() => loadJobWarnings(warned));
+    $effect(() => loadJobWarnings(warned, jobs));
     $effect(() => loadFitWarnings(projectId, store.details));
     const warnings: AppWarning[] = $derived([
         ...settingIssues(projectId, store.details),
         ...fitIssues(projectId, store.details),
-        ...jobIssues(projectId, warned)
+        ...jobIssues(projectId, warned, jobs)
     ]);
     /** Whether an issue needs no setup prefix: a model issue, or about its setup. */
     const ownSetup = (issue: Issue) =>

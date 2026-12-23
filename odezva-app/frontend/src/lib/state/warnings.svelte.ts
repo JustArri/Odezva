@@ -10,15 +10,10 @@ import type { Job, ResultsArrayRef } from '$lib/generated/runtime/models';
 import type { ProjectDetails } from '$lib/generated/editor/models';
 import { firstBatch } from '$lib/optimizations';
 import { solverById, solversLoaded } from './solvers.svelte';
-import { shortId } from './jobs.svelte';
+import { groupWarnings, pointsOf } from '$lib/jobWarnings';
 
-/** A warning found outside the model, with where it is seen or mended. */
-export interface AppWarning {
-    /** “job 1a2b3c (fine mesh)”, “setup ‘fine mesh’”, … */
-    where: string;
-    message: string;
-    href: string;
-}
+export type { AppWarning } from '$lib/jobWarnings';
+import type { AppWarning } from '$lib/jobWarnings';
 
 // Results indexes never change, so each is fetched once.
 const indexes = new Map<string, Promise<ResultsArrayRef>>();
@@ -36,14 +31,18 @@ export function resultsIndex(id: string): Promise<ResultsArrayRef> {
 
 const jobWarnings = new SvelteMap<string, string[]>();
 
-/** Fetches the warnings of jobs not yet seen; `jobIssues` then lists them. */
-export function loadJobWarnings(jobs: Job[]): void {
-    for (const job of jobs) {
+/**
+ * Fetches the warnings of jobs not yet seen, and of the points of those
+ * that are sweeps or studies; `jobIssues` then lists them.
+ */
+export function loadJobWarnings(warned: Job[], jobs: Job[]): void {
+    for (const job of warned.flatMap((job) => [job, ...pointsOf(job, jobs)])) {
         if (jobWarnings.has(job.id)) continue;
         jobWarnings.set(job.id, []);
+        // A job without results, such as a study's own, keeps no warnings.
         resultsIndex(job.id)
             .then((index) => jobWarnings.set(job.id, index.warnings ?? []))
-            .catch(() => jobWarnings.delete(job.id));
+            .catch(() => {});
     }
 }
 
@@ -62,15 +61,12 @@ export function warnedJobs(jobs: Job[], opened: string | null): Job[] {
     return extra ? [...shown, extra] : shown;
 }
 
-/** The loaded warnings of `jobs`, as issues. */
-export function jobIssues(project: string, jobs: Job[]): AppWarning[] {
-    return jobs.flatMap((job) =>
-        (jobWarnings.get(job.id) ?? []).map((message) => ({
-            where: `job ${shortId(job.id)} (${job.setup_name})`,
-            message,
-            href: `/projects/${project}/results?job=${job.id}`
-        }))
-    );
+/**
+ * The loaded warnings of `warned` and of their points, each message once:
+ * where it came from counted, linking to the newest job that gave it.
+ */
+export function jobIssues(project: string, warned: Job[], jobs: Job[]): AppWarning[] {
+    return groupWarnings(project, warned, jobs, (id) => jobWarnings.get(id) ?? []);
 }
 
 /** Setups and optimizations that cannot run as given. */

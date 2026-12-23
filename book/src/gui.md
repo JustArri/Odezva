@@ -45,7 +45,10 @@
 - **Every warning is in the Issues tab**, in one list, and nowhere else:
   - the model's errors and warnings;
   - the solver's warnings from each setup's newest finished job, and from
-    the job open in Results or Jobs, each linking to that job's results;
+    the job open in Results or Jobs. A sweep's or study's warnings come from
+    its newest 100 points. Each message is listed once, with where it came
+    from counted (“2 jobs (…)”, “37 of 100 newest points of job …”), and
+    links to the newest job that gave it;
   - a setup its solver cannot run as given: a missing solver, excitations
     together, a setting or diagnostic the solver does not take;
   - an optimization that cannot run as set;
