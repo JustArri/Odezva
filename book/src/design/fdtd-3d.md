@@ -389,8 +389,14 @@ wire along the axes is a staircase on them (`fdtd_3d/oblique.rs`).
   0.9490, 0.9465 of c/2L at 20, 40, 60, 80 cells per wavelength, toward
   the moment method's 0.9448, about at second order; drawn as arms, as
   one wire, or with its arms at 30°, within 0.06 % at 40.
-- **Not yet**: joins with wires along the axes, the GPU, and lossy
-  wires' loss; each is refused.
+- **On the GPU** (step 4): the same update in two kernels around E's,
+  one thread per segment for the currents, then one per E edge the wires
+  give to, gathering its segments (no float adds at once on a GPU), and
+  one per node for the charges; the wires' words and state lie in the
+  elements' buffer, so no binding is added. A 30° dipole with its port
+  beside a loaded wire agrees with the CPU within 5·10⁻⁷ in S11.
+- **Not yet**: joins with wires along the axes, wires outside a
+  subgrid's box on the GPU, and lossy wires' loss; each is refused.
 
 ## On a GPU
 

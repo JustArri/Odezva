@@ -499,14 +499,15 @@ def c30(levels=(15, 20, 30)):
     winding and flips for the mirrored helix (time as e^{jωt}: right-hand
     E_R = (E_x + jE_y)/√2).
 
-    A thin wire runs along x, then y, from point to point, so a turn of 12
-    points on a circle of radius r is a staircase of perimeter 8r, 4/π the
-    circle's: the helix is drawn with r = λ/8, so its staircase, the wire
-    the grid carries, is λ around."""
+    The helix is a straight thin wire, which runs straight from point to
+    point along its true path: drawn as the circle C = λ, 36 points a turn,
+    whose polygon is 0.13 % shorter. (A wire along the axes would run as a
+    staircase of perimeter 8r, 4/π the circle's, which acts as a helix of
+    C = 1.27 λ: open issue 13.)"""
     lam = A.C0 / 10e9 * 1e3
-    radius = lam / 8
+    radius = lam / (2 * np.pi)
     pitch = lam * np.tan(np.radians(13))
-    turns, per_turn, gap = 10, 12, 1.0
+    turns, per_turn, gap = 10, 36, 1.0
     rows, projects = [], []
     for hand, sign in (("right", 1), ("left", -1)):
         p = oz.Project(f"c30 axial helix, {hand}-handed", f=(8, 12))
@@ -516,14 +517,11 @@ def c30(levels=(15, 20, 30)):
         t = np.arange(turns * per_turn + 1) / per_turn * 2 * np.pi
         path = [oz.pt(round(radius * np.cos(a), 6), round(sign * radius * np.sin(a), 6), round(gap + pitch * a / (2 * np.pi), 6))
                 for a in t]
-        p.node({"name": "helix", "kind": "wire", "material": 1, "radius": "0.05", "path": path})
+        p.node({"name": "helix", "kind": "wire", "material": 1, "radius": "0.05", "path": path, "straight": True})
         p.excitation("feed", {"type": "discrete_port", "position": oz.pt(round(radius, 6), 0, 0),
                               "end": oz.pt(round(radius, 6), 0, gap), "impedance": "140",
                               "modes": [{"type": "tem", "polarization": {"angle": "0"}}]})
         ff = p.output("far field", {"type": "far_field", "frequency": "10"})
-        # The drawn circle's own C = λ, where the earlier design put it.
-        f_circle = A.C0 / (2 * np.pi * radius * 1e-3) / 1e9
-        ff_circle = p.output("far field, circle C = λ", {"type": "far_field", "frequency": f"{f_circle:.4f}"})
         ns = levels if hand == "right" else levels[-1:]
         setups = {n: p.setup(f"{n} cells per wavelength", "fdtd_3d_gpu",
                              {"cells_per_wavelength": n, "frequency_points": 101, "level_db": -50}) for n in ns}
@@ -541,11 +539,9 @@ def c30(levels=(15, 20, 30)):
                 D = job.data(o, d["directivity"]["dataset"])
                 return 20 * np.log10((er + el) / abs(er - el)), er, el, D[i, j], D.max()
             ar, er, el, d_axis, d_max = on_axis(ff)
-            ar_circle = on_axis(ff_circle)[0]
             rows.append({"n": n, "hand": hand, "job": job.id, "wall_s": job.wall, "axial_ratio_dB": float(ar),
                          "sense": "right" if er > el else "left", "E_R": float(er), "E_L": float(el),
-                         "D_axis_dBi": float(10 * np.log10(d_axis)), "D_max_dBi": float(10 * np.log10(d_max)),
-                         "axial_ratio_circle_dB": float(ar_circle), "circle_GHz": f_circle})
+                         "D_axis_dBi": float(10 * np.log10(d_axis)), "D_max_dBi": float(10 * np.log10(d_max))})
             print("c30", hand, n, job.id, round(job.wall, 1), rows[-1])
     right = [r for r in rows if r["hand"] == "right"]
     left = [r for r in rows if r["hand"] == "left"][0]
@@ -560,8 +556,8 @@ def c30(levels=(15, 20, 30)):
                                            "tolerance": 0.0, "criterion": "the right-handed helix radiates right-hand "
                                                                           "circular on axis, its mirror left-hand"}
     return finish("c30", metrics, rows, projects, "Kraus: axial mode, circular polarization of the winding's sense",
-                  f"Helix radius {radius:.3f} mm (λ/8: the thin wire's staircase of 12 runs per turn is 8r = λ "
-                  f"around), pitch {pitch:.3f} mm, 10 turns, wire radius 0.05 mm as a thin wire; 140 Ω discrete "
+                  f"Helix radius {radius:.3f} mm (C = λ), pitch {pitch:.3f} mm, 10 turns of 36 points, a straight "
+                  "thin wire of radius 0.05 mm along its true path; 140 Ω discrete "
                   "port across the first 1 mm above a 30 mm PEC square. The mirrored helix runs at the finest "
                   "level only.")
 

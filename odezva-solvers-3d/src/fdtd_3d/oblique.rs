@@ -512,10 +512,6 @@ impl Oblique {
         Ok(oblique)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.segments.is_empty()
-    }
-
     pub fn state(&self) -> WireState {
         WireState {
             current: vec![0.0; self.segments.len()],

@@ -145,7 +145,7 @@ the solver's wall-clock seconds over all levels.
 | c27 disc | c27's monopole on PEC discs of radius λ/8, λ/4, λ/2, λ (37.5–300 mm), 40 cells per wavelength | trend toward c27's infinite ground (0.9905 GHz, 37.10 Ω, 5.16 dBi at the same mesh) | resonance 1.075, 0.997, 0.965, 0.976 GHz; R there 23.9, 22.1, 38.7, 35.9 Ω; directivity 1.78, 1.39, 2.93, 3.74 dBi, its peak at 0°, 0°, 45°, 35° elevation. Small discs radiate along the ground like a dipole; from λ/2 the impedance swings about the infinite ground's and the beam lifts, and D climbs toward the infinite ground's 5.16 dBi, still 1.4 dB short at λ | – | – | 799 | INFO |
 | c28 | Probe-fed patches on εr 2.2, 40 mm ground: thin, h 0.381 mm (0.019 λ in the dielectric), L 9.918 × W 11.86 mm for 10 GHz by the transmission-line model, probe 2.5 mm off center; and thick, L 9.06 × W 11.86 mm on h 1.588 mm (0.078 λ), reported only | transmission-line model (ε_eff, Hammerstad's ΔL): the thin patch at 10 GHz ± 2 %; the run's two efficiencies | thin: resonance (peak of Re Z) 9.48, 9.61, 9.665 GHz with the patch's cells 0.4, 0.2, 0.1 mm, toward 9.705 (order 1.2; 9.72 at first order), −3.0 % from the model; the cavity model (dynamic capacitance, references/analytic.py) gives 9.158 GHz, 5.6 % below the run: the two models bracket it. Thick: 9.215, 9.315, 9.38 toward 9.50, −4.9 % from the model's 9.994 (cavity model 8.186). Efficiency from the far field against 1 − loss, worst over 9.2–10 GHz, −0.0040, −0.0039, −0.0030 per level (GPU, loss as σ = ωε tan δ). The model is good to a few percent for thin patches; nothing here separates its error from the solver's | −3.0 % / 2 % (thin, limit) | 1.2 | 1621 | FAIL (reference) |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
-| c30 | Axial helix at 10 GHz, its staircase's perimeter 8r = λ (r = λ/8 = 3.75 mm), pitch λ tan 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio on axis 0.16, 0.17, 0.30 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror (\|E_R\|/\|E_L\| 58); 10.7–10.9 dBi on axis, its largest lobe. At 12.73 GHz, where the drawn circle is λ, 2.2–2.4 dB. Redesigned (open issue 13): drawn for C = λ at 10 GHz it was a staircase of perimeter 1.27 λ, 2.85–3.92 dB. Before the thin-wire fix (issue 12): 4.0–7.0 dB, the fields growing | 0.30 / 1.5 dB | – | 837 | PASS |
+| c30 | Axial helix at 10 GHz drawn as the circle C = λ (r = λ/2π = 4.775 mm), pitch λ tan 13°, 10 turns of 36 points, a straight thin wire r 0.05 mm along its true path over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio on axis 0.48, 0.50, 0.51 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror (\|E_R\|/\|E_L\| 34); 11.9–12.0 dBi on axis, its largest lobe; radiated 0.456 of the 0.459 W accepted. Before the straight wire (open issue 13) it was drawn with r = λ/8, so that its staircase was λ around: 0.16, 0.17, 0.30 dB, 10.7–10.9 dBi; drawn for C = λ the staircase was 1.27 λ around, 2.85–3.92 dB. Before the thin-wire fix (issue 12): 4.0–7.0 dB, the fields growing | 0.51 / 1.5 dB | – | 12 | PASS |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
 | c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. at the default −40 dB, now measured against what the plane wave leaves, as at −60 dB against its peak. Before, stopping at −40 dB of the peak: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 153 | PASS |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
@@ -310,8 +310,15 @@ a local change.
     0.930 GHz. **Step 3 built**: ports and elements on a straight wire,
     joined at their grid nodes; a fed straight dipole converges on the
     moment method's resonance at second order (+1.07 % at 40 cells per
-    wavelength, +0.18 % at 80), alike at 30°. **Still open**: the GPU
-    (step 4) and c30 drawn for C = λ (step 5).
+    wavelength, +0.18 % at 80), alike at 30°. **Step 4 built**: straight
+    wires step on the GPU as on the CPU; a 30° dipole fed by a port beside
+    a wire loaded by a resistor agrees within 5·10⁻⁷ in S11 and 7·10⁻⁷ of
+    the incident power in the balance. **Step 5 built**: c30 drawn as
+    the circle C = λ, a straight wire of 36 points a turn: axial ratio
+    0.48, 0.50, 0.51 dB at 15, 20, 30 cells per wavelength, 11.9–12.0 dBi,
+    the sense of its winding. **Narrowed** to what is still refused: a
+    straight wire meeting one along the axes, a straight wire outside a
+    subgrid's box on the GPU, and lossy straight wires.
 14. **A staircased thin wire diverges under a plane wave.** Found while
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells
@@ -536,8 +543,9 @@ Where a first setup was wrong, here are its value and the corrected one:
   passband (0.02) at the finest level. \|S21\| at 9.6 and 10.4 GHz, on the
   skirts, is reported only: there it repeats the center's 0.25 % shift
   steeply (0.13 at 9.6 GHz), and its fit is not convergent (order 0.4).
-- c30: redesigned so the wire's staircase, not the drawn circle, is λ
-  around at 10 GHz (open issue 13).
+- c30: drawn again as the circle C = λ at 10 GHz, now as a straight
+  thin wire (issue 13, step 5); for a while it was drawn so that the
+  wire's staircase was λ around.
 - c38 oblique: the Babinet sum's limit taken at first order, the screens'
   edges' order at normal incidence; with three levels the observed order
   at 12 GHz (0.66) is not yet asymptotic. 24 GHz was dropped from the

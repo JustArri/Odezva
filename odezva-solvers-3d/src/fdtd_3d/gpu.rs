@@ -393,7 +393,117 @@ struct Pipelines {
     /// nodes turned by the phase across the period, with their count.
     wraps_h: Vec<(wgpu::ComputePipeline, usize)>,
     wraps_e: Vec<(wgpu::ComputePipeline, usize)>,
+    /// The straight wires' currents before E's update, with the segments'
+    /// count; and their currents given to E and their charges after it,
+    /// with the E edges' and nodes' count.
+    wire_current: Option<(wgpu::ComputePipeline, usize)>,
+    wire_inject: Option<(wgpu::ComputePipeline, usize)>,
     record: wgpu::ComputePipeline,
+}
+
+/// Words per straight wire's segment, node and E edge in `lumped`.
+const SEGMENT_WORDS: usize = 8;
+const WIRE_NODE_WORDS: usize = 4;
+const EDGE_WORDS: usize = 4;
+
+/// Where the straight wires lie in `lumped`, and their counts.
+#[derive(Debug, Clone, Copy, Default)]
+struct WireLayout {
+    segments: usize,
+    nodes: usize,
+    edges: usize,
+    segment_at: usize,
+    node_at: usize,
+    edge_at: usize,
+    current_at: usize,
+    charge_at: usize,
+}
+
+/// Appends the straight wires to `words`: per segment its nodes, its taps'
+/// first and count, dt/L', 1/length and L' length/2; per node 1/(C' dual),
+/// 0 where it is grounded, and its segments' first and count, each a
+/// segment ORed with NEGATE where it leaves the node; per E edge they give
+/// to its place and its entries' first and count; the taps (E's place,
+/// κ ℓ/Δs) and entries (segment, −b κ/A); then the currents and charges,
+/// as the CPU's `Oblique` steps them.
+fn wire_words(space: &Space, words: &mut Vec<u32>) -> WireLayout {
+    let oblique = &space.oblique;
+    let size = space.layout.size();
+    let float = |value: f64| (value as f32).to_bits();
+    let (segments, nodes) = (oblique.segments.len(), oblique.nodes.len());
+    let mut ends: Vec<Vec<u32>> = vec![Vec::new(); nodes];
+    let mut edges: std::collections::BTreeMap<u32, Vec<(u32, f64)>> = Default::default();
+    for (s, segment) in oblique.segments.iter().enumerate() {
+        ends[segment.from].push(s as u32 | NEGATE);
+        ends[segment.to].push(s as u32);
+        for &(component, index, _, density) in &segment.taps {
+            let b = space.entry(component, index).b;
+            if b != 0.0 {
+                edges
+                    .entry((component.index() * size + index) as u32)
+                    .or_default()
+                    .push((s as u32, -b * density));
+            }
+        }
+    }
+    let mut layout = WireLayout {
+        segments,
+        nodes,
+        edges: edges.len(),
+        segment_at: words.len(),
+        ..Default::default()
+    };
+    words.extend(std::iter::repeat_n(0, SEGMENT_WORDS * segments));
+    layout.node_at = words.len();
+    words.extend(std::iter::repeat_n(0, WIRE_NODE_WORDS * nodes));
+    layout.edge_at = words.len();
+    words.extend(std::iter::repeat_n(0, EDGE_WORDS * edges.len()));
+    for (s, segment) in oblique.segments.iter().enumerate() {
+        let first = words.len() as u32;
+        for &(component, index, weight, _) in &segment.taps {
+            words.extend([(component.index() * size + index) as u32, float(weight)]);
+        }
+        let at = layout.segment_at + SEGMENT_WORDS * s;
+        words[at..at + SEGMENT_WORDS].copy_from_slice(&[
+            segment.from as u32,
+            segment.to as u32,
+            first,
+            segment.taps.len() as u32,
+            float(space.dt / segment.inductance),
+            float(1.0 / segment.length),
+            float(segment.inductance * segment.length / 2.0),
+            0,
+        ]);
+    }
+    for (k, (node, list)) in oblique.nodes.iter().zip(&ends).enumerate() {
+        let first = words.len() as u32;
+        words.extend(list);
+        let factor = if node.grounded {
+            0.0
+        } else {
+            1.0 / (node.capacitance * node.dual)
+        };
+        let at = layout.node_at + WIRE_NODE_WORDS * k;
+        words[at..at + WIRE_NODE_WORDS].copy_from_slice(&[
+            float(factor),
+            first,
+            list.len() as u32,
+            0,
+        ]);
+    }
+    for (k, (&place, entries)) in edges.iter().enumerate() {
+        let first = words.len() as u32;
+        for &(s, coefficient) in entries {
+            words.extend([s, float(coefficient)]);
+        }
+        let at = layout.edge_at + EDGE_WORDS * k;
+        words[at..at + EDGE_WORDS].copy_from_slice(&[place, first, entries.len() as u32, 0]);
+    }
+    layout.current_at = words.len();
+    words.extend(std::iter::repeat_n(0, segments));
+    layout.charge_at = words.len();
+    words.extend(std::iter::repeat_n(0, nodes));
+    layout
 }
 
 /// A run's GPU: the fields and the 1D grids on it, what the recording
@@ -782,11 +892,6 @@ impl Gpu {
                 taps.insert((tap, needs), reads);
             }
         }
-        if !space.oblique.is_empty() {
-            return Err(
-                "straight thin wires do not step on the GPU yet; run the setup with fdtd_3d".into(),
-            );
-        }
         if mesh.is_some_and(GridMesh::dispersive_losses) {
             return Err(
                 "the energy balance of dispersive materials is not taken on the GPU yet; run \
@@ -989,6 +1094,7 @@ impl Gpu {
         words.extend(wall_terms);
         let surfaces_at = lumped_words.len();
         lumped_words.extend(&surfaces);
+        let wires = wire_words(space, &mut lumped_words);
         // What every step gathers beyond the fields, first: the sheets' E,
         // then the middle H and the wall's E of each surface the energy
         // balance takes.
@@ -1120,6 +1226,7 @@ impl Gpu {
             surfaces: (surfaces.len(), surfaces_at),
             dt,
             narrow,
+            wires,
         });
         let module = shader_module(&device, "fdtd_3d", source);
 
@@ -1320,6 +1427,10 @@ impl Gpu {
                 .iter()
                 .map(|(axis, range, ..)| (pipeline(&format!("wrap_e{axis}")), range.len()))
                 .collect(),
+            wire_current: some(wires.segments, "wire_current")
+                .map(|pipeline| (pipeline, wires.segments)),
+            wire_inject: some(wires.edges + wires.nodes, "wire_inject")
+                .map(|pipeline| (pipeline, wires.edges + wires.nodes)),
             record: pipeline("record"),
         };
         Ok(Self {
@@ -1374,6 +1485,13 @@ impl Gpu {
             || coarse.pipelines.walls_h.is_some()
         {
             return Err("subgridding on the GPU takes a background without dispersion".into());
+        }
+        if coarse.pipelines.wire_current.is_some() {
+            return Err(
+                "straight thin wires outside a subgrid's box do not step on the GPU yet; run the \
+                 setup with fdtd_3d"
+                    .into(),
+            );
         }
         let device = &self.device;
         let constants: String = lists
@@ -1767,9 +1885,20 @@ impl Gpu {
                 coarse_step(&mut pass, &mut stamp, false);
                 for part in 0..parts {
                     bind(&mut pass, part);
+                    if let Some((pipeline, count)) = &p.wire_current {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "wire_current");
+                    }
                     pass.set_pipeline(&p.update_e);
                     pass.dispatch_workgroups(grid[0], grid[1], z_e);
                     stamp(&mut pass, "update_e");
+                    // Before the walls, which read E, as on the CPU.
+                    if let Some((pipeline, count)) = &p.wire_inject {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "wire_inject");
+                    }
                     if let Some((pipeline, count)) = &p.walls_e {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
@@ -2135,6 +2264,7 @@ struct ShaderSpec<'a> {
     dt: f64,
     /// Whether `coef` holds two places to a word.
     narrow: bool,
+    wires: WireLayout,
 }
 
 /// A periodic axis' wrap: the axis, its pairs' range in `copies`, and the
@@ -2365,6 +2495,14 @@ fn wrap_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
         .replace("{SURFACE_LIST}", &spec.surfaces.1.to_string())
         .replace("{DT}", &format!("{:e}", spec.dt as f32))
         .replace("{NARROW}", &spec.narrow.to_string())
+        .replace("{WIRE_SEGMENTS}", &spec.wires.segments.to_string())
+        .replace("{WIRE_NODES}", &spec.wires.nodes.to_string())
+        .replace("{WIRE_EDGES}", &spec.wires.edges.to_string())
+        .replace("{SEGMENT_AT}", &spec.wires.segment_at.to_string())
+        .replace("{WIRE_NODE_AT}", &spec.wires.node_at.to_string())
+        .replace("{EDGE_AT}", &spec.wires.edge_at.to_string())
+        .replace("{CURRENT_AT}", &spec.wires.current_at.to_string())
+        .replace("{CHARGE_AT}", &spec.wires.charge_at.to_string())
         .replace("{WG}", &WORKGROUP.map(|size| size.to_string()).join(", "))
         .replace(
             "{WG_SIZE}",

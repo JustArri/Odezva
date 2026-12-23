@@ -47,6 +47,17 @@ const MAPPED: u32 = 0u;
 const PINNED: u32 = 1u;
 const SOLVED: u32 = 2u;
 const DT: f32 = {DT};
+// The straight wires in `lumped` (see `wire_words`): their segments',
+// nodes' and given E edges' counts, where each's words lie, and their
+// currents and charges.
+const WIRE_SEGMENTS: u32 = {WIRE_SEGMENTS}u;
+const WIRE_NODES: u32 = {WIRE_NODES}u;
+const WIRE_EDGES: u32 = {WIRE_EDGES}u;
+const SEGMENT_AT: u32 = {SEGMENT_AT}u;
+const WIRE_NODE_AT: u32 = {WIRE_NODE_AT}u;
+const EDGE_AT: u32 = {EDGE_AT}u;
+const CURRENT_AT: u32 = {CURRENT_AT}u;
+const CHARGE_AT: u32 = {CHARGE_AT}u;
 const NARROW: bool = {NARROW};
 // Whether the corrections read a Bloch-periodic run's feed samples, from
 // SAMPLES_AT in a step's drives, rather than the 1D grids.
@@ -649,6 +660,19 @@ fn energy(local: u32, group: u32) {
         }
         i += EW * 256u;
     }
+    // The straight wires' L' I²/2 and Q²/2C.
+    var j = group * 256u + local;
+    while j < WIRE_SEGMENTS + WIRE_NODES {
+        if j < WIRE_SEGMENTS {
+            let current = real(lumped[CURRENT_AT + j]);
+            sum += real(lumped[SEGMENT_AT + 8u * j + 6u]) * current * current;
+        } else {
+            let n = j - WIRE_SEGMENTS;
+            let charge = real(lumped[CHARGE_AT + n]);
+            sum += 0.5 * real(lumped[WIRE_NODE_AT + 4u * n]) * charge * charge;
+        }
+        j += EW * 256u;
+    }
     sums[local] = sum;
     workgroupBarrier();
     for (var width = 128u; width > 0u; width >>= 1u) {
@@ -660,4 +684,64 @@ fn energy(local: u32, group: u32) {
     if local == 0u {
         partials[step.energy_slot * EW + group] = sums[0];
     }
+}
+
+// A straight wire's node's potential, 0 where it is grounded.
+fn wire_potential(n: u32) -> f32 {
+    return real(lumped[WIRE_NODE_AT + 4u * n]) * real(lumped[CHARGE_AT + n]);
+}
+
+// Steps each segment's current half a step past E, from E along its taps
+// and its nodes' charges.
+@compute @workgroup_size(64)
+fn wire_current(@builtin(global_invocation_id) id: vec3<u32>) {
+    let s = id.x;
+    if s >= WIRE_SEGMENTS {
+        return;
+    }
+    let h = SEGMENT_AT + 8u * s;
+    let first = lumped[h + 2u];
+    var e = 0.0;
+    for (var t = 0u; t < lumped[h + 3u]; t++) {
+        let o = first + 2u * t;
+        e += real(lumped[o + 1u]) * f[lumped[o]];
+    }
+    let drop = wire_potential(lumped[h + 1u]) - wire_potential(lumped[h]);
+    let current = real(lumped[CURRENT_AT + s]) + real(lumped[h + 4u]) * (e - drop * real(lumped[h + 5u]));
+    lumped[CURRENT_AT + s] = bitcast<u32>(current);
+}
+
+// Gives the currents to the E edges they cross, one thread per edge, and
+// steps the nodes' charges, one per node.
+@compute @workgroup_size(64)
+fn wire_inject(@builtin(global_invocation_id) id: vec3<u32>) {
+    let k = id.x;
+    if k < WIRE_EDGES {
+        let h = EDGE_AT + 4u * k;
+        let first = lumped[h + 1u];
+        var sum = 0.0;
+        for (var t = 0u; t < lumped[h + 2u]; t++) {
+            let o = first + 2u * t;
+            sum += real(lumped[o + 1u]) * real(lumped[CURRENT_AT + lumped[o]]);
+        }
+        f[lumped[h]] += sum;
+        return;
+    }
+    let n = k - WIRE_EDGES;
+    if n >= WIRE_NODES {
+        return;
+    }
+    let h = WIRE_NODE_AT + 4u * n;
+    let first = lumped[h + 1u];
+    var flow = 0.0;
+    for (var t = 0u; t < lumped[h + 2u]; t++) {
+        let w = lumped[first + t];
+        let current = real(lumped[CURRENT_AT + (w & ~NEGATE)]);
+        if (w & NEGATE) != 0u {
+            flow -= current;
+        } else {
+            flow += current;
+        }
+    }
+    lumped[CHARGE_AT + n] = bitcast<u32>(real(lumped[CHARGE_AT + n]) + DT * flow);
 }
