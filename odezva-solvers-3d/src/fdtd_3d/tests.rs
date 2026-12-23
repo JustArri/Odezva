@@ -3654,6 +3654,98 @@ fn a_port_feeds_a_dipole_of_straight_wires_at_any_angle() {
 }
 
 #[test]
+fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
+    // A dipole of arms tilted by 30°, ending on a port's ends, beside a
+    // wire along z broken by a 100 Ω resistor: its segments' taps across
+    // the staggered lattices, its joints to the port and to the element,
+    // and its energy in the balance.
+    use crate::data::element::{Circuit, ElementInput, Topology};
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let mut project = project_in(
+        ("200", "200", "300"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let arm = |from: [f64; 3], sign: f64| {
+        let to = [
+            from[0] + sign * 74.0 * sin,
+            from[1],
+            from[2] + sign * 74.0 * cos,
+        ];
+        if sign < 0.0 { [to, from] } else { [from, to] }
+    };
+    let wires = [
+        arm([100.0, 100.0, 149.0], -1.0),
+        arm([100.0, 100.0, 151.0], 1.0),
+        [[130.0, 100.0, 90.0], [130.0, 100.0, 210.0]],
+    ];
+    for (k, path) in wires.iter().enumerate() {
+        let path = path
+            .iter()
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .collect();
+        project
+            .create_node(NodeInput::new(
+                format!("wire {k}"),
+                NodeKind::Wire {
+                    material: PEC,
+                    path,
+                    radius: "0.5".into(),
+                    straight: true,
+                },
+            ))
+            .unwrap();
+    }
+    dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
+    project
+        .create_element(ElementInput {
+            placing: Default::default(),
+            name: "load".into(),
+            position: point("130", "100", "149"),
+            end: Some(point("130", "100", "151")),
+            circuit: Circuit::Rlc {
+                topology: Topology::Series,
+                resistance: Some("100".into()),
+                inductance: None,
+                capacitance: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let setup = |solver: &str| {
+        SolverSetup::new(solver)
+            .with("cells_per_wavelength", "20")
+            .with("frequency_points", "41")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+    };
+    let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+    let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    let ((_, n, a), (_, _, b)) = (s_matrix(&cpu), s_matrix(&gpu));
+    assert_eq!(n, 1);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let balance = balances_differ(&cpu, &gpu);
+    let resonances = (first_resonance(&cpu), first_resonance(&gpu));
+    eprintln!("S11 off by up to {worst:.2e}, the balance by {balance:.2e}; {resonances:?}");
+    assert!(worst < 1e-3, "S11 on the GPU is off by up to {worst}");
+    assert!(
+        balance < 1e-3,
+        "the balance on the GPU is off by up to {balance}"
+    );
+}
+
+#[test]
 fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     // Half of the 150 mm dipole on an electric z_min with no padding, fed
     // across its lowest 1 mm: by its image it resonates as the dipole.

@@ -55,6 +55,14 @@ waves' and ports' 1D grids step in workgroups of the field update past
 the grid's, the energy and the gathered values are taken in one, and the
 general points' fields are kept for E and H at once.
 
+Straight thin wires step on the GPU as on the CPU: each segment's
+current before E's update, from E along its taps and its nodes' charges;
+after it, before the walls read E, the currents given to the E edges and
+the charges stepped. Segments share edges, and a GPU adds no floats at
+once, so each edge gathers the segments that give to it, one thread per
+edge. Their energy joins the grid's in the balance. A straight wire
+outside a subgrid's box is refused on the GPU for now.
+
 Elements, discrete ports and sources step on the GPU too, after E's
 update, each as the linear map the elements' engine plans for its step:
 the CPU plans a batch's steps while the GPU steps the one before, and

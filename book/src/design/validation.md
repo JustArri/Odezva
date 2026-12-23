@@ -310,8 +310,11 @@ a local change.
     0.930 GHz. **Step 3 built**: ports and elements on a straight wire,
     joined at their grid nodes; a fed straight dipole converges on the
     moment method's resonance at second order (+1.07 % at 40 cells per
-    wavelength, +0.18 % at 80), alike at 30°. **Still open**: the GPU
-    (step 4) and c30 drawn for C = λ (step 5).
+    wavelength, +0.18 % at 80), alike at 30°. **Step 4 built**: straight
+    wires step on the GPU as on the CPU; a 30° dipole fed by a port beside
+    a wire loaded by a resistor agrees within 5·10⁻⁷ in S11 and 7·10⁻⁷ of
+    the incident power in the balance. **Still open**: c30 drawn for
+    C = λ (step 5).
 14. **A staircased thin wire diverges under a plane wave.** Found while
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells
