@@ -686,6 +686,11 @@ The features, in the shape's own coordinates:
 | Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
 | Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
+A corner with a `fillet` or `chamfer`, of a polygon or a box, keeps its
+point as written: the sharp corner the bevel cuts away, off the metal by
+the bevel. Put a load on the bevel itself with offsets from it, or at a
+`side`.
+
 The order of the parts of a name does not matter: `z_max·x_min` is
 `x_min·z_max`. `GET …/geometry/{node_id}/anchors` lists a node's origin
 and features where they are now, and which are flat faces.

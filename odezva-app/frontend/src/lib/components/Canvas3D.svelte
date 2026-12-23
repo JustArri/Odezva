@@ -1196,6 +1196,15 @@
         untrack(resize);
     });
 
+    // Boards and meshes add to the extent once fetched: until the camera is
+    // moved, it keeps the whole in view.
+    $effect(() => {
+        void extent;
+        untrack(() => {
+            if (view && !placed) fit();
+        });
+    });
+
     $effect(() => {
         // Rebuilds on any change to what is drawn.
         void [

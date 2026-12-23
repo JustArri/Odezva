@@ -314,6 +314,10 @@ Left from the [conversion results](conversion.md):
   specification (inverse design by generative models, neural
   surrogates, reinforcement learning), beyond tuning a given
   geometry's parameters ([goals and algorithms](optimization-goals.md)).
+- **Discrete values in optimizations**: parameters that take only the
+  values of a list the user gives, such as a standard series of
+  resistors, beside continuous ones, and an algorithm for such mixed
+  problems, so an optimum lands on parts that can be bought.
 - **Far field**, beyond its first step ([design](far-fields.md)): axial
   ratio and polarization bases, side lobes, far fields of combined runs
   and of periodic structures.
