@@ -366,6 +366,29 @@ Left from the [conversion results](conversion.md):
   image's resolution and format, which takes a picture of that view.
   Anyone who opens the project can run one, or all of them in one go,
   from the GUI or through the API, for reports and for agents.
+- **A board's RF parts** (asked 2026-12-24): so that a matching network
+  or anything else on a board's RF path comes in with the board and
+  counts in the simulation. In this order:
+  1. Component values as `pcb_` parameters (`pcb_c1`, `pcb_l2`), a box
+     in the import dialog like the stackup's, so sweeps and the
+     optimizer can retune a match; each part's choices (model, file,
+     value) kept by reference across re-imports, where today the
+     elements are made again.
+  2. Real parts from their makers' S-parameter files: a two-pad part
+     measured in series (`.s2p`) becomes its impedance between its
+     pads, a one-port Touchstone block. A part gets its file from a
+     footprint or symbol field (such as `Sim.SParameters`) or in the
+     GUI, kept in a project library by part number, so identical parts
+     share it. A part without a file falls back to its ideal value,
+     with a warning that lists every such part; a file that looks
+     measured otherwise than in series (S11 far from S22), or that does
+     not cover the simulated band, is warned of too. Tuning a part with
+     a file picks among part numbers, which needs an optimizer over
+     discrete values, such as a user-defined resistor series.
+  3. Diodes (ESD protection, varactors, PIN switches) from `Sim.Device`
+     D and its parameters, onto the SPICE level-1 diode element.
+  4. Parts of more than two pads (baluns, filters, RF switches, chip
+     antennas) with multiport blocks.
 - **Reusable geometry components** (asked 2026-12-23): a piece of
   geometry defined once, with parameters of its own, and placed many
   times in a project or across projects, each placement giving its own
