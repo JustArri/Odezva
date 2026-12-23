@@ -149,5 +149,55 @@ def mono_report(p, rows):
     print("c27", res["status"], json.dumps(metrics, default=float))
 
 
+def disc(radii=(37.5, 75.0, 150.0, 300.0), n=40):
+    """c27's monopole on PEC discs of these radii (mm) at one mesh level:
+    how its resonance, resistance and directivity approach the infinite
+    ground's (c27) as the disc grows. A trend, not pass/fail."""
+    mono = {r["n"]: r for r in json.load(open(oz.RESULTS / "c27" / "result.json"))["levels"]}[n]
+    rows = []
+    for radius in radii:
+        p = oz.Project(f"c27 monopole on a PEC disc, radius {radius:g} mm", f=(0.7, 1.3))
+        side = radius + 60
+        p.box("air", (-side, -side, -60), (side, side, 150), 0)
+        p.node({"name": "disc", "kind": "sheet", "axis": "z", "at": "0", "material": 1,
+                "profile": {"type": "circle", "center": oz.pt(0, 0, axes="xy"), "radius": oz.s(radius)}})
+        p.node({"name": "wire", "kind": "wire", "material": 1, "radius": "0.5",
+                "path": [oz.pt(0, 0, 0), oz.pt(0, 0, 71)]})
+        p.excitation("feed", {"type": "discrete_port", "position": oz.pt(0, 0, 0), "end": oz.pt(0, 0, 1),
+                              "impedance": oz.s(Z0), "modes": [{"type": "tem", "polarization": {"angle": "0"}}]})
+        s = p.output("S", {"type": "s_parameters"})
+        ff = p.output("far field 1 GHz", {"type": "far_field", "frequency": "1"})
+        st = p.setup(f"{n:g} cells per wavelength", "fdtd_3d_gpu",
+                     {"cells_per_wavelength": n, "frequency_points": 601, "stop": ("choice", "energy_decay"),
+                      "level_db": -50})
+        p.save()
+        job = oz.run(p, st)
+        f = job.data(s, "frequencies")
+        S = job.data(s, "values")[:, 0, 0]
+        z = Z0 * (1 + S) / (1 - S)
+        f_res, r_res, _ = resonance(f, z)
+        d = next(x for x in job.results()["outputs"] if x["output"] == ff)["data"]
+        D = job.data(ff, d["directivity"]["dataset"])
+        th = job.data(ff, d["theta"]["dataset"])
+        i = np.unravel_index(int(np.argmax(D)), D.shape)
+        rows.append({"radius_mm": radius, "radius_wavelengths": radius / 299.792458, "n": n, "job": job.id,
+                     "project": p.id, "wall_s": job.wall, "f_res_GHz": f_res / 1e9, "R_res": r_res,
+                     "Z_1GHz": [float(np.interp(1e9, f, z.real)), float(np.interp(1e9, f, z.imag))],
+                     "D_dBi": float(10 * np.log10(D.max())), "peak_elevation_deg": float(90 - np.degrees(th[i[0]]))})
+        print("c27 disc", json.dumps(rows[-1], default=float), flush=True)
+    res = {"status": "INFO", "levels": rows, "jobs": [r["job"] for r in rows],
+           "project": [r["project"] for r in rows], "mesh_levels": [n],
+           "runtime_s": sum(r["wall_s"] for r in rows),
+           "reference_source": f"c27's infinite ground at {n:g} cells per wavelength: resonance "
+                               f"{mono['f_res'] / 1e9:.4f} GHz, R {mono['R_res']:.2f} Ω, D {mono['D_dBi']:.2f} dBi",
+           "infinite": {"f_res_GHz": mono["f_res"] / 1e9, "R_res": mono["R_res"], "D_dBi": mono["D_dBi"]},
+           "notes": "Zero-thickness PEC discs; the domain open on every face. The trend, not a pass/fail."}
+    oz.save_result("c27_disc", res)
+    print("c27_disc INFO", json.dumps(rows, default=float))
+
+
 if __name__ == "__main__":
-    main()
+    if os.environ.get("CASE") == "c27_disc":
+        disc()
+    else:
+        main()

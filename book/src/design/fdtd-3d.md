@@ -209,7 +209,7 @@ contour is four E edges, so one update covers all three.
 - **The face update** (Dey–Mittra): a face that a conductor cuts takes
   μ A ∂H/∂t = −Σ ±ℓ E over its open area A and its edges' open lengths ℓ,
   from 32 samples along each edge and 32² over the face. Faces in the
-  PML stay on the staircase.
+  PML take the walls' media instead (below).
 - **E in a conductor** whose edge is partly outside it is stepped, its
   value standing for the open part, as in 2D; one wholly inside is held
   at 0.
@@ -231,13 +231,21 @@ contour is four E edges, so one update covers all three.
   Faces within one and a half cells of a conductor's bounds are sampled,
   so every face of a capped edge is known. An edge with a face in the
   PML is capped too: the PML continues the face's walls.
-- **Walls into the PML.** Faces in the PML stay on the staircase, but
-  an E on an open face, or in the PML beyond it, whose counterpart on
-  the face the walls close whole is held at 0. The staircase leaves an
-  edge on a conductor's surface free where a later object claims the
-  surface (a guide drawn as metal with a vacuum box inside), so without
-  this a guide widens by up to a cell where it enters the PML and
-  reflects ([pitfall](pitfalls.md#a-guide-widened-in-the-pml)).
+- **Walls into the PML.** The PML steps Yee's update, with its stretch,
+  on every face, so it continues the walls as the media they are there:
+  an E on an open face, or in the PML beyond it, takes its counterpart's
+  ε on the face over the counterpart's open share, and is held at 0
+  where the walls close that whole; an H beyond the face, across it,
+  takes its counterpart's μ times its open area. An edge on the face
+  bounds faces on both sides, so the walls step it whole too, its share
+  in its medium: each edge keeps one length in all its faces, the update
+  its energy, and a line its impedance into the PML
+  ([pitfall](pitfalls.md#conformal-walls-that-grew-in-the-pml)). An H
+  along the PML's axis keeps its own μ: the small μ a cut face gives it
+  made the PML too anisotropic, and it grew late. Without the held edges
+  a guide drawn as metal with a vacuum box inside widened by up to a
+  cell where it entered the PML and reflected
+  ([pitfall](pitfalls.md#a-guide-widened-in-the-pml)).
 - **Lossy metal** puts its surface impedance on the cut H as in 2D, the
   wall's length over the face's open area as its weight. On the
   staircase a lossy metal's faces still carry it, at the whole face.

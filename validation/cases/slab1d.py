@@ -265,32 +265,40 @@ def c42():
     for name, c in loads.items():
         if c is not None:
             ids[name] = p.element(name, {"position": oz.pt(L_line, axes="z"), "circuit": dict(c, type="rlc")})
+    levels = (40, 80, 160)
     setups = {}
     for name in loads:
         others = [i for n, i in ids.items() if n != name]
-        setups[name] = p.setup(name, "fdtd_1d", {"cells_per_wavelength": 160, "frequency_points": 951,
-                                                 "min_cell_size": 0.001, "level_db": -80},
-                               disabled={"elements": others} if others else {})
+        for n in levels:
+            setups[name, n] = p.setup(f"{name}, {n} cells per wavelength", "fdtd_1d",
+                                      {"cells_per_wavelength": n, "frequency_points": 951,
+                                       "min_cell_size": 0.001, "level_db": -80},
+                                      disabled={"elements": others} if others else {})
     p.save()
     metrics, jobs, curves = {}, [], {}
     for name, c in loads.items():
-        job = oz.run(p, setups[name])
-        jobs.append(job.id)
-        f = job.data(s_out, "frequencies")
-        g = job.data(s_out, "values")[:, 0, 0]
-        curves[name] = g
-        if c is None or name.startswith("short"):
-            continue
-        zl = np.array([z_load(c, x) for x in f])
-        # The open stub of δ beyond the sheet loads it in parallel.
-        y_stub = 1j * np.tan(2 * np.pi * f / A.C0 * delta * 1e-3) / z0
-        zl_stub = 1 / (1 / zl + y_stub)
-        ref = (zl_stub - z0) / (zl_stub + z0)
-        band = f <= 3e9
-        d = np.abs(g - ref)
-        metrics[f"{name} max|ΔΓ| ≤3 GHz"] = {"value": float(d[band].max()), "reference": 0.0,
-                                             "error": float(d[band].max()), "tolerance": 0.03,
-                                             "max_to_10GHz": float(d.max())}
+        worst = []
+        for n in levels:
+            job = oz.run(p, setups[name, n])
+            jobs.append(job.id)
+            f = job.data(s_out, "frequencies")
+            g = job.data(s_out, "values")[:, 0, 0]
+            curves[name] = g
+            if c is None or name.startswith("short"):
+                continue
+            zl = np.array([z_load(c, x) for x in f])
+            # The open stub of δ beyond the sheet loads it in parallel.
+            y_stub = 1j * np.tan(2 * np.pi * f / A.C0 * delta * 1e-3) / z0
+            zl_stub = 1 / (1 / zl + y_stub)
+            ref = (zl_stub - z0) / (zl_stub + z0)
+            band = f <= 3e9
+            d = np.abs(g - ref)
+            worst.append((float(d[band].max()), float(d.max())))
+        if worst:
+            metrics[f"{name} max|ΔΓ| ≤3 GHz"] = {"value": worst[-1][0], "reference": 0.0,
+                                                 "error": worst[-1][0], "tolerance": 0.03,
+                                                 "per_level": [w[0] for w in worst],
+                                                 "max_to_10GHz": worst[-1][1]}
     # Parasitics of the sheet from the short and open ends.
     w = 2 * np.pi * f
     zs = z0 * (1 + curves["short (R=1 mΩ)"]) / (1 - curves["short (R=1 mΩ)"])
@@ -300,10 +308,11 @@ def c42():
            "C_stub_expected_pF": float(A.EPS0 * delta * 1e-3 * 1e12)}
     ok = all(m["error"] <= m["tolerance"] for m in metrics.values())
     worst = max(metrics, key=lambda k: metrics[k]["error"])
-    res = {"status": "PASS" if ok else "FAIL", "mesh_levels": [160], "metrics": metrics, "worst": worst,
+    res = {"status": "PASS" if ok else "FAIL", "mesh_levels": list(levels), "metrics": metrics, "worst": worst,
            "parasitics": par, "jobs": jobs, "project": p.id, "observed_order": float("nan"),
            "reference_source": "analytic: Γ = (Z_L − Z0)/(Z_L + Z0) with the 0.05 mm open stub beyond the sheet",
-           "notes": "1D line of η0 per square = PMC-walled parallel plate, w = h; one mesh level (160 cells/λ)"}
+           "notes": "1D line of η0 per square = PMC-walled parallel plate, w = h; 40, 80, 160 cells per wavelength, "
+                    "the parasitics from the finest"}
     oz.save_result("c42", res)
     print("c42", res["status"], worst, metrics[worst], par)
 

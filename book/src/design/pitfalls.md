@@ -223,6 +223,42 @@ port's region moves out to the grid's held line, up to three nodes.
 `a_port_inside_a_metal_guide_launches_its_mode_whole` checks both
 subpixel settings.
 
+### Conformal walls that grew in the PML
+
+A coaxial line whose conductors ran out through open faces, with ports
+or a plain current source, decayed to about 10⁻⁴ of its peak and then
+grew tenfold every 12 ns; the GPU run diverged at 82–100 ns. Staircased
+walls, a square coax and a closed coax stayed stable, and a deeper PML
+grew as well. c10 and c47 stopped at 10 ns to stay clear of it.
+
+The conformal update keeps its energy only while each edge takes one
+length in every face it bounds (see `walls.rs`). The walls stopped at the
+PML, whose faces stayed on the staircase, so an E on the PML's face that
+a conductor cut entered the conformal face outside at its open length
+and the staircase face inside at its whole one: two faces weighing one
+edge apart, the update was no longer symmetric, and its slow modes grew.
+
+**Fix:** the PML continues the walls as their media, which in Yee's
+update they are (ε Δ/ℓ on an edge, μ A/Δ² on a face). An edge on the
+face is stepped whole, its share in its ε; every E beyond takes its
+counterpart's ε over that share, and every H across the PML's axis its
+counterpart's μ times its open area. Two tries on the way: stepping the
+face's edges whole on the bare staircase was stable but changed the
+line's cross-section at the face plane, and reflected 2.5–5 % on the
+coax; giving every H in the PML its counterpart's area, the H along the
+PML's axis too, was exact (|S11| 2·10⁻⁶) but grew again past 250 ns, as
+a PML in too anisotropic a medium does. The H along the axis now keeps
+its own μ. Beyond a tilted port, whose plane is sheared, an H's open
+area is floored by its own edges' shares, as the walls' area floor does
+inside, or the 30° coax diverged within a nanosecond; beyond a straight
+port the floor stays off, as it would change the port plane's media by
+10⁻⁴ and trip the port's structure check. A port compares the planes'
+media rather than their cuts.
+The open coax decays and stays near 10⁻⁷ of its peak over 400 ns on the
+CPU and the GPU, and the coax tests' |S11| is 2·10⁻⁶.
+`conformal_walls_into_the_pml_stay_stable` checks both (it grew 2·10⁴
+times over its second half before).
+
 ### Surface current low on a thin wire
 
 **Seen in** the 3D FDTD's surface current monitor: on a coaxial line at
