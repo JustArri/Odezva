@@ -7126,6 +7126,72 @@ fn a_subgridded_dipole_runs_on_the_gpu_as_on_the_cpu() {
 }
 
 #[test]
+fn a_subgridded_dipole_of_straight_wires_runs_on_the_gpu_as_on_the_cpu() {
+    // The fine box holds every wire, so the GPU steps straight wires in it
+    // as in a grid of its own; arms tilted by 30°, radius 0.1 mm.
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let mut project = project_in(
+        ("160", "160", "200"),
+        Boundary::Open,
+        Boundary::Open,
+        ("1", "3"),
+    );
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    for (name, from, sign) in [("lower", 98.0, -1.0), ("upper", 102.0, 1.0)] {
+        let to = [80.0 + sign * 36.0 * sin, 80.0, from + sign * 36.0 * cos];
+        let path = [[80.0, 80.0, from], to]
+            .iter()
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .collect();
+        project
+            .create_node(NodeInput::new(
+                name,
+                NodeKind::Wire {
+                    material: PEC,
+                    path,
+                    radius: "0.1".into(),
+                    straight: true,
+                },
+            ))
+            .unwrap();
+    }
+    dipole(&mut project, "feed", ("80", "80"), ("98", "102"));
+    s_parameters(&mut project);
+    let setup = |id: &str| {
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "20")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+            .with("subgrid_ratio", "3")
+    };
+    let cpu = run_on(
+        &mut project,
+        setup("fdtd_3d").with_choice("subgrid_steps", "shared"),
+        &Fdtd3d,
+    )
+    .unwrap();
+    let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    assert!(gpu.warnings.iter().any(|w| w.starts_with("subgridded")));
+    let ((_, _, a), (_, _, b)) = (s_matrix(&cpu), s_matrix(&gpu));
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let deepest = a.iter().map(|s| s.abs()).fold(f64::MAX, f64::min);
+    eprintln!("S11 on the GPU off by up to {worst:.2e}; its dip {deepest:.3}");
+    assert!(
+        deepest < 0.7,
+        "the dipole does not resonate in the band: {deepest}"
+    );
+    assert!(worst < 2e-3, "S11 on the GPU is off by up to {worst}");
+}
+
+#[test]
 fn a_dipole_with_local_time_steps_matches_as_on_the_fully_fine_grid() {
     let mut project = fed_dipole();
     let fine = dipole_run(&mut project, "0", "shared");

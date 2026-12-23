@@ -62,8 +62,7 @@ the charges stepped. Segments share edges, and a GPU adds no floats at
 once, so each edge gathers the segments that give to it, one thread per
 edge. A lossy wire's impedance steps with its current, and the balance
 gathers its loss each step. Their energy joins the grid's in the
-balance. A straight wire
-outside a subgrid's box is refused on the GPU for now.
+balance. In a subgrid they lie in the fine box, which steps them.
 
 Elements, discrete ports and sources step on the GPU too, after E's
 update, each as the linear map the elements' engine plans for its step:

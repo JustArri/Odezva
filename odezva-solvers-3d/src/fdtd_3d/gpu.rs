@@ -1526,12 +1526,10 @@ impl Gpu {
         {
             return Err("subgridding on the GPU takes a background without dispersion".into());
         }
+        // The fine box holds every wire, and the coarse grid none, whose
+        // wires the coupling would not step.
         if coarse.pipelines.wire_current.is_some() {
-            return Err(
-                "straight thin wires outside a subgrid's box do not step on the GPU yet; run the \
-                 setup with fdtd_3d"
-                    .into(),
-            );
+            return Err("the coarse grid around a subgrid holds straight thin wires".into());
         }
         let device = &self.device;
         let constants: String = lists

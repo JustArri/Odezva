@@ -417,7 +417,10 @@ wire along the axes is a staircase on them (`fdtd_3d/oblique.rs`).
   ±2.2 % at 40 cells per wavelength, ±1.4 % at 80, by which half is
   nearer the feed, the two orders' mean where the arm's halves put it
   ([pitfall](pitfalls.md#a-wire-half-straight-half-along-the-axes-that-resonated-by-its-order)).
-- **Not yet**: wires outside a subgrid's box on the GPU; refused.
+- **In a subgrid**: the fine box holds every wire and the coarse grid
+  none, so on the GPU straight wires step in the fine box as in a grid
+  of their own; a subgridded dipole of arms tilted by 30° agrees with
+  the CPU within 2·10⁻⁷ in S11.
 
 ## On a GPU
 
