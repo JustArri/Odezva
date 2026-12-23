@@ -77,6 +77,8 @@
     import { arrowCells, centroids, cornerCells, cornerValues } from '$lib/surfaceView';
     import { vectorColor } from '$lib/vectorColormaps';
     import { placedBodies, unionSolids } from '$lib/solids';
+    import { boardView } from '$lib/boards.svelte';
+    import { isBoard } from '$lib/boards';
     import { outline as shapeOutline } from '$lib/shapes';
     import { ui } from '$lib/state/ui.svelte';
 
@@ -1220,6 +1222,7 @@
 
     $effect(() => {
         void [details.geometry, details.materials, boxKey, dark];
+        void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         void [ui.structure.show, ui.structure.opacity];
         untrack(() => {
             buildStructure();

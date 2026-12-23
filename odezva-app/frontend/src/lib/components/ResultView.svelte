@@ -28,6 +28,8 @@
     import { objectOf } from '$lib/nodes';
     import { svgMatrix } from '$lib/transform';
     import { cssColor } from '$lib/materials';
+    import { boardView, loadBoards } from '$lib/boards.svelte';
+    import { isBoard } from '$lib/boards';
     import {
         complexPart,
         downloadMdif,
@@ -126,6 +128,9 @@
     } = $props();
 
     const details = $derived(store.details!);
+    // Boards draw in the maps and the 3D view once their views are fetched,
+    // which the geometry editor may not have done yet.
+    $effect(() => loadBoards(details));
 
     /** A port copy's name, as the model gives it. */
     function portCopyName(port: { excitation: number; copy?: number }): string {
@@ -399,6 +404,7 @@
      * objects' shapes; for a 3D field's cutting plane or a 2D project. */
     const materialsAt = $derived.by(() => {
         if (!grid) return null;
+        void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         const planeSpan = { across: span(grid['grid.x']), up: span(grid['grid.z']) };
         if (volume && !volumeLine)
             return (width: number, height: number) =>
