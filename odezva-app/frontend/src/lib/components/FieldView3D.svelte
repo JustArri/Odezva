@@ -550,7 +550,11 @@
                 for (const line of leadLines(
                     symbol,
                     devicePlace(a, b).points,
-                    new THREE.LineBasicMaterial({ color: wire, depthTest: false })
+                    new THREE.LineBasicMaterial({
+                        color: wire,
+                        depthTest: false,
+                        transparent: true
+                    })
                 )) {
                     line.renderOrder = 2;
                     structure.add(line);

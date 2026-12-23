@@ -442,6 +442,7 @@ domain along are marked, as what the monitor records leaves part of the domain o
         items={outputs}
         selected={output?.id ?? null}
         select={(id) => select(store.id, 'outputs', id)}
+        {remove}
         empty="No outputs: runs record nothing.">
         {#snippet row(entry)}
             <div class="truncate">{entry.name}</div>

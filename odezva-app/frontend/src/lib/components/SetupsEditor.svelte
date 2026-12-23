@@ -355,6 +355,7 @@
         items={setups}
         selected={setup?.id ?? null}
         select={(id) => select(store.id, 'setups', id)}
+        {remove}
         {add}
         addLabel="New"
         empty="No setups: nothing can run yet.">

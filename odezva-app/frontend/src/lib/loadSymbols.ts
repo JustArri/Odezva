@@ -183,14 +183,17 @@ export function glyphLength(place: ReturnType<typeof devicePlace>): number {
     return length < place.total * 0.2 ? place.total * 0.3 : length;
 }
 
-// Devices draw in front of the geometry, so ones inside solids show.
+// Devices draw in front of the geometry, so ones inside solids show, and
+// flat in one color, as an icon: the glyph faces the camera, and its
+// strokes' far sides drawn over their near ones then cannot show.
+// They join the see-through pass, which three.js draws after the opaque one,
+// so see-through solids drawn later do not wash them out.
 const material = (color: THREE.ColorRepresentation) =>
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshBasicMaterial({
         color,
-        roughness: 0.6,
-        metalness: 0.05,
         side: THREE.DoubleSide,
-        depthTest: false
+        depthTest: false,
+        transparent: true
     });
 
 /**
@@ -200,7 +203,7 @@ const material = (color: THREE.ColorRepresentation) =>
 function shape(kind: SymbolKind, length: number): THREE.Group {
     const drawn = glyph(kind);
     const color = symbolColor(kind);
-    const r = length * 0.025;
+    const r = length * 0.016;
     const at = ([x, y]: GlyphPoint) => new THREE.Vector3(y * length, x * length, 0);
     const group = new THREE.Group();
     for (const line of drawn.lines) {
@@ -213,7 +216,10 @@ function shape(kind: SymbolKind, length: number): THREE.Group {
         group.add(
             new THREE.Mesh(new THREE.TubeGeometry(path, segments, r, 6, false), material(color))
         );
-        for (const corner of line.slice(1, -1)) {
+        // A closed outline joins where it starts too.
+        const [first, last] = [line[0], line[line.length - 1]];
+        const closed = first[0] === last[0] && first[1] === last[1];
+        for (const corner of closed ? line.slice(0, -1) : line.slice(1, -1)) {
             const joint = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), material(color));
             joint.position.copy(at(corner));
             group.add(joint);
@@ -274,7 +280,7 @@ export function leadLines(
 }
 
 /** The fewest pixels a symbol is long on screen: a small device grows to it. */
-const SHOWN = 36;
+const SHOWN = 44;
 
 /** Pixels across a terminal's dot. */
 const TERMINAL = 7;
@@ -286,10 +292,10 @@ const TERMINAL = 7;
 export function terminal(at: THREE.Vector3, color: THREE.ColorRepresentation): THREE.Mesh {
     const dot = new THREE.Mesh(
         new THREE.SphereGeometry(0.5, 16, 12),
-        new THREE.MeshBasicMaterial({ color, depthTest: false })
+        new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true })
     );
     dot.position.copy(at);
-    dot.renderOrder = 2;
+    dot.renderOrder = 3;
     dot.userData.pixels = TERMINAL;
     return dot;
 }
@@ -350,9 +356,7 @@ export function keepVisible(symbols: THREE.Object3D[], camera: THREE.Camera, hei
 export function tint(group: THREE.Object3D, color: THREE.Color) {
     group.traverse((object) => {
         if (object instanceof THREE.Mesh) {
-            const own = object.material as THREE.MeshStandardMaterial;
-            own.color.copy(color);
-            own.emissive = color.clone().multiplyScalar(0.35);
+            (object.material as THREE.MeshBasicMaterial).color.copy(color);
         }
     });
 }

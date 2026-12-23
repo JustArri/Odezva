@@ -335,16 +335,20 @@
         items={elements}
         selected={element?.id ?? null}
         select={(id) => select(store.id, 'elements', id)}
+        {remove}
         {add}
         addLabel="New"
         empty="No lumped elements.">
         {#snippet row(entry)}
-            <div class="group flex items-center gap-1">
-                <div class="min-w-0 flex-1">
-                    <div class="truncate">{entry.name}</div>
-                    <div class="text-muted truncate text-xs tabular-nums">{summary(entry)}</div>
+            <!-- The eye where geometry rows have theirs, before their two other toggles. -->
+            <div class="group">
+                <div class="flex items-center gap-2">
+                    <span class="truncate">{entry.name}</span>
+                    <span class="mr-9 ml-auto flex shrink-0">
+                        <HideToggle projectId={store.id} entry="elements/{entry.id}" />
+                    </span>
                 </div>
-                <HideToggle projectId={store.id} entry="elements/{entry.id}" />
+                <div class="text-muted truncate text-xs tabular-nums">{summary(entry)}</div>
             </div>
         {/snippet}
     </EntityList>

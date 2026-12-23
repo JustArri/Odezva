@@ -202,6 +202,7 @@
         items={sweeps}
         selected={sweep?.id ?? null}
         select={(id) => select(store.id, 'sweeps', id)}
+        {remove}
         {add}
         addLabel="New"
         empty="None yet: a sweep runs a setup once per value of some parameters.">

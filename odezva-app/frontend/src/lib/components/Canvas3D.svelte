@@ -425,7 +425,7 @@
             if (!shape || !world) continue;
             const edges = new THREE.LineSegments(
                 new THREE.EdgesGeometry(geometryOf(shape), 25),
-                new THREE.LineBasicMaterial({ color: accent, depthTest: false })
+                new THREE.LineBasicMaterial({ color: accent, depthTest: false, transparent: true })
             );
             edges.matrixAutoUpdate = false;
             edges.matrix.copy(matrixOf(world));
@@ -803,7 +803,11 @@
                 for (const line of leadLines(
                     symbol,
                     devicePlace(a, b).points,
-                    new THREE.LineBasicMaterial({ color: chosen ? accent : wire, depthTest: false })
+                    new THREE.LineBasicMaterial({
+                        color: chosen ? accent : wire,
+                        depthTest: false,
+                        transparent: true
+                    })
                 )) {
                     line.renderOrder = 2;
                     content.add(line);
@@ -877,7 +881,7 @@
         content.add(
             new THREE.Line(
                 new THREE.BufferGeometry().setFromPoints(points),
-                new THREE.LineBasicMaterial({ color: accent, depthTest: false })
+                new THREE.LineBasicMaterial({ color: accent, depthTest: false, transparent: true })
             )
         );
         // With an end, its symbol shows the device; without, a dot where it is.
@@ -887,7 +891,7 @@
     function marker(at: THREE.Vector3, color: THREE.Color, span: number): THREE.Mesh {
         const dot = new THREE.Mesh(
             new THREE.SphereGeometry(span * 0.01, 16, 8),
-            new THREE.MeshBasicMaterial({ color, depthTest: false })
+            new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true })
         );
         dot.position.copy(at);
         dot.renderOrder = 3;
@@ -903,7 +907,7 @@
     ): THREE.Mesh {
         const cone = new THREE.Mesh(
             new THREE.ConeGeometry(span * 0.012, span * 0.035, 16),
-            new THREE.MeshBasicMaterial({ color, depthTest: false })
+            new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true })
         );
         const direction = to.clone().sub(from).normalize();
         cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
@@ -918,7 +922,7 @@
         const shape = closed ? THREE.LineLoop : THREE.Line;
         const line = new shape(
             new THREE.BufferGeometry().setFromPoints(points),
-            new THREE.LineBasicMaterial({ color, depthTest: false })
+            new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true })
         );
         line.renderOrder = 3;
         return line;

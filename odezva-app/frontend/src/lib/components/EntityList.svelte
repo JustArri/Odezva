@@ -11,6 +11,7 @@
         selected,
         select,
         add,
+        remove,
         addLabel = 'Add',
         row,
         footer,
@@ -19,8 +20,11 @@
         title: string;
         items: T[];
         selected: number | null;
-        select: (id: number) => void;
+        /** Picks an entry, or none on Escape. */
+        select: (id: number | null) => void;
         add?: () => void;
+        /** Deletes the selected entry on Delete or Backspace; left out where it cannot be. */
+        remove?: (item: T) => void;
         addLabel?: string;
         /** One entry's content. */
         row: Snippet<[T]>;
@@ -29,6 +33,28 @@
         footer?: Snippet;
         empty?: string;
     } = $props();
+
+    /**
+     * Delete or Backspace deletes the selected entry and Escape clears it,
+     * from anywhere but a field being typed in, as in the geometry.
+     */
+    function windowKey(event: KeyboardEvent) {
+        if (!['Delete', 'Backspace', 'Escape'].includes(event.key) || selected == null) return;
+        if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+        const editing =
+            event.target instanceof Element &&
+            event.target.closest('input, textarea, select, [contenteditable], [role="dialog"]');
+        if (editing) return;
+        const item = items.find((entry) => entry.id === selected);
+        if (!item) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            select(null);
+        } else if (remove) {
+            event.preventDefault();
+            remove(item);
+        }
+    }
 
     function keydown(event: KeyboardEvent) {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
@@ -80,3 +106,5 @@
     {/if}
 </div>
 <PaneResizer pane="list" />
+
+<svelte:window onkeydown={windowKey} />

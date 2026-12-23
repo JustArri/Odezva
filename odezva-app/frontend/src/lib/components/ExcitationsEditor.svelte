@@ -416,14 +416,18 @@
         items={excitations}
         selected={excitation?.id ?? null}
         select={(id) => select(store.id, 'excitations', id)}
+        {remove}
         empty="No excitations: runs have nothing to drive them.">
         {#snippet row(entry)}
-            <div class="group flex items-center gap-1">
-                <div class="min-w-0 flex-1">
-                    <div class="truncate">{entry.name}</div>
-                    <div class="text-muted truncate text-xs">{summary(entry)}</div>
+            <!-- The eye where geometry rows have theirs, before their two other toggles. -->
+            <div class="group">
+                <div class="flex items-center gap-2">
+                    <span class="truncate">{entry.name}</span>
+                    <span class="mr-9 ml-auto flex shrink-0">
+                        <HideToggle projectId={store.id} entry="excitations/{entry.id}" />
+                    </span>
                 </div>
-                <HideToggle projectId={store.id} entry="excitations/{entry.id}" />
+                <div class="text-muted truncate text-xs">{summary(entry)}</div>
             </div>
         {/snippet}
         {#snippet footer()}

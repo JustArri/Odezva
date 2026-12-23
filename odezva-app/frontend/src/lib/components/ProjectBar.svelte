@@ -77,9 +77,14 @@
 
     const travel = (step: (project: string) => Promise<void>) => run(null, () => step(store.id));
 
-    /** Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, except where text is being typed. */
+    /** Ctrl+S saves, anywhere; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, except where text is being typed. */
     function onkeydown(event: KeyboardEvent) {
         if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+        if (event.key.toLowerCase() === 's' && !event.shiftKey) {
+            event.preventDefault();
+            if (details.unsaved && busy === null) saveProject();
+            return;
+        }
         const target = event.target as HTMLElement | null;
         if (target?.closest('input, textarea, select, [contenteditable]')) return;
         const key = event.key.toLowerCase();
@@ -171,7 +176,7 @@
         <button
             type="button"
             class={button}
-            title={details.unsaved ? 'Save to the project file' : 'Nothing to save'}
+            title={details.unsaved ? 'Save to the project file (Ctrl+S)' : 'Nothing to save'}
             disabled={busy !== null || !details.unsaved}
             onclick={saveProject}>
             <Icon icon={save} class="size-3.5" />

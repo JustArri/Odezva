@@ -266,6 +266,7 @@
         items={materials}
         selected={material?.id ?? null}
         select={(id) => select(store.id, 'materials', id)}
+        remove={material && !material.builtin && !users.length ? remove : undefined}
         {add}
         addLabel="New">
         {#snippet row(entry)}

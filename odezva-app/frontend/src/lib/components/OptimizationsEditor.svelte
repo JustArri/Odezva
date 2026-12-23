@@ -331,6 +331,7 @@
         items={optimizations}
         selected={optimization?.id ?? null}
         select={(id) => select(store.id, 'optimizations', id)}
+        {remove}
         {add}
         addLabel="New"
         empty="None yet: an optimization searches parameters' values for the best goals.">
