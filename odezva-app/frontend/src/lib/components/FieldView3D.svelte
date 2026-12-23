@@ -67,7 +67,7 @@
     import { isolineLevels, isolines } from '$lib/isolines';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
-    import type { ProjectDetails } from '$lib/generated/editor/models';
+    import type { ExprInfo, PointExprInfo, ProjectDetails } from '$lib/generated/editor/models';
     import { colormapColor, colormapGradient } from '$lib/colormaps';
     import { mapRange, nearest, rasterize, valueAt } from '$lib/fieldMap';
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
@@ -78,6 +78,18 @@
     import { vectorColor } from '$lib/vectorColormaps';
     import { placedBodies, unionSolids } from '$lib/solids';
     import { boardView } from '$lib/boards.svelte';
+    import { withPlacedLoads } from '$lib/anchors';
+    import { constant } from '$lib/geometry';
+    import {
+        devicePlace,
+        keepVisible,
+        leadLines,
+        loadsOf,
+        loadSymbol,
+        symbolColor,
+        terminal
+    } from '$lib/loadSymbols';
+    import { apply3 } from '$lib/solids';
     import { isBoard } from '$lib/boards';
     import { outline as shapeOutline } from '$lib/shapes';
     import { ui } from '$lib/state/ui.svelte';
@@ -503,6 +515,43 @@
             );
         }
     }
+    /** The glyphs kept a readable size on screen as the camera moves. */
+    let loadSymbols: THREE.Object3D[] = [];
+
+    /** Ports, sources and elements as the geometry shows them, in each copy. */
+    function addLoads() {
+        loadSymbols = [];
+        const wire = themeColor('--color-muted');
+        const value = (info: ExprInfo | undefined | null) => (info ? constant(info.value) : null);
+        const point = (p: PointExprInfo | undefined | null): Vec3 | null => {
+            const xyz = [value(p?.x), value(p?.y), value(p?.z)];
+            return xyz.some((v) => v == null) ? null : (xyz as Vec3);
+        };
+        for (const load of loadsOf(withPlacedLoads(details))) {
+            const start = point(load.position);
+            const last = load.end ? point(load.end) : null;
+            if (!start || !last) continue;
+            for (const map of load.copies) {
+                const [a, b] = [start, last].map((p) => new THREE.Vector3(...apply3(map, p)));
+                const symbol = loadSymbol(load.kind, a, b);
+                if (!symbol) continue;
+                structure.add(symbol);
+                loadSymbols.push(symbol);
+                for (const end of [a, b]) {
+                    const dot = terminal(end, symbolColor(load.kind));
+                    structure.add(dot);
+                    loadSymbols.push(dot);
+                }
+                for (const line of leadLines(
+                    symbol,
+                    devicePlace(a, b).points,
+                    new THREE.LineBasicMaterial({ color: wire })
+                ))
+                    structure.add(line);
+            }
+        }
+    }
+
     scene.add(structure, fields);
     /** Until the camera is turned, panned or zoomed, it follows the view's size. */
     let placed = false;
@@ -510,6 +559,7 @@
     const render = () => {
         if (!renderer || !view) return;
         turn = view.turn();
+        keepVisible(loadSymbols, view.camera, renderer.domElement.clientHeight);
         renderer.render(scene, view.camera);
     };
 
@@ -723,6 +773,7 @@
                 structure.add(lines);
             }
         }
+        if (!extruded) addLoads();
         // Sheets as flat polygons, wires as lines.
         if (extruded) return;
         for (const { node, pieces, faces } of shownConductors(details)) {
@@ -1221,7 +1272,8 @@
     });
 
     $effect(() => {
-        void [details.geometry, details.materials, boxKey, dark];
+        void [details.geometry, details.materials, details.elements, details.excitations];
+        void [boxKey, dark];
         void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         void [ui.structure.show, ui.structure.opacity];
         untrack(() => {

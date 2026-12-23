@@ -8,6 +8,7 @@ import { ok } from '$lib/api/fetch';
 import type { BoardView, ProjectDetails } from '$lib/generated/editor/models';
 import { isBoard, type BoardInfo } from '$lib/boards';
 import { useBoardViews } from '$lib/conductors';
+import { useBoardAnchors } from '$lib/anchors';
 
 const views = $state<Record<string, BoardView | 'loading' | { error: string }>>({});
 
@@ -39,3 +40,13 @@ export function boardError(details: ProjectDetails, node: BoardInfo): string | n
 
 // Conductors draw boards' copper from these views.
 useBoardViews(boardView);
+// Anchors find boards' pads in them.
+useBoardAnchors((details, node) =>
+    isBoard(node)
+        ? (boardView(details, node)?.anchors.map(({ name, point }) => ({
+              name,
+              point: point as [number, number, number],
+              face: null
+          })) ?? null)
+        : null
+);

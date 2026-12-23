@@ -613,8 +613,18 @@ pub struct BoardView {
     pub copper: Vec<CopperView>,
     pub barrels: Vec<BarrelView>,
     pub footprints: Vec<FootprintView>,
+    /// Its pads' anchors and where they are: `J1.1` and `J1.1@B.Cu`.
+    pub anchors: Vec<AnchorView>,
     /// What the file had that the board leaves out, and why.
     pub notes: Vec<String>,
+}
+
+/// A board's named point, in the node's frame and project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnchorView {
+    pub name: String,
+    pub point: [Real; 3],
 }
 
 /// The points of an arc from `a` through `b` to `c`, `c` included; the
@@ -814,6 +824,13 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                 component: kicad::component(footprint),
             })
             .collect(),
+        anchors: pad_features(board)
+            .into_iter()
+            .map(|feature| AnchorView {
+                name: feature.name,
+                point: feature.point.map(|v| v / length),
+            })
+            .collect(),
         notes: board.notes.clone(),
     }
 }
@@ -905,6 +922,10 @@ mod tests {
         assert_eq!(view.nets, ["/RF", "GND"]);
         assert!((view.layers[0].top - 1.6).abs() < 1e-9);
         assert!(view.copper.iter().all(|piece| piece.outline.len() >= 3));
+        // Its pads' anchors, in millimeters, for the GUI to place points on.
+        let c1 = view.anchors.iter().find(|a| a.name == "C1.1").unwrap();
+        assert!((c1.point[0] - 120.0).abs() < 1e-9 && (c1.point[2] - 1.6).abs() < 1e-9);
+        assert!(view.anchors.iter().any(|a| a.name == "J1.1@B.Cu"));
     }
 
     #[test]

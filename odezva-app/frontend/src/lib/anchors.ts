@@ -315,6 +315,22 @@ export function nodeWorld3(details: ProjectDetails, node: NodeInfo): Affine3 | n
     return world;
 }
 
+/** A board node's named points, once its view is fetched. */
+type BoardAnchors = (details: ProjectDetails, node: NodeInfo) => Feature[] | null;
+let boardAnchors: BoardAnchors = () => null;
+
+/** Lets anchors find boards' pads, from where board views are kept. */
+export function useBoardAnchors(anchors: BoardAnchors) {
+    boardAnchors = anchors;
+}
+
+/** A node's named points: its shape's features, or a board's pads. */
+function nodeFeatures(details: ProjectDetails, node: NodeInfo): Feature[] | null {
+    if (node.kind === 'object') return features(node.shape, details.domain.dimension);
+    if (node.kind === 'board') return boardAnchors(details, node);
+    return null;
+}
+
 const nodeId = (anchor: Anchor): number | null =>
     typeof anchor.node === 'number' ? anchor.node : null;
 
@@ -331,8 +347,8 @@ export function pointFrame(
         const map = nodeWorld3(details, node);
         if (!map) return null;
         if (!anchor.at) return { map, origin: [0, 0, 0] };
-        if (node.kind !== 'object') return null;
-        const found = feature(node.shape, details.domain.dimension, anchor.at);
+        const wanted = normalized(anchor.at);
+        const found = nodeFeatures(details, node)?.find((f) => normalized(f.name) === wanted);
         return found ? { map, origin: found.point } : null;
     }
     if (parent == null) return { map: IDENTITY3, origin: [0, 0, 0] };
@@ -556,9 +572,7 @@ export function offsetsFor(
 
 /** A node's anchors for pickers: its origin and its shape's feature names. */
 export function anchorNames(details: ProjectDetails, node: NodeInfo): string[] {
-    if (node.kind !== 'object') return [];
-    const zeros = features(node.shape, details.domain.dimension);
-    return zeros?.map((f) => f.name) ?? [];
+    return nodeFeatures(details, node)?.map((f) => f.name) ?? [];
 }
 
 /** A node's path from the top, as anchors and parents may name it. */
