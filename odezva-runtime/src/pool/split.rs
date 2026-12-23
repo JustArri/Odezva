@@ -213,6 +213,7 @@ impl JobManager {
                     job: job.clone(),
                     cancel: cancel.clone(),
                     gpu: None,
+                    running: None,
                 },
             );
         }

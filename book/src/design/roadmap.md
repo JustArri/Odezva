@@ -314,6 +314,10 @@ Left from the [conversion results](conversion.md):
   specification (inverse design by generative models, neural
   surrogates, reinforcement learning), beyond tuning a given
   geometry's parameters ([goals and algorithms](optimization-goals.md)).
+- **Job service analytics**: statistics of a job service's use and its
+  users, such as jobs, hours and queue waits per user and project; for
+  that, clients identified reliably, perhaps by gateway keys and
+  authorization in place of trusting what a client says it is.
 - **Discrete values in optimizations**: parameters that take only the
   values of a list the user gives, such as a standard series of
   resistors, beside continuous ones, and an algorithm for such mixed

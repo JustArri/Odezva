@@ -128,6 +128,29 @@ pub struct SolverInfo {
     /// Whether its runs step on a GPU, and whether they fill it.
     #[serde(default, skip_serializing_if = "GpuUse::is_none")]
     pub gpu: GpuUse,
+
+    /// How many CPU cores its runs keep busy, for a job service to run no
+    /// more at once than its machine has.
+    #[serde(default, skip_serializing_if = "CoreUse::is_all")]
+    pub cores: CoreUse,
+}
+
+/// How many CPU cores a solver's runs keep busy.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreUse {
+    /// Every core of the machine: they parallelize over all.
+    #[default]
+    All,
+    /// One: they run on one thread, or mostly wait on a GPU.
+    One,
+}
+
+impl CoreUse {
+    pub fn is_all(&self) -> bool {
+        *self == Self::All
+    }
 }
 
 /// How a solver's runs use a GPU, for a job service to schedule them.

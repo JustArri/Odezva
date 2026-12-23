@@ -168,6 +168,8 @@ impl Solver for Fdtd1d {
             diagnostics: [diagnose::specs(), recording::diagnostics()].concat(),
             mesher: Some(MESHER.into()),
             gpu: crate::data::capability::GpuUse::None,
+            // It runs on one thread.
+            cores: crate::data::capability::CoreUse::One,
         }
     }
 

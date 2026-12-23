@@ -81,7 +81,10 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
              wait for that job. A setup that solves its excitations together cannot be split \
              by runs. With `split_by: \"band\"` each part instead runs every excitation over a \
              slice of the frequency points, its pulse and a Bloch-periodic run's angle following \
-             the slice, and the split job joins the spectra slice after slice.",
+             the slice, and the split job joins the spectra slice after slice. A job \
+             service starts queued jobs by `priority`, then in the order submitted, each \
+             when its CPU cores, GPU and memory are free; a queued job's `queue` tells its \
+             place and what it waits for.",
             json!({
                 "project_id": { "type": "string", "description": "The open project's id." },
                 "setup_id": { "type": "integer", "minimum": 0, "description": "The setup's id." },
@@ -102,6 +105,11 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
                         excitations; or `band`, the frequency points, at least two a part, for \
                         an oblique plane wave across periodic faces that keeps its angle per \
                         slice, or to share one run's band among GPUs.",
+                },
+                "priority": {
+                    "type": "integer",
+                    "description": "Where the job goes in the job service's queue: higher \
+                        first, 0 by default.",
                 },
             }),
             &["project_id", "setup_id"],
@@ -278,11 +286,15 @@ async fn run_setup(
         }
         (None, _) => bridge.least_busy().await?,
     };
+    let mut spec: Value = serde_json::from_slice(&spec.body).map_err(|error| error.to_string())?;
+    match arguments.get("priority") {
+        None | Some(Value::Null) => {}
+        Some(priority) if priority.is_i64() => spec["priority"] = priority.clone(),
+        Some(_) => return Err("`priority` is an integer".into()),
+    }
     let (uri, body) = match &split {
-        None => ("/api/jobs", spec.body.to_vec()),
+        None => ("/api/jobs", spec.to_string().into_bytes()),
         Some(services) => {
-            let spec: Value =
-                serde_json::from_slice(&spec.body).map_err(|error| error.to_string())?;
             let services: Vec<String> = services
                 .iter()
                 .map(|&index| match index == service {

@@ -88,6 +88,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(port_modes))
         .routes(routes!(job, delete_job))
         .routes(routes!(cancel_job))
+        .routes(routes!(set_priority))
         .routes(routes!(rerun_job))
         .routes(routes!(combine_job))
         .routes(routes!(split_job))
@@ -749,6 +750,40 @@ async fn cancel_job(
     Path(JobPath { job_id }): Path<JobPath>,
 ) -> JobResult<Json<Job>> {
     let job = blocking(&state, move |jobs| jobs.cancel(job_id)).await?;
+    Ok(Json(job))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// A job's new priority.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PriorityRequest {
+    /// Higher first; jobs of equal priority start in the order submitted.
+    pub priority: i32,
+}
+
+#[utoipa::path(
+    put,
+    path = "/{job_id}/priority",
+    params(JobPath),
+    request_body = PriorityRequest,
+    description = "Sets a job's priority. A queued job moves behind every queued job of its new \
+        priority or higher; a running one keeps running, as no job is stopped for another.",
+    responses(
+        (status = OK, body = Job, description = "The job after the request"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The job has already ended"),
+    ),
+)]
+async fn set_priority(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Json(request): Json<PriorityRequest>,
+) -> JobResult<Json<Job>> {
+    let job = blocking(&state, move |jobs| {
+        jobs.set_priority(job_id, request.priority)
+    })
+    .await?;
     Ok(Json(job))
 }
 

@@ -324,7 +324,7 @@
                                     {/if}
                                 </td>
                                 <td class="overflow-hidden py-1 pr-4">
-                                    <JobState state={job.state} />
+                                    <JobState state={job.state} queue={job.queue} />
                                 </td>
                                 <td
                                     class="text-faint py-1 pr-2 text-right font-mono text-xs whitespace-nowrap">

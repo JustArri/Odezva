@@ -91,6 +91,7 @@ fn spec(setup: SetupId) -> JobSpec {
         band: None,
         values: None,
         mesh_lines: None,
+        priority: 0,
     }
 }
 

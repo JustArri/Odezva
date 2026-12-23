@@ -94,6 +94,15 @@ pub struct JobSpec {
     /// they move, not by a new mesh. Absent, it meshes as usual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_lines: Option<MeshLines>,
+
+    /// Where the job goes in its service's queue: higher first, and among
+    /// equal priorities in the order submitted. 0 by default.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub priority: i32,
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
 }
 
 /// A rectilinear mesh's lines along each axis, in meters, within the
@@ -207,6 +216,7 @@ impl JobSpec {
             band: None,
             values: None,
             mesh_lines: None,
+            priority: 0,
         })
     }
 
@@ -223,6 +233,7 @@ impl JobSpec {
             band: self.band,
             values: self.values.clone(),
             mesh_lines: self.mesh_lines.clone(),
+            priority: self.priority,
         }
     }
 
@@ -240,6 +251,7 @@ impl JobSpec {
             band: None,
             values: self.values.clone(),
             mesh_lines: self.mesh_lines.clone(),
+            priority: self.priority,
         })
     }
 
@@ -657,6 +669,43 @@ pub struct Job {
     /// numbers them: a label, so clients can run it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimization: Option<crate::data::optimization::OptimizationId>,
+
+    /// Where it goes in its service's queue: higher first, and among equal
+    /// priorities in the order submitted. It can change while it waits.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub priority: i32,
+
+    /// While queued: its place in the queue and what it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueuePlace>,
+}
+
+/// A queued job's place in its service's queue.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuePlace {
+    /// 1 for the next to start.
+    pub position: usize,
+    /// What keeps it from starting; absent until the service has looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<QueueWait>,
+}
+
+/// What a queued job waits for. A job also waits behind an earlier one
+/// that waits for the same thing, so that it is never passed for good.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueWait {
+    /// Every worker runs a job.
+    Worker,
+    /// Its GPU runs a job that fills it, or it would fill a GPU in use.
+    Gpu,
+    /// The CPU cores running jobs claim leave too few for it.
+    Cores,
+    /// The machine's free memory is low, or a job just started is still
+    /// taking its memory.
+    Memory,
 }
 
 /// What a split job divides among its parts.
@@ -750,6 +799,8 @@ impl Job {
             study: false,
             adapt: false,
             optimization: None,
+            priority: spec.priority,
+            queue: None,
         })
     }
 

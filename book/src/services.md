@@ -78,7 +78,7 @@ figures. See the [design](design/job-services.md).
 |---|---|---|
 | `--bind <addr>` | all | Address and port to listen on |
 | `--openapi <file>` | editor, runtime | Write the OpenAPI document and exit |
-| `--workers <n>` | runtime | Jobs that run at once (default 1, or one per GPU given with `--gpus`; solvers parallelise internally) |
+| `--workers <n>` | runtime | Jobs that run at once at most (default 1, or one per GPU given with `--gpus`; solvers parallelize internally); a job starts only when its cores, GPU and memory are free too, see [The queue](jobs.md#the-queue) |
 | `--peer <address>` | runtime | A job service [split jobs](jobs.md#split-jobs) may run parts on; given, only those (default: any a client names); repeatable |
 | `--gpus <gpu,…>` | runtime | The GPUs the workers step on, one per worker in turn: each an index among the GPUs (from 0) or a part of a name, such as `--gpus 3090,3050`; see [Choosing a GPU](#choosing-a-gpu) |
 | `--name <name>` | runtime | Its name in `/api/status` (default: the host name) |

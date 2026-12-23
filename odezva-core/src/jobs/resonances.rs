@@ -650,14 +650,28 @@ mod tests {
     fn lossless_modes_are_all_found() {
         // A PEC cavity's probe: undamped modes, whose roots rounding puts
         // either side of the unit circle.
-        let modes = [(6.24e9, 0.0, 1.0, 0.2), (8.37e9, 0.0, 0.6, 1.0), (9.75e9, 0.0, 0.4, -0.7)];
+        let modes = [
+            (6.24e9, 0.0, 1.0, 0.2),
+            (8.37e9, 0.0, 0.6, 1.0),
+            (9.75e9, 0.0, 0.4, -0.7),
+        ];
         let step = 1.83e-12;
-        let fit = fit_time_signal(&ringing(&modes, step, 16000), 0.0, step, band(5.5e9, 11e9), 0.0).unwrap();
+        let fit = fit_time_signal(
+            &ringing(&modes, step, 16000),
+            0.0,
+            step,
+            band(5.5e9, 11e9),
+            0.0,
+        )
+        .unwrap();
         assert_eq!(fit.resonances.len(), 3, "{fit:?}");
         for (found, &(f, _, a, _)) in fit.resonances.iter().zip(&modes) {
             assert!((found.frequency / f - 1.0).abs() < 1e-9, "{found:?}");
             assert!(found.decay_rate.abs() < 1e2, "{found:?}");
-            assert!((found.amplitude.unwrap() / a - 1.0).abs() < 1e-6, "{found:?}");
+            assert!(
+                (found.amplitude.unwrap() / a - 1.0).abs() < 1e-6,
+                "{found:?}"
+            );
         }
         assert!(fit.residual.unwrap() < 1e-6, "{fit:?}");
     }

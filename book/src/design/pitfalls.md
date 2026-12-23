@@ -1622,3 +1622,20 @@ reads it (its plane's axes become x and z, bevels' edges renamed so) and
 drawn by the same outline code as objects, as faces with their holes. A
 hole turns against its outline, so a nonzero fill leaves it open in the
 field views. Guarded by `conductors.test.ts`.
+
+## A study record lost to a write of its own
+
+**Symptom.** Closing a study failed now and then with "No such file or
+directory", though the study and its directory were there; one test in
+six failed, and more often once queued jobs were arranged on every
+change.
+
+**Cause.** Every JSON file of a job was written through one temporary
+file, `study.json.tmp` beside `study.json`, then renamed over it. When
+the study's own thread and a request wrote its record at once, both wrote
+the same temporary file, and the first rename took it away from the
+second.
+
+**Fix.** Each write has a temporary file of its own, named with a random
+id, so writers at once each replace the file whole and the last one
+stays. Guarded by `a_study_verifies_its_best_points_and_corrects_the_others`.

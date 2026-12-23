@@ -1,4 +1,5 @@
-//! The local worker pool: a FIFO queue of jobs, run on worker threads.
+//! The local worker pool: a queue of jobs by priority, run on worker
+//! threads as [`admission`] lets them start.
 //!
 //! Jobs and results live in a [`JobStore`]. While a job is queued or
 //! running, its current state (with progress) is kept here and saved on
@@ -7,8 +8,8 @@
 use crate::{
     events::{JobDeleted, JobProgress, Notification},
     jobs::{
-        Combination, Job, JobId, JobSpec, JobState, Phase, PointSplit, Progress, SplitBy,
-        SubmitError, SweepSpec,
+        Combination, Job, JobId, JobSpec, JobState, Phase, PointSplit, Progress, QueuePlace,
+        SplitBy, SubmitError, SweepSpec,
         combine::combine,
         solver::{
             JobError, Mesher, RunContext, Solver, check_supported, mesh_job, port_modes_job,
@@ -21,13 +22,13 @@ use crate::{
 use chrono::Utc;
 use odezva_core::{
     data::{
-        capability::{GpuUse, MesherInfo, SolverInfo},
+        capability::{CoreUse, GpuUse, MesherInfo, SolverInfo},
         model::ModelIssue,
     },
     jobs::results::{Array, DiagnosticResult},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -37,6 +38,7 @@ use std::{
 };
 use tokio::sync::broadcast;
 
+mod admission;
 mod split;
 
 const VERSION: &str = env!("APP_VERSION");
@@ -44,6 +46,20 @@ const VERSION: &str = env!("APP_VERSION");
 /// The shortest time between two progress events of one job. Phase changes
 /// are always sent.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How long a job just started may take its memory before others start,
+/// when memory runs short: while it prepares or meshes, up to this long.
+const SETTLING: Duration = Duration::from_secs(30);
+
+/// How often queued jobs look again at the machine's free memory and the
+/// jobs settling.
+const RECHECK: Duration = Duration::from_secs(1);
+
+/// The free memory a job needs to start beside others: a tenth of the
+/// machine's, at least a GiB.
+fn memory_reserve(total: u64) -> u64 {
+    (total / 10).max(1 << 30)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum JobsError {
@@ -96,14 +112,33 @@ struct Active {
     /// While it runs on a GPU: that GPU, as its worker names it, and how
     /// the job uses it.
     gpu: Option<(String, GpuUse)>,
+    /// While it runs: the cores it claims and when it started.
+    running: Option<(CoreUse, Instant)>,
 }
 
 #[derive(Default)]
 struct Queue {
+    /// By priority, then in the order submitted.
     waiting: VecDeque<JobId>,
     /// Queued and running jobs.
     active: HashMap<JobId, Active>,
+    /// Workers waiting for a job.
+    idle: BTreeSet<usize>,
     stopping: bool,
+}
+
+impl Queue {
+    /// Puts `id` in the waiting line behind every job of its priority or
+    /// higher.
+    fn line_up(&mut self, id: JobId) {
+        let priority = self.active[&id].job.priority;
+        let at = self
+            .waiting
+            .iter()
+            .position(|other| self.active[other].job.priority < priority)
+            .unwrap_or(self.waiting.len());
+        self.waiting.insert(at, id);
+    }
 }
 
 pub struct JobManager {
@@ -386,18 +421,21 @@ impl JobManager {
         }
         self.store.create(&job, spec)?;
         let mut queue = self.queue.lock().unwrap();
-        queue.waiting.push_back(job.id);
         queue.active.insert(
             job.id,
             Active {
                 job: job.clone(),
                 cancel: Arc::default(),
                 gpu: None,
+                running: None,
             },
         );
-        // Published under the lock: a worker needs it to start the job, so
-        // the queued event always comes before the running one.
-        self.publish_job(&job);
+        queue.line_up(job.id);
+        // Arranging publishes it with its place, under the lock: a worker
+        // needs the lock to start the job, so the queued event always comes
+        // before the running one.
+        self.arrange(&mut queue);
+        let job = queue.active[&job.id].job.clone();
         drop(queue);
         // Not every worker may take it: one whose GPU is busy waits on.
         self.available.notify_all();
@@ -454,13 +492,42 @@ impl JobManager {
         job.state = JobState::Cancelled {
             finished_at: Utc::now(),
         };
+        job.queue = None;
         // Saved while still active, so readers never see it queued in the
         // store; a small file, written under the lock.
         self.store.save(&job)?;
         queue.waiting.retain(|&waiting| waiting != id);
         queue.active.remove(&id);
+        self.arrange(&mut queue);
         drop(queue);
         self.publish_job(&job);
+        self.available.notify_all();
+        Ok(job)
+    }
+
+    /// Sets a job's priority. A queued job moves in the queue: behind every
+    /// job of its new priority or higher.
+    pub fn set_priority(&self, id: JobId, priority: i32) -> Result<Job, JobsError> {
+        let mut queue = self.queue.lock().unwrap();
+        let Some(active) = queue.active.get_mut(&id) else {
+            drop(queue);
+            self.store.job(id)?;
+            return Err(JobsError::Ended(id));
+        };
+        active.job.priority = priority;
+        let mut stored = active.job.clone();
+        stored.queue = None;
+        // Saved under the lock, as a cancel is: a small file.
+        self.store.save(&stored)?;
+        if queue.waiting.contains(&id) {
+            queue.waiting.retain(|&waiting| waiting != id);
+            queue.line_up(id);
+        }
+        self.publish_job(&queue.active[&id].job);
+        self.arrange(&mut queue);
+        let job = queue.active[&id].job.clone();
+        drop(queue);
+        self.available.notify_all();
         Ok(job)
     }
 
@@ -564,53 +631,135 @@ impl JobManager {
             .map_or(GpuUse::None, |info| info.gpu)
     }
 
-    /// Waits for the next queued job worker `index` may run and marks it
-    /// running; `None` when stopping. A job whose runs fill a GPU waits
-    /// until the worker's GPU runs nothing, and keeps its place: no GPU
-    /// job queued after it starts on that GPU first.
+    /// How many cores a job's runs keep busy: as its solver's do; a
+    /// combination one.
+    fn core_use(&self, job: &Job) -> CoreUse {
+        if job.combination.is_some() {
+            return CoreUse::One;
+        }
+        self.infos
+            .iter()
+            .find(|info| info.id == job.solver)
+            .map_or(CoreUse::All, |info| info.cores)
+    }
+
+    /// The machine as admission sees it now.
+    fn room(&self) -> admission::Room {
+        let machine = crate::status::Machine::read();
+        admission::Room {
+            cores: machine.cores,
+            memory: match (machine.memory_available, machine.memory_total) {
+                (Some(available), Some(total)) if available < memory_reserve(total) => {
+                    admission::Memory::Low
+                }
+                (Some(available), Some(total)) if available < 3 * memory_reserve(total) => {
+                    admission::Memory::Short
+                }
+                _ => admission::Memory::Plenty,
+            },
+        }
+    }
+
+    /// Decides which queued jobs the free workers start, and gives every
+    /// queued job its place, publishing those that changed. The jobs to
+    /// start, with their workers.
+    fn arrange(&self, queue: &mut Queue) -> Vec<(JobId, usize)> {
+        let ids: Vec<JobId> = queue.waiting.iter().copied().collect();
+        let wants: Vec<admission::Want> = ids
+            .iter()
+            .map(|id| {
+                let job = &queue.active[id].job;
+                admission::Want {
+                    gpu: self.gpu_use(job),
+                    cores: self.core_use(job),
+                }
+            })
+            .collect();
+        let running: Vec<admission::Held> = queue
+            .active
+            .values()
+            .filter_map(|active| {
+                let (cores, since) = active.running?;
+                let starting = matches!(
+                    &active.job.state,
+                    JobState::Running { progress, .. }
+                        if matches!(progress.phase, Phase::Preparing | Phase::Meshing)
+                );
+                Some(admission::Held {
+                    gpu: active.gpu.clone(),
+                    cores,
+                    settling: starting && since.elapsed() < SETTLING,
+                })
+            })
+            .collect();
+        let idle: Vec<usize> = queue.idle.iter().copied().collect();
+        // Workers without a GPU set all step on the solvers' choice: one GPU.
+        let gpus: Vec<String> = idle
+            .iter()
+            .map(|&index| self.gpu(index).unwrap_or_default())
+            .collect();
+        let plan = admission::arrange(&wants, &running, &gpus, self.room());
+
+        let mut starts = Vec::new();
+        for (position, (id, verdict)) in ids.iter().zip(plan).enumerate() {
+            let place = QueuePlace {
+                position: position + 1,
+                waiting_for: verdict.err(),
+            };
+            if let Ok(at) = verdict {
+                starts.push((*id, idle[at]));
+            }
+            let job = &mut queue
+                .active
+                .get_mut(id)
+                .expect("waiting jobs are active")
+                .job;
+            if job.queue != Some(place) {
+                job.queue = Some(place);
+                self.publish_job(job);
+            }
+        }
+        starts
+    }
+
+    /// Waits for the next queued job worker `index` may start, as
+    /// [`admission`] lets it, and marks it running; `None` when stopping.
     fn next_job(&self, index: usize) -> Option<(Job, Arc<AtomicBool>)> {
         let mut queue = self.queue.lock().unwrap();
+        queue.idle.insert(index);
         loop {
             if queue.stopping {
+                queue.idle.remove(&index);
                 return None;
             }
-            // Workers without a GPU set all step on the solvers' choice:
-            // one GPU.
-            let gpu = self.gpu(index).unwrap_or_default();
-            let running: Vec<GpuUse> = queue
-                .active
-                .values()
-                .filter_map(|active| active.gpu.as_ref())
-                .filter(|(name, _)| *name == gpu)
-                .map(|&(_, used)| used)
-                .collect();
-            let whole = running.contains(&GpuUse::Whole);
-            let mut held = false;
-            let next =
-                queue
-                    .waiting
-                    .iter()
-                    .position(|id| match self.gpu_use(&queue.active[id].job) {
-                        GpuUse::None => true,
-                        _ if held => false,
-                        GpuUse::Shared => !whole,
-                        GpuUse::Whole if running.is_empty() => true,
-                        GpuUse::Whole => {
-                            held = true;
-                            false
-                        }
-                    });
-            if let Some(id) = next.and_then(|at| queue.waiting.remove(at)) {
+            let starts = self.arrange(&mut queue);
+            if starts.iter().any(|&(_, worker)| worker != index) {
+                self.available.notify_all();
+            }
+            if let Some(&(id, _)) = starts.iter().find(|&&(_, worker)| worker == index) {
+                queue.idle.remove(&index);
+                queue.waiting.retain(|&waiting| waiting != id);
+                let gpu = self.gpu(index).unwrap_or_default();
                 let active = queue.active.get_mut(&id).expect("waiting jobs are active");
                 let used = self.gpu_use(&active.job);
-                active.gpu = (used != GpuUse::None).then(|| (gpu.clone(), used));
+                active.gpu = (used != GpuUse::None).then_some((gpu, used));
+                active.running = Some((self.core_use(&active.job), Instant::now()));
+                active.job.queue = None;
                 active.job.state = JobState::Running {
                     started_at: Utc::now(),
                     progress: Progress::new(Phase::Preparing),
                 };
-                return Some((active.job.clone(), active.cancel.clone()));
+                let started = (active.job.clone(), active.cancel.clone());
+                // The jobs behind it move up.
+                self.arrange(&mut queue);
+                return Some(started);
             }
-            queue = self.available.wait(queue).unwrap();
+            // Free memory and jobs settling change without a notice.
+            queue = if queue.waiting.is_empty() {
+                self.available.wait(queue).unwrap()
+            } else {
+                self.available.wait_timeout(queue, RECHECK).unwrap().0
+            };
         }
     }
 
@@ -637,8 +786,11 @@ impl JobManager {
         // Saved before it leaves the active jobs, so readers never see the
         // stored running state of an ended job.
         self.save(&job);
-        self.queue.lock().unwrap().active.remove(&job.id);
+        let mut queue = self.queue.lock().unwrap();
+        queue.active.remove(&job.id);
         self.publish_job(&job);
+        self.arrange(&mut queue);
+        drop(queue);
         // Its GPU may be free for a job that waits for it whole.
         self.available.notify_all();
     }
@@ -877,6 +1029,7 @@ mod tests {
             band: None,
             values: None,
             mesh_lines: None,
+            priority: 0,
         }
     }
 
@@ -1135,11 +1288,12 @@ mod tests {
         }
     }
 
-    /// The test solver as a GPU solver of `gpu` use, counting the most of
-    /// its runs at once.
+    /// The test solver as a solver of `gpu` and `cores` use, counting the
+    /// most of its runs at once.
     struct Counting {
         solver: TestSolver,
         gpu: GpuUse,
+        cores: CoreUse,
         running: Arc<std::sync::atomic::AtomicUsize>,
         most: Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -1148,6 +1302,7 @@ mod tests {
         fn info(&self) -> SolverInfo {
             SolverInfo {
                 gpu: self.gpu,
+                cores: self.cores,
                 ..self.solver.info()
             }
         }
@@ -1172,12 +1327,17 @@ mod tests {
     /// The most runs at once of three jobs on `workers` workers stepping on
     /// `gpus`, of a solver of `gpu` use.
     fn most_at_once(gpu: GpuUse, workers: usize, gpus: &[&str]) -> usize {
+        most_at_once_of(gpu, CoreUse::One, workers, gpus)
+    }
+
+    fn most_at_once_of(gpu: GpuUse, cores: CoreUse, workers: usize, gpus: &[&str]) -> usize {
         let root = std::env::temp_dir().join(format!("odezva-app-jobs-{}", uuid::Uuid::new_v4()));
         let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let solver = Counting {
             solver: TestSolver::new(TestKind::TimeDomain)
                 .with_step_delay(Duration::from_millis(20)),
             gpu,
+            cores,
             running: Arc::default(),
             most: most.clone(),
         };
@@ -1219,6 +1379,11 @@ mod tests {
         // Runs that share a GPU, and CPU runs, use every worker.
         assert_eq!(most_at_once(GpuUse::Shared, 3, &["3090"; 3]), 3);
         assert_eq!(most_at_once(GpuUse::None, 3, &[]), 3);
+    }
+
+    #[test]
+    fn runs_that_use_every_core_take_the_cpu_one_at_a_time() {
+        assert_eq!(most_at_once_of(GpuUse::None, CoreUse::All, 3, &[]), 1);
     }
 
     #[test]
@@ -1335,6 +1500,57 @@ mod tests {
         assert!(matches!(
             fixture.manager.store().results(running.id),
             Err(StoreError::NoResults(_))
+        ));
+    }
+
+    #[test]
+    fn queued_jobs_start_by_priority_and_know_their_place() {
+        use odezva_core::jobs::QueueWait;
+
+        let fixture = start(20);
+        let manager = &fixture.manager;
+        let project = project();
+        let running = submit(manager, &project);
+        wait(
+            manager,
+            running.id,
+            |state| matches!(state, JobState::Running { progress, .. } if progress.phase == Phase::Solving),
+        );
+        let first = submit(manager, &project);
+        let second = submit(manager, &project);
+        let urgent = manager
+            .submit(&JobSpec {
+                priority: 5,
+                ..spec(&project, TD)
+            })
+            .unwrap();
+        let place = |id| manager.job(id).unwrap().queue.unwrap();
+        let waits = |position| QueuePlace {
+            position,
+            waiting_for: Some(QueueWait::Worker),
+        };
+        assert_eq!(urgent.priority, 5);
+        assert_eq!(place(urgent.id), waits(1));
+        assert_eq!(place(first.id), waits(2));
+        assert_eq!(place(second.id), waits(3));
+
+        // Raised to the urgent one's priority, a job goes behind it.
+        let raised = manager.set_priority(second.id, 5).unwrap();
+        assert_eq!(raised.queue, Some(waits(2)));
+        assert_eq!(place(first.id), waits(3));
+        assert_eq!(manager.store().job(second.id).unwrap().priority, 5);
+
+        manager.cancel(running.id).unwrap();
+        let started = |id| match wait(manager, id, ended).state {
+            JobState::Finished { started_at, .. } => started_at,
+            state => panic!("{state:?}"),
+        };
+        let order = [started(urgent.id), started(second.id), started(first.id)];
+        assert!(order.is_sorted(), "{order:?}");
+        assert_eq!(manager.job(first.id).unwrap().queue, None);
+        assert!(matches!(
+            manager.set_priority(first.id, 1),
+            Err(JobsError::Ended(_))
         ));
     }
 

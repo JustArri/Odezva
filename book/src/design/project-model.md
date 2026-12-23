@@ -670,8 +670,10 @@ progress and can be slowed down, for testing everything around solvers. It
 exists only in tests: other crates' tests get it with `odezva-solver`'s
 `testing` feature, and no job service hosts it.
 
-The app runs a local worker pool: a FIFO queue, one job at a time by default
-(`--workers`; solvers parallelise internally), on worker threads. Queued and
+The app runs a local worker pool: a queue by priority, one job at a time by
+default (`--workers`; solvers parallelize internally), on worker threads; a
+job starts only when its cores, GPU and memory are free
+([The queue](../jobs.md#the-queue)). Queued and
 running jobs are kept in memory with their progress and saved on every state
 change, not on every progress report. The `queued` event is sent before a
 worker can start the job, so events always arrive in state order. Cancelling a
