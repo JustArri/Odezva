@@ -17,6 +17,7 @@ mod general;
 mod gpu;
 mod medium;
 mod modes;
+mod oblique;
 mod port;
 mod sampling;
 mod source;
@@ -519,7 +520,13 @@ impl MeshRules {
             }
             for (wire, wire_ignored) in materials.wires.iter().zip(&mut ignored.wires) {
                 if rule.nodes.contains(&wire.id) {
-                    for (_, from, to) in &wire.runs {
+                    let pieces = wire.points.windows(2).map(|pair| (0, pair[0], pair[1]));
+                    let pieces: Vec<_> = if wire.straight {
+                        pieces.collect()
+                    } else {
+                        wire.runs.clone()
+                    };
+                    for (_, from, to) in &pieces {
                         boxes.push([
                             from[0].min(to[0]),
                             from[1].min(to[1]),
@@ -1324,9 +1331,9 @@ impl<'a> Problem<'a> {
                     [bounds[3], bounds[4], bounds[5]],
                 );
             }
-            for medium::Wire { runs, .. } in &materials.wires {
-                for (_, from, to) in runs {
-                    take(*from, *to);
+            for medium::Wire { points, .. } in &materials.wires {
+                for point in points {
+                    take(*point, *point);
                 }
             }
             b

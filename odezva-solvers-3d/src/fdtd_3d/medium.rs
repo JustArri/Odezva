@@ -60,8 +60,12 @@ pub(super) struct Wire {
     pub name: String,
     /// m.
     pub radius: f64,
-    /// Its straight runs: axis, start and end.
+    /// Its straight runs: axis, start and end; none for a straight wire.
     pub runs: Vec<(usize, [f64; 3], [f64; 3])>,
+    /// Its path's points, m.
+    pub points: Vec<[f64; 3]>,
+    /// It runs straight from each point to the next ([`super::oblique`]).
+    pub straight: bool,
 }
 
 /// A sheet that lets fields through: its edges in its plane take its
@@ -195,6 +199,8 @@ impl Materials {
                         name: wire.name.clone(),
                         radius: wire.radius,
                         runs,
+                        points: wire.points.clone(),
+                        straight: wire.straight,
                     }
                 })
                 .collect(),

@@ -198,7 +198,8 @@ function nodeFields(info: NodeInfo): NodeInput {
                 kind: 'wire',
                 material: info.material,
                 path: toSource(info.path) as PointString[],
-                radius: info.radius.expression
+                radius: info.radius.expression,
+                ...(info.straight ? { straight: true } : {})
             };
         case 'board':
             return {

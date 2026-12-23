@@ -425,16 +425,22 @@ pub struct ModelWire {
     pub name: String,
     pub material: MaterialId,
     /// Its path's points where they are, (x, y, z) in m; it runs along x,
-    /// then y, then z from each to the next.
+    /// then y, then z from each to the next, or straight.
     pub points: Vec<[Real; 3]>,
     /// m.
     pub radius: Real,
+    /// It runs straight from each point to the next, at any angle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub straight: bool,
 }
 
 impl ModelWire {
     /// Its straight runs, each along one axis, in order: (axis, start,
-    /// end), empty ones left out.
+    /// end), empty ones left out. A straight wire's pieces are not runs.
     pub fn runs(&self) -> Vec<(Axis, [Real; 3], [Real; 3])> {
+        if self.straight {
+            return Vec::new();
+        }
         let mut runs = Vec::new();
         for pair in self.points.windows(2) {
             let mut at = pair[0];
@@ -2380,6 +2386,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 material,
                 path,
                 radius,
+                straight,
             } => {
                 let points: Option<Vec<[Real; 3]>> = path
                     .iter()
@@ -2396,6 +2403,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                         material,
                         points,
                         radius,
+                        straight,
                     }),
                     None => self.issues.push(ModelIssue {
                         target: IssueTarget::Node { id },

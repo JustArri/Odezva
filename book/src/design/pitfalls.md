@@ -1535,3 +1535,36 @@ The power iteration of the step's operator (random fields, stepped and
 renormalized, its peak's place printed) found each growing mode's place
 in one run. Guarded by `conformal_walls_converge_at_second_order`: TE11
 off by −0.251, −0.069, −0.017 %, order 2.03.
+
+## A slanted thin wire whose current left charge on the grid
+
+**Symptom.** A free straight wire under a plane wave rang where its
+length said along an axis, and half a cell off the mesh lines too, but
+0.9 % high tilted by 30° (and 60°) and 1.2 % low at 45°, with a mode at
+6 GHz that hardly decayed. Its radius' effective R0 changed by 0.04 in
+ln between the tilts, where 0.5 moved the resonance by 1 %.
+
+**Cause.** The wire's current was spread over the E edges with
+quadratic B-splines integrated along its path, and its voltage read
+with the same weights. Along an axis the spread current is free of
+divergence on the grid; slanted, the x and z components' splines sit on
+lattices staggered apart, so a uniform current left a pattern of charge
+along the wire that the wire did not have, which changed its
+capacitance by the angle.
+
+**Fix.** The current is deposited so that the grid's charge is the
+wire's (Esirkepov, 2001): moving a unit charge along the path in steps
+of at most half a cell, each node's charge, spread by the same splines,
+changes by what its edges carry. The voltage is read on the same edges,
+so the update still keeps its energy. The wire's own ring-down then has
+one frequency at every angle, and the backscatter peaks within 0.3 % of
+the wire along z.
+
+A second one at the same place: the splines of a wire standing on an
+electric face reach past it, and their weights there were dropped, so
+the face held a share of the foot's charge and lost the image's current:
+the monopole rang 4.6 % above its dipole. They now land on their images
+inside (charge and a current along the face change sign, a current
+across it keeps it), and the monopole rings with its dipole within
+0.01 %. Guarded by
+`straight_wires_scatter_as_a_moment_method_says_at_any_angle`.

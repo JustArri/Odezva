@@ -121,10 +121,14 @@ function profileCorners(shape: ShapeExprInfo, u: Axis, v: Axis): [number, number
     return null;
 }
 
-/** A wire's polyline as the solver meshes it: along x, then y, then z between points. */
+/**
+ * A wire's polyline as the solver meshes it: along x, then y, then z between
+ * points, or straight from each to the next.
+ */
 export function wirePath(wire: WireInfo): Vec3[] | null {
     const points = wire.path.map(vec);
     if (points.some((point) => !point) || points.length < 2) return null;
+    if (wire.straight) return points as Vec3[];
     const path: Vec3[] = [points[0]!];
     for (const next of points.slice(1) as Vec3[]) {
         let at = path[path.length - 1];

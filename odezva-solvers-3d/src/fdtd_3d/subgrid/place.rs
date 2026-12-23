@@ -127,10 +127,9 @@ pub(in super::super) fn reach(
         }
     }
     for wire in &materials.wires {
-        for (_, from, to) in &wire.runs {
+        for point in &wire.points {
             for a in 0..3 {
-                take(a, from[a]);
-                take(a, to[a]);
+                take(a, point[a]);
             }
         }
     }

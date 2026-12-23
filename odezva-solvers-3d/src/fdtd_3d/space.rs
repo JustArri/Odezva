@@ -206,6 +206,8 @@ pub(super) struct Space {
     pub pml: [AxisPml; 3],
     /// Where conductors' walls cut H.
     pub walls: Walls,
+    /// Thin wires off the mesh lines.
+    pub oblique: super::oblique::Oblique,
     /// Per component, the points that take the general update.
     pub sites: [Vec<Site>; 6],
     /// Per component, the points whose materials are lossy, for the
@@ -378,6 +380,7 @@ impl Space {
             length,
             pml,
             walls: Walls::default(),
+            oblique: Default::default(),
             sites: Default::default(),
             lossy: Default::default(),
             pool,
@@ -410,6 +413,7 @@ impl Space {
             &settings.joints,
         )?;
         space.hold_closed_edges(input, super::walls::MARGIN / (courant * courant));
+        space.oblique = super::oblique::Oblique::new(&space, materials, &settings.joints)?;
         Ok(space)
     }
 

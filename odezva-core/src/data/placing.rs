@@ -340,6 +340,9 @@ impl ProjectDefinition {
     }
 }
 
+/// A wire's points where they are, if constant.
+type WirePoints = Option<Vec<[Real; 3]>>;
+
 /// Places the points of elements, excitations and outputs for the model:
 /// every anchor and parent resolved into plain coordinates in meters.
 pub(crate) struct Placer {
@@ -350,7 +353,8 @@ pub(crate) struct Placer {
     /// Every object's shape in meters, when constant.
     shapes: BTreeMap<NodeId, Option<Shape<Real>>>,
     /// Every wire's points in its own frame, in meters, when constant.
-    wires: BTreeMap<NodeId, Option<Vec<[Real; 3]>>>,
+    /// Each wire's points, if constant, and whether it runs straight.
+    wires: BTreeMap<NodeId, (WirePoints, bool)>,
     /// Every board's pads, in its own frame, in meters.
     boards: BTreeMap<NodeId, Result<Vec<Feature>, String>>,
     paths: BTreeMap<NodeId, String>,
@@ -385,7 +389,7 @@ impl Placer {
                     constant_shape(&field_values(shape, &definition.expressions, si))
                 }),
             );
-            if let NodeKind::Wire { path, .. } = node.kind() {
+            if let NodeKind::Wire { path, straight, .. } = node.kind() {
                 let points: Option<Vec<[Real; 3]>> = path
                     .iter()
                     .map(|point| {
@@ -394,7 +398,7 @@ impl Placer {
                         Some([point.x?, point.y?, point.z?])
                     })
                     .collect();
-                wires.insert(id, points);
+                wires.insert(id, (points, *straight));
             }
             if let NodeKind::Board { .. } = node.kind() {
                 let pads = definition
@@ -446,14 +450,14 @@ impl Placer {
                 .cloned()
                 .ok_or_else(|| format!("board '{}' has no pad '{at}'", self.paths[&id]));
         }
-        if let Some(points) = self.wires.get(&id) {
+        if let Some((points, straight)) = self.wires.get(&id) {
             let points = points.as_ref().ok_or_else(|| {
                 format!(
                     "the path of wire '{}' has no constant value",
                     self.paths[&id]
                 )
             })?;
-            return wire_features(points)
+            return wire_features(points, *straight)
                 .into_iter()
                 .find(|feature| feature.name == at.trim())
                 .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]));
@@ -832,12 +836,16 @@ impl ProjectDefinition {
             point: point(map.apply([0.0; 3])),
             flat: false,
         }];
-        if let Some(Some(wire)) = placer.wires.get(&id) {
-            points.extend(wire_features(wire).into_iter().map(|feature| AnchorPoint {
-                at: Some(feature.name),
-                point: point(map.apply(feature.point)),
-                flat: false,
-            }));
+        if let Some((Some(wire), straight)) = placer.wires.get(&id) {
+            points.extend(
+                wire_features(wire, *straight)
+                    .into_iter()
+                    .map(|feature| AnchorPoint {
+                        at: Some(feature.name),
+                        point: point(map.apply(feature.point)),
+                        flat: false,
+                    }),
+            );
         }
         if let Some(Ok(pads)) = placer.boards.get(&id) {
             // The pads at their copper, not every layer they drop to.

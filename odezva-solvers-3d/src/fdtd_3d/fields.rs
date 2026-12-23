@@ -142,6 +142,8 @@ pub(super) struct Fields {
     storage: Storage,
     /// Points per component.
     size: usize,
+    /// The straight thin wires' currents and charges.
+    pub wires: super::oblique::WireState,
 }
 
 /// One component's values, read in double precision.
@@ -219,6 +221,7 @@ impl Fields {
                 Precision::Single => Storage::Single(Arrays::new(space)),
             },
             size: space.layout.size(),
+            wires: space.oblique.state(),
         }
     }
 
@@ -303,8 +306,12 @@ impl Fields {
         then: impl FnOnce(&mut Self),
     ) -> Result<(), String> {
         general.keep(space, self, true);
+        let mut wires = std::mem::take(&mut self.wires);
+        space.oblique.step_current(space.dt, self, &mut wires);
         arrays!(&mut self.storage, arrays => arrays.update(space, true));
         then(self);
+        space.oblique.inject(space, space.dt, self, &mut wires);
+        self.wires = wires;
         space.walls.apply_e(space, self);
         general.step(space, self, true)?;
         arrays!(&mut self.storage, arrays => arrays.wrap(space));
@@ -331,6 +338,7 @@ impl Fields {
     /// energy of nonlinear ones.
     pub fn energy(&self, space: &Space, general: &General) -> f64 {
         arrays!(&self.storage, arrays => arrays.energy(space, general))
+            + space.oblique.energy(&self.wires)
     }
 }
 
