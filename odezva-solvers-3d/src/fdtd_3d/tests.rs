@@ -3441,6 +3441,85 @@ fn a_wire_that_starts_at_its_feed_resonates_as_one_through_it() {
     );
 }
 
+/// A thin wire of radius 0.01 mm staircased through uneven cells in a
+/// closed PEC box, rung by a current pulse at its foot, to `max_time` ns:
+/// the largest E at a probe over the run's last quarter, over that over
+/// its second.
+fn closed_staircase(max_time: &str) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("16", "16", "16"),
+        Boundary::Electric,
+        Boundary::Electric,
+        ("4", "12"),
+    );
+    // Uneven steps put mesh lines at uneven spacings around the wire.
+    let at = |base: f64, value: f64| format!("{:.3}", base + value);
+    let path = (0..=8)
+        .map(|k| {
+            let k = k as f64;
+            point(
+                &at(8.0, 0.7 * k + 0.25 * (1.7 * k).sin()),
+                &at(8.0, 0.5 * k + 0.2 * (2.3 * k).cos() - 0.2),
+                &at(3.0, 0.6 * k + 0.13 * k.sin()),
+            )
+        })
+        .collect();
+    project
+        .create_node(NodeInput::new(
+            "wire",
+            NodeKind::Wire {
+                material: PEC,
+                path,
+                radius: "0.01".into(),
+            },
+        ))
+        .unwrap();
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "drive".into(),
+            signal: None,
+            kind: ExcitationKind::CurrentSource {
+                position: point("8", "8", "2"),
+                end: Some(point("8", "8", "3")),
+                polarization: Polarization { angle: "0".into() },
+                pitch: "1".into(),
+                current: "0.01".into(),
+            },
+        })
+        .unwrap();
+    probe(&mut project, Component::Z, ("11", "6", "9"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "20")
+            .with("frequency_points", "11")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-300")
+            .with_choice("time_limit", "set")
+            .with("max_time", max_time),
+    )
+    .unwrap();
+    let (_, _, values) = signal(&results, 0);
+    let n = values.len();
+    let peak =
+        |range: std::ops::Range<usize>| values[range].iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    peak(3 * n / 4..n) / peak(n / 4..n / 2)
+}
+
+#[test]
+fn a_staircased_wire_in_a_closed_box_keeps_its_energy() {
+    // Umashankar's thin wire weighed a face's edge along the wire alone,
+    // which left the update lopsided: through uneven cells and around
+    // bends, where the faces' weights differ, it grew, here 10⁷ times
+    // over 60 ns. Scaling ε and μ around the wire keeps the update
+    // symmetric, and the box, lossless, rings on as it was.
+    let growth = closed_staircase("60");
+    eprintln!("growth over 60 ns: {growth:.4}");
+    assert!((growth - 1.0).abs() < 0.1, "grew {growth} times");
+}
+
 #[test]
 fn two_dipoles_couple_reciprocally_and_keep_the_balance() {
     let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
@@ -4818,6 +4897,239 @@ fn coax_setup() -> SolverSetup<String> {
         .with("level_db", "-50")
 }
 
+/// A square coaxial line, 6 mm inside 24 mm, 30 mm long, with a port on
+/// each end whose voltage runs from the inner conductor out along x; its
+/// `half` past x = 12 mm, the symmetry plane a magnetic wall.
+fn square_coax(half: bool) -> Project {
+    use crate::data::excitation::ModeVoltage;
+    let x0 = if half { "12" } else { "0" };
+    let mut project = Project::new(
+        "square coax".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new("2".into(), "6".into()),
+    )
+    .unwrap();
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(if half {
+                    Boundary::Magnetic
+                } else {
+                    Boundary::Electric
+                }),
+                x_max: Some(Boundary::Electric),
+                y_min: Some(Boundary::Electric),
+                y_max: Some(Boundary::Electric),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid((x0, "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "inner",
+            PEC,
+            cuboid(
+                (if half { "12" } else { "9" }, "9", "0"),
+                ("15", "15", "30"),
+            ),
+        ))
+        .unwrap();
+    let xy = |x: &str, y: &str| Point {
+        anchor: None,
+        x: Some(x.to_owned()),
+        y: Some(y.to_owned()),
+        z: None,
+    };
+    for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    direction: None,
+                    face,
+                    region: None,
+                    modes: vec![Mode::Eigenmode {
+                        system: None,
+                        number: 1,
+                        voltage: Some(ModeVoltage {
+                            position: xy("15", "12"),
+                            end: xy("24", "12"),
+                        }),
+                        current: None,
+                    }],
+                    reference_impedance: None,
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    project
+}
+
+/// The line impedance of port 1's first mode, from a survey of the modes.
+fn surveyed_impedance(project: &mut Project) -> f64 {
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: coax_setup(),
+        })
+        .unwrap();
+    let spec = JobSpec::new(project, setup, None).unwrap();
+    let survey = crate::jobs::solver::port_modes_job(&spec, &Fdtd3d)
+        .unwrap()
+        .expect("the 3D FDTD solves port modes");
+    match &survey.values["0.0.line_impedance"] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        _ => panic!("no line impedance"),
+    }
+}
+
+#[test]
+fn a_port_beside_a_magnetic_wall_carries_the_half_lines_mode() {
+    // The mode solver's divergence left out normal E at a magnetic end, as
+    // though it mirrored evenly: charge left through the wall, which took
+    // it as an electric wall would. Here the half read 151.03 Ω and
+    // reflected 1.6 %; a coupled stripline's even half, whose strip faces
+    // the wall, carried the odd mode and reflected nearly all of it.
+    let whole = surveyed_impedance(&mut square_coax(false));
+    let mut project = square_coax(true);
+    let half = surveyed_impedance(&mut project);
+    eprintln!("Z whole {whole:.4} Ω, half {half:.4} Ω");
+    assert!(
+        (half / (2.0 * whole) - 1.0).abs() < 0.005,
+        "the half line's Z is {half} Ω, not twice {whole}"
+    );
+    s_parameters(&mut project);
+    let results = run_on(&mut project, coax_setup(), &Fdtd3d).unwrap();
+    let (_, n, s) = s_matrix(&results);
+    let reflected = s.chunks(n * n).map(|s| s[0].abs()).fold(0.0, f64::max);
+    eprintln!("|S11| ≤ {reflected:.2e}");
+    assert!(reflected < 1e-3, "|S11| up to {reflected}");
+}
+
+/// Two square conductors, 4 mm, side by side in a closed 24 × 12 mm box,
+/// 30 mm long, with ports on both ends listing two TEM modes, at 0° and
+/// 90°, each with the voltage path from one conductor up to the box if
+/// `paths`.
+fn twin_line(paths: bool) -> Project {
+    use crate::data::excitation::ModeVoltage;
+    let mut project = Project::new(
+        "twin line".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new("2".into(), "6".into()),
+    )
+    .unwrap();
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Electric),
+                x_max: Some(Boundary::Electric),
+                y_min: Some(Boundary::Electric),
+                y_max: Some(Boundary::Electric),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid(("0", "0", "0"), ("24", "12", "30")),
+        ))
+        .unwrap();
+    for (name, x0, x1) in [("left", "5", "9"), ("right", "15", "19")] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                PEC,
+                cuboid((x0, "4", "0"), (x1, "8", "30")),
+            ))
+            .unwrap();
+    }
+    let xy = |x: &str, y: &str| Point {
+        anchor: None,
+        x: Some(x.to_owned()),
+        y: Some(y.to_owned()),
+        z: None,
+    };
+    for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+        let modes = [("7", "0"), ("17", "90")]
+            .map(|(x, angle)| Mode::Tem {
+                polarization: Polarization {
+                    angle: angle.into(),
+                },
+                voltage: paths.then(|| ModeVoltage {
+                    position: xy(x, "8"),
+                    end: xy(x, "12"),
+                }),
+                current: None,
+            })
+            .to_vec();
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    direction: None,
+                    face,
+                    region: None,
+                    modes,
+                    reference_impedance: None,
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    project
+}
+
+#[test]
+fn tem_modes_in_a_closed_box_are_picked_by_their_voltage_paths() {
+    // In a closed box every TEM mode's mean E is 0, so a polarization
+    // picked the same one of the pair for both terminals. Each now takes
+    // the mode its path sees most, apart from the port's modes before it.
+    let mut project = twin_line(false);
+    let refused = run_on(&mut project, coax_setup(), &Fdtd3d).unwrap_err();
+    eprintln!("without paths: {refused}");
+    assert!(refused.to_string().contains("cannot pick"), "{refused}");
+    let mut project = twin_line(true);
+    s_parameters(&mut project);
+    let results = run_on(&mut project, coax_setup(), &Fdtd3d).unwrap();
+    let (_, n, s) = s_matrix(&results);
+    assert_eq!(n, 4);
+    // Terminals: in's modes 1, 2, then out's.
+    let (mut through, mut crossed): (f64, f64) = (0.0, 0.0);
+    for s in s.chunks(n * n) {
+        for mode in 0..2 {
+            let at = |i: usize| s[i * n + mode].abs();
+            through = through.max((at(2 + mode) - 1.0).abs());
+            crossed = crossed.max(at(1 - mode)).max(at(3 - mode)).max(at(mode));
+        }
+    }
+    eprintln!("||S through| − 1| ≤ {through:.2e}, others ≤ {crossed:.2e}");
+    assert!(through < 1e-3, "|S| through off by up to {through}");
+    assert!(
+        crossed < 1e-3,
+        "|S| to the other mode or back up to {crossed}"
+    );
+}
+
 #[test]
 fn a_coaxial_ports_line_impedance_is_its_z0_by_each_definition() {
     let z0 = 60.0 * (10.0f64 / 3.0).ln();
@@ -5486,6 +5798,14 @@ fn bloch_periodic_runs_on_the_gpu_as_on_the_cpu() {
             if a.is_empty() {
                 continue;
             }
+            // The decay, measured against what the wave leaves, may end a
+            // check or two apart in single and double precision.
+            assert!(
+                a.len().abs_diff(b.len()) <= 2 * super::ENERGY_INTERVAL,
+                "ψ {psi}, output {index}: {} samples against {}",
+                a.len(),
+                b.len()
+            );
             let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
             let worst = a
                 .iter()
@@ -5496,7 +5816,6 @@ fn bloch_periodic_runs_on_the_gpu_as_on_the_cpu() {
                 "ψ {psi}, output {index}: off by {:.2e} of {peak:.3e}",
                 worst / peak
             );
-            assert_eq!(a.len(), b.len());
             assert!(
                 worst < 1e-4 * peak,
                 "ψ {psi}, output {index}: off by {}",

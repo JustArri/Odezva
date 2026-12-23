@@ -217,8 +217,9 @@ impl Operator {
             let k = index[component][section.point(component, a, b)];
             (k != FREE).then_some(k)
         };
-        // g at node (a, b): ε_n⁻¹ D'·(εE), each axis' term only where both
-        // its cells are (a magnetic end mirrors normal E evenly).
+        // g at node (a, b): ε_n⁻¹ D'·(εE). Past a magnetic end normal E
+        // mirrors oddly, so the node's half dual cell takes its one cell's
+        // E alone, which is (E − (−E))/Δ; an electric end's g is 0.
         let g = |a: usize, b: usize| -> Form {
             let mut form = Form::new();
             let inverse = section.inverse_eps_n[a + section.nodes[0] * b];
@@ -226,22 +227,22 @@ impl Operator {
                 return form;
             }
             let (ai, bi) = (a as isize, b as isize);
-            if let (Some(high), Some(low)) = (section.cell(0, ai), section.cell(0, ai - 1)) {
-                let factor = inverse * section.node_inverse[0][a];
-                for (cell, sign) in [(high, 1.0), (low, -1.0)] {
-                    if let Some(k) = e(0, Some(cell), Some(b)) {
-                        let eps = section.eps[0][section.point(0, cell, b)];
-                        form.push((k, sign * factor * eps));
-                    }
+            let factor = inverse * section.node_inverse[0][a];
+            for (cell, sign) in [(section.cell(0, ai), 1.0), (section.cell(0, ai - 1), -1.0)] {
+                if let Some(cell) = cell
+                    && let Some(k) = e(0, Some(cell), Some(b))
+                {
+                    let eps = section.eps[0][section.point(0, cell, b)];
+                    form.push((k, sign * factor * eps));
                 }
             }
-            if let (Some(high), Some(low)) = (section.cell(1, bi), section.cell(1, bi - 1)) {
-                let factor = inverse * section.node_inverse[1][b];
-                for (cell, sign) in [(high, 1.0), (low, -1.0)] {
-                    if let Some(k) = e(1, Some(a), Some(cell)) {
-                        let eps = section.eps[1][section.point(1, a, cell)];
-                        form.push((k, sign * factor * eps));
-                    }
+            let factor = inverse * section.node_inverse[1][b];
+            for (cell, sign) in [(section.cell(1, bi), 1.0), (section.cell(1, bi - 1), -1.0)] {
+                if let Some(cell) = cell
+                    && let Some(k) = e(1, Some(a), Some(cell))
+                {
+                    let eps = section.eps[1][section.point(1, a, cell)];
+                    form.push((k, sign * factor * eps));
                 }
             }
             form

@@ -14,6 +14,7 @@ R = 30.0  # mm
 KA = [float(x) for x in os.environ.get("KA", "0.5,1,2,3").split(",")]
 LEVELS = [float(x) for x in os.environ.get("LEVELS", "15,30,60").split(",")]
 KINDS = os.environ.get("KINDS", "pec,dielectric").split(",")
+LEVEL_DB = float(os.environ.get("LEVEL_DB", "-40"))
 INC = [  # (name, θ, φ, polarization angle, k̂, Ê)
     ("+z, E along x", 0, 0, 0, (0, 0, 1), (1, 0, 0)),
     ("+x, E along y", 90, 0, 90, (1, 0, 0), (0, 1, 0)),
@@ -53,10 +54,8 @@ def reference(ka, kind, th, ph, k, e):
 def run(kind):
     p, exc, ffs = build(kind)
     setups = {n: p.setup(f"{n:g} cells per wavelength", "fdtd_3d_gpu",
-                         # The energy's peak is the incident pulse's; a sphere's
-                         # scattered field, weak at low ka, needs it 60 dB down.
                          {"cells_per_wavelength": n, "frequency_points": 101,
-                          "stop": ("choice", "energy_decay"), "level_db": -60}) for n in LEVELS}
+                          "stop": ("choice", "energy_decay"), "level_db": LEVEL_DB}) for n in LEVELS}
     p.save()
     rows = []
     for n, st in setups.items():
@@ -116,8 +115,10 @@ def main():
            "runtime_s": sum(r["wall_s"] for rows in levels.values() for r in rows),
            "reference_source": "Mie series, references/analytic.py (checked against the file's table)",
            "notes": "Radius 30 mm; σ from the far field of the scattered field per unit incident E; "
-                      "runs stop 60 dB below the energy's peak (the default −40 dB cut the weak low-ka scattering "
-                      "short: PEC ka 0.5 −0.36 dB and ka 1 −0.06 dB at 30 cells per wavelength)."}
+                      "runs stop at the default −40 dB, which with a plane wave is measured against the energy left "
+                      "once it has crossed the domain. Against the pulse's peak it cut the weak low-ka scattering "
+                      "short (PEC ka 0.5 −0.36 dB and ka 1 −0.06 dB at 30 cells per wavelength), and c32 needed "
+                      "−60 dB."}
     oz.save_result("c32", res)
     print("c32", res["status"])
     for k, m in metrics.items():

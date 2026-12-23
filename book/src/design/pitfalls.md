@@ -535,9 +535,12 @@ by ln(Δ/r)/ln(Δ/r₀) (Holland). Both hold the wire's own edges at 0. The
 second, tried first here, put a 150 mm dipole of 0.1 mm radius at 0.82,
 0.89 and 0.92 of c/2L at 20, 40 and 60 cells per wavelength; the first
 puts it at about 0.90, 0.92 and 0.93, and keeps a fixed cell's resonance
-rising as the wire thins, as the theory has it. The solver uses the
-faces. Short cells at the wire's ends, tried to keep its length, moved
-nothing worth their cost and were dropped.
+rising as the wire thins, as the theory has it. The solver used the
+faces until they grew on staircased wires; it now scales the materials,
+with the free ends' edges too (see [A staircased thin wire that grew and
+lost its helix](#a-staircased-thin-wire-that-grew-and-lost-its-helix)).
+Short cells at the wire's ends, tried to keep its length, moved nothing
+worth their cost and were dropped.
 
 ## A KiCad board that lost a parenthesis
 
@@ -1332,4 +1335,126 @@ handles a validation error as fatal and aborts.
 **Fix.** Every binding is checked against the limit before the bind
 groups are made, and the run fails with the binding's name and size.
 Guarded by `a_binding_larger_than_the_gpu_takes_fails_the_run_with_its_name`.
+
+## A staircased thin wire that grew and lost its helix
+
+**Symptom.** The validation's axial helix (`c30`), a thin wire on 12
+runs a turn, each staircased along the axes, radiated nearly linear
+polarization (axial ratio 10–42 dB) with its largest lobe down or
+sideways, at every frequency from 6.5 to 11 GHz, and |S11| read about
++130 dB: the fields grew. Run on, the helix diverged at about 155 ns, and
+a zigzag wire of radius 0.01 mm through uneven cells at 50 ns, while
+straight wires and zigzags on even cells did not.
+
+**Cause.** Two. The H face inside each bend lies beside both runs, but
+took the weight of whichever run came first, so the other's edge along
+it kept the bare grid's: the early growth, and the helix's shape. Fixed
+alone, the update still grew, 10× every 10 ns: Umashankar's thin wire
+weighs only a face's edge along the wire in Faraday's law and leaves
+Ampère's alone, so the update is not symmetric, and where the faces
+around a node or a bend take different weights (uneven cells, bends) it
+has growing modes. One weight per wire slowed it, no more. Splitting the
+weight as √w on both laws made it symmetric but broke the charge's
+conservation: every wire, straight ones too, rang on at a few percent of
+its peak.
+
+**Fix.** The wire's first ring of cells takes its capacitance and
+inductance as materials (Railton, Paul, Craddock and Hilton, 2005): ε w
+on the E edges at the wire's nodes, μ/w on every face those edges bound,
+w = 2/ln(Δ/r). A free end's edge past it takes the end's weight too:
+without it a dipole resonated lower the thinner it was (0.9066 of c/2L
+at r = 0.1 µm against 0.9361 at 0.5 mm), the reverse of the moment
+method, as the bare grid's end held too much charge; with it the dipole
+reads as Umashankar's did, within 0.1 %. Only materials change, so the
+update keeps its energy and its charge at any bend; each face takes the
+least w of its edges, so none is stiffer than free space for w ≤ 1, and
+past 1 (r > 0.135 Δ) the time step shrinks by √w. The helix is stable
+over 200 ns and radiates as an axial helix, 11–13 dBi on its axis.
+Guarded by `a_staircased_wire_in_a_closed_box_keeps_its_energy` (10⁷
+over 60 ns before), and the dipole and monopole tests, which still hold.
+
+An earlier try at material scaling, before the free-end fixes, drifted
+with the cell (see [A thin wire that drifted with the
+cell](#a-thin-wire-that-drifted-with-the-cell)); with them, a 0.1 mm
+dipole reads 0.952, 0.949, 0.951 and 0.952 of c/2L at 20, 40, 60 and 80
+cells per wavelength.
+
+## A waveguide port beside a magnetic wall that took it for an electric one
+
+**Symptom.** The validation's coupled stripline (`c14`) halved on its
+plane of symmetry: with an electric wall there, the odd mode came out
+right; with a magnetic wall, the even mode's half read the odd half's
+impedance to five digits, 40.689 Ω against 66.2 Ω, and reflected nearly
+all it launched (\|S11\| −0.05 to −0.4 dB).
+
+**Cause.** The port's mode solver weighs the transverse divergence at
+each node, ε⁻¹ D'·(εE), to keep its modes free of charge, and left out
+an axis's term at a node short of one of its cells: at a magnetic end it
+took normal E to mirror evenly, so the difference vanished. Normal E
+mirrors oddly there, and vanishes on the wall. Without the term, normal
+E could end on the wall as on a conductor, and the solver found the mode
+of an electric wall: E across it, none along it. The FDTD's grid held a
+magnetic wall, so the launched mode did not fit it and reflected.
+
+**Fix.** At a magnetic end the node keeps its one cell's term: over the
+node's half dual cell, E/(Δ/2) is the mirror's (E − (−E))/Δ. Electric
+ends hold their g at 0 as before. Guarded by
+`a_port_beside_a_magnetic_wall_carries_the_half_lines_mode`: a square
+coaxial line's half with a magnetic wall through its axis reads twice
+the whole line's Z within 0.03 % (1 % off, with 1.6 % reflected,
+before). c14's even mode now extrapolates to 66.205 Ω against Cohn's
+66.168 Ω. A parallel-plate line between magnetic walls, reported to
+diverge at 0.04 ns, runs clean before and after this fix (\|S11\| 10⁻⁵
+at 600 and 1200 cells per wavelength): it does not reproduce.
+
+## Degenerate TEM modes in a closed box that a polarization could not part
+
+**Symptom.** Two strips in one shielded box (`c14`) carry two TEM modes
+of one index. A port listing `tem` at 0° and at 90° got one and the same
+mode for both terminals: its S-matrix sent all of the first terminal's
+power to both of the other port's terminals.
+
+**Cause.** A `tem` mode takes the combination of the degenerate set whose
+mean E points most along its angle. In a closed box E = −∇φ with φ
+constant on each conductor's closed outline and on the shield, so every
+TEM mode's mean E is 0, and the pick fell back to mode 1 whatever the
+angle.
+
+**Fix.** Where the set has no mean E, a `tem` mode takes the combination
+its voltage path sees most, out of what the port's earlier modes leave,
+so a path from each conductor to the shield gives each its own mode, as
+CST's multipin ports do; a `tem` mode without a path is refused there,
+with the advice to add one or list eigenmodes. Guarded by
+`tem_modes_in_a_closed_box_are_picked_by_their_voltage_paths`.
+
+## An energy-decay stop that cut a plane wave's scattering short
+
+**Symptom.** The validation's Mie spheres (`c32`) at the default −40 dB
+read the PEC sphere's backscatter −0.36 dB low at ka 0.5 and −0.064 dB at
+ka 1 at 30 cells per wavelength, and worse with a larger air box (+1.07
+and −0.37 dB); the errors grew as the cells shrank. At −60 dB they were
+−0.068 and +0.005 dB.
+
+**Cause.** The energy-decay stop measured the energy in the domain
+against its peak, and with a plane wave the peak is the incident
+pulse's, which crosses the total-field region whatever the structure
+scatters. A weak scatterer keeps a small share of it, so its ringing was
+cut once the pulse had left: the stop measured the pulse, not the
+scattering. The larger box held the pulse longer, which raised the peak
+against what was left.
+
+**Fix.** A run with a plane wave (1D, 2D, 3D, Bloch too) waits for the
+wave to cross the domain, a transit after its drive ends, and measures
+the decay against the energy left then: the scattered field's. What
+scatters less than −20 dB of the peak is measured against that, so an
+empty or nearly empty domain stops at most 20 dB further down than its
+level; tying that floor to the level instead let a −60 dB run go to
+−120 dB, where single and double precision crossed it hundreds of steps
+apart. Ports and sources keep the peak, as CST does: their drive is the
+problem's own energy. The default stays −40 dB: c32 at −40 dB now stops
+where it stopped at −60 dB before (2.42 against 2.04 ns for the PEC
+sphere, 6.25 against 4.06 ns for εr 4), with the same results to the
+bit. Guarded by `a_plane_waves_decay_is_measured_once_it_has_passed`;
+`bloch_periodic_runs_on_the_gpu_as_on_the_cpu` now lets the two stop a
+check or two apart.
 

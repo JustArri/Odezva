@@ -61,7 +61,9 @@ reference. Each one failed:
 Of the 52 cases, 37 were run: **33 PASS** and **4 FAIL**. Three fail by
 their reference: c34 by one stricter than its size allows, c28 and c50 by
 design formulas that leave out the substrate's thickness and the lines'
-junctions. One fails by the solver: c30's helix (open issue 12). Ten are
+junctions. One fails by its model: c30's helix, whose thin wire runs along the axes
+from point to point, a staircase 4/π as long around, is an axial helix a
+fifth lower in frequency than the round one it stands for. Ten are
 **NO_REFERENCE** (they need published data, a cross-solver or a
 mode-matching code that was not written), one is **BUDGET** and four
 were **not run** (below). No case was UNSUPPORTED as a whole. One part
@@ -122,7 +124,7 @@ the solver's wall-clock seconds over all levels.
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
 | c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | the lines in their boxes, quasi-static (see [Setup corrections](#setup-corrections)) | Richardson limits: stripline 57.456 vs 57.378 Ω; microstrip 50.046 vs 49.770 Ω, εeff 3.2726 vs 3.2543 (finest: 55.85, 49.27 Ω, 3.275). Before: finest against the open microstrip's 50.62 Ω, −2.6 % | +0.56 % / 2 % | 0.95 | 1790 | PASS |
-| c14 | c13's stripline with a second strip 0.5 mm off: odd mode, mode conversion | Cohn, zero thickness: even 66.168, odd 45.665 Ω | odd mode's Richardson limit 45.587 vs 45.665 Ω (40.69, 43.24, 44.46 Ω at 0.25, 0.125, 0.0625 mm cells); the pair's two modes convert into each other at −140.6 dB. Even mode not run: open issue 10 | −0.17 % / 1 % | 1.06 | 1761 | PASS |
+| c14 | c13's stripline with a second strip 0.5 mm off: odd and even modes, mode conversion | Cohn, zero thickness: even 66.168, odd 45.665 Ω | Richardson limits: odd 45.587 Ω (40.69, 43.24, 44.46 Ω at 0.25, 0.125, 0.0625 mm cells), even 66.205 Ω (63.71, 64.91, 65.53 Ω) from the half with a magnetic wall, \|S11\| −93 dB on both halves; the pair's two modes convert into each other at −140.6 dB. Before the magnetic wall's fix the even half read the odd half's 40.69 Ω and reflected nearly all it launched | −0.17 % / +0.06 % / 1 % | 1.06, 0.95 | 869 | PASS |
 | c15 | WR-90 magic tee: main guide, H arm, E arm | symmetry, unitarity, reciprocity | sum and difference ports isolated at −151.5 dB; largest singular value of S off 1 by 0.0030, S off Sᵀ by 0.0027; \|S31\| = \|S32\| 0.5731, \|S41\| = \|S42\| 0.6419 at 10 GHz, equal to 10⁻⁸ | 0.0027 / 0.005 (reciprocity) | – | 479 | PASS |
 | c16 | 3-pole iris filter | c12's mode matching | – | – | – | – | NO_REFERENCE |
 | c17 | 6 mm slab at 10 GHz: normal incidence (1D) and 45°, 63.4° (2D Bloch) | transfer matrix | normal: all rows within 5·10⁻⁵ and 0.01°; oblique: all rows within 0.0016 and 0.06°, worst 63.4° TM \|T\| 1.0016 vs 1. Before the fix: 63.4° TM \|R\| 0.335 vs 0, 45° TE \|T\| 0.725 vs 0.779 | 0.0016 / 0.01 (was 0.335) | 1.9 (normal), 0.8 (oblique) | 34 | PASS |
@@ -134,13 +136,13 @@ the solver's wall-clock seconds over all levels.
 | c23 | Luneburg lens R 3λ | Tier 3 | – | – | – | – | not run |
 | c24 | Short current element I·l 1 mA·m along x, y, z and a diagonal | analytic | z: 4.38951 vs 4.38953 mW, 1.7610 vs 1.7609 dBi; worst: near vs far power 0.10 % (y) | 0.1 % / 1 % | – (all levels within 0.1 %) | 1100 | PASS |
 | c25 | c24 at ¼ and ⅛ λ from the PML | c24 centered | power change +0.011 % (¼ λ), −0.002 % (⅛ λ); directivity +0.14 %, +0.11 % | 0.14 % / 2 % | – | 749 | PASS |
-| c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges; moment method 0.9964 GHz | 0.9905 GHz (1.0108, 0.9907, 0.9905), R 72.6 Ω, 2.139 dBi; converged, 0.6 % below the moment method. Before the wire-end fix: 0.941, 0.959, 0.976 GHz, not converging | in range | – | 240 | PASS |
-| c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.33 + j0.15 Ω vs 36.28 Ω (half c26's R, 80 cells per wavelength); resonances 1.0076, 0.9904, 0.9901 GHz, as c26's; +3.010 dB over c26 (3.010). Before the wall fix: 13.6 − j500 Ω, no resonance; before the wire-end fix it resonated at 0.941, 0.959, 0.976 GHz | 0.0042 / 0.02 (was −14) | – | 1220 | PASS |
+| c26 | Thin-wire dipole 142 mm, radius 0.5 mm | the file's ranges; moment method 0.9964 GHz | 0.9905 GHz (1.0103, 0.9908, 0.9905), R 72.6 Ω, 2.139 dBi; converged, 0.6 % below the moment method. Before the wire-end fix: 0.941, 0.959, 0.976 GHz, not converging; the thin-wire fix of open issue 12 moved it by 0.05 % | in range | – | 240 | PASS |
+| c27 | 71 mm monopole on an infinite PEC wall | image theory against c26 | at c26's resonance 36.34 + j0.15 Ω vs 36.28 Ω (half c26's R, 80 cells per wavelength); resonances 1.0076, 0.9904, 0.9901 GHz, as c26's; +3.010 dB over c26 (3.010). Before the wall fix: 13.6 − j500 Ω, no resonance; before the wire-end fix it resonated at 0.941, 0.959, 0.976 GHz | 0.0042 / 0.02 (was −14) | – | 1220 | PASS |
 | c28 | Probe-fed patch L 9.06 × W 11.86 mm, h 1.588 mm, εr 2.2 (tan δ 9·10⁻⁴), 40 mm ground, 50 Ω probe | design formulas: 10 GHz ± 4 %; the run's two efficiencies | resonance (peak of Re Z) 9.215, 9.315, 9.38 GHz with the patch's cells 0.4, 0.2, 0.1 mm, toward 9.50 (order 0.6), 6.2 % below the transmission-line design; efficiency from the far field 0.9877 against 1 − loss 0.9916 at 9.4 GHz. The design's fringing formulas are for thin substrates: this one is 0.078 λ in the dielectric | −6.2 % / 4 % (resonance) | 0.62 | 602 | FAIL |
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
-| c30 | Axial helix: C = λ at 10 GHz, pitch 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | axial ratio 4.02, 4.11, 6.96 dB at 15, 20, 30 cells per wavelength; the sense follows the winding and flips for the mirror; but 1.96 dBi on axis against 6.75 dBi at most, and no axial mode anywhere from 6.5 to 11 GHz: open issue 12. Stopped at 12 ns, as the wire grows later | 7.0 / 1.5 dB | – | 85 | FAIL |
+| c30 | Axial helix: C = λ at 10 GHz, pitch 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | an axial helix: its largest lobe on the axis, 11.2, 11.2, 12.6 dBi at 15, 20, 30 cells per wavelength, and the sense follows the winding and flips for the mirror. Axial ratio at 10 GHz 3.92, 3.91, 2.85 dB: the wire runs along x, then y, from point to point, so a turn is a staircase of perimeter 8r, 1.27 λ at 10 GHz; at 7.85 GHz, where 8r = λ, 0.64, 0.66, 0.95 dB. Before the thin-wire fix (open issue 12): 4.0–7.0 dB, 2 dBi on axis, the fields growing | 2.9 / 1.5 dB | – | 30 | FAIL |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
-| c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. Before, stopping at −40 dB: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 524 | PASS |
+| c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. at the default −40 dB, now measured against what the plane wave leaves, as at −60 dB against its peak. Before, stopping at −40 dB of the peak: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 153 | PASS |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
 | c34 | Trihedral, edge 5λ | high-frequency limit | 35.72 vs 34.18 dB re λ² (35.73, 35.74, 35.72 per level); over 3λ–15λ the backscatter ripples ±1.6 dB about the limit, +0.13 dB on average (see [Setup corrections](#setup-corrections)) | +1.54 / 1.5 dB | – (flat) | 971 | FAIL (reference) |
 | c35 | NASA almond, ogive | EMCC data | – | – | – | – | NO_REFERENCE |
@@ -213,29 +215,14 @@ a local change.
 9. Minor: the circular guide's TE11 cutoff (port mode solver, c11)
    converges at second order but extrapolates 0.2 % low (7.3060 against
    7.3208 GHz), while TM01 extrapolates within 0.007 %.
-10. **A waveguide port beside a magnetic wall** (3D, c14). The even mode
-    of a coupled stripline needs a magnetic wall on the symmetry plane.
-    With a port on a face that meets it, the half model's mode reflected
-    totally (|S11| −0.01 dB) and gave the same impedance as the electric
-    wall's half model; a plain parallel-plate line between magnetic walls
-    diverged at 0.04 ns. Neither was traced. c14 measures the odd mode
-    from the electric half model and the coupling from the whole pair.
-11. **Degenerate TEM modes in a closed box** (3D ports, c14). Two strips
-    in one shielded box carry two TEM modes of nearly one index, and a
-    TEM pick by polarization cannot tell them apart: in a closed PEC box
-    every TEM mode's mean transverse E is 0, so 0° and 90° picked the same
-    one. Eigenmodes 1 and 2 of the pair are a mix of even and odd. c14
-    uses the pair only for how little one mode turns into the other.
-12. **A staircased oblique thin wire** (3D, c30). The helix, a thin
-    wire on 12 straight runs per turn, each staircased along the axes,
-    radiates nearly linear polarization (axial ratio 10–42 dB) with its
-    largest lobe down or sideways, from 6.5 to 11 GHz, where an axial
-    helix gives some 15 dBi on its axis. A staircase is 4/π as long as
-    the arc on average, which alone would move the axial mode, not remove
-    it. The same model also grows late: at 15 cells per wavelength it
-    diverges at 154.8 ns in a unit test, with or without the free end's fix, while
-    straight wires up to a weight of 1.9 stay stable for 300 ns. c30
-    stops at 12 ns. Not traced.
+10. Fixed: **a waveguide port beside a magnetic wall took it for an
+    electric one** (c14); see [Bugs found and fixed](#bugs-found-and-fixed).
+11. Fixed: **degenerate TEM modes in a closed box picked alike** (c14);
+    see [Bugs found and fixed](#bugs-found-and-fixed). Eigenmodes 1 and 2
+    of such a set stay whatever mix the solver finds; c14 uses them only
+    for how little one turns into the other.
+12. Fixed: **a staircased thin wire grew and lost its helix** (c30); see
+    [Bugs found and fixed](#bugs-found-and-fixed).
 
 ## Bugs found and fixed
 
@@ -288,6 +275,48 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   charge as though it went on, so each free end added half a cell. Found
   by c26: 0.941, 0.959, 0.976 GHz at 20, 40, 80 cells per wavelength
   before (moment method 0.9964), 1.0108, 0.9907, 0.9905 now.
+- **An energy-decay stop that cut a plane wave's scattering short**
+  (`odezva-fdtd`, `stop.rs`; the 1D, 2D and 3D FDTD). The decay was
+  measured against the energy's peak, which with a plane wave is the
+  incident pulse's: it crosses the domain whatever the structure
+  scatters, so a weak scatterer's ringing was cut at −40 dB of it. Found
+  by c32, which needed −60 dB. A run with a plane wave now waits one
+  transit after its drive ends and measures against the energy left
+  then, at least −20 dB of the peak: c32's spheres stop at −40 dB where
+  they stopped at −60 dB (PEC 2.42 ns, εr 4 6.25 ns, against 2.04 and
+  4.06 ns before). Ports and sources still measure against the peak, as
+  CST does.
+- **A waveguide port beside a magnetic wall that took it for an
+  electric one** (`odezva-solvers-3d`, `fdtd_3d/modes.rs`). The port
+  mode solver's divergence left out normal E at a magnetic end, as though
+  it mirrored evenly; it mirrors oddly, so charge could leave through the
+  wall, which then held the mode as an electric wall would. Found by c14:
+  the coupled stripline's even half, with a magnetic wall on its plane of
+  symmetry, read the odd half's 40.69 Ω and reflected nearly all it
+  launched. Now 66.205 Ω against 66.168 Ω, \|S11\| −93 dB; a square
+  coaxial line's half reads twice its whole's Z within 0.03 %, 1 % off
+  before.
+- **Degenerate TEM modes in a closed box picked alike**
+  (`odezva-solvers-3d`, `fdtd_3d/port.rs`). A `tem` mode takes the
+  combination of mode 1's degenerate set whose mean E points along its
+  angle, but in a closed box every TEM mode's mean E is 0: the pick fell
+  back to mode 1 for any angle. Found by c14: 0° and 90° on the coupled
+  striplines gave one mode twice. A `tem` mode of such a set now takes the
+  combination its voltage path sees most, apart from the port's modes
+  before it, and is refused without a path; two conductors in a box,
+  each with its path, pass through within 3·10⁻⁶ and cross 2·10⁻⁶, where
+  before the second terminal was the first's mode.
+- **A staircased thin wire that grew and lost its helix**
+  (`odezva-solvers-3d`, `fdtd_3d/walls.rs`). The H face inside a bend
+  took the weight of one run only, and Umashankar's thin wire, which
+  weighs a face's edge along the wire in Faraday's law alone, is not
+  symmetric: through uneven cells and around bends it grew. Found by
+  c30: an axial ratio of 10–42 dB from 6.5 to 11 GHz, the largest lobe
+  down or sideways, |S11| near +130 dB; a closed box with a staircased
+  wire grew 10⁷ times over 60 ns. The wire's first ring now takes its
+  capacitance and inductance as materials (Railton et al.), with a free
+  end's edge past it: stable on any grid, the helix axial at 11–13 dBi,
+  the dipoles within 0.1 % of before.
 - **A port mode solve whose last retry lost the modes it had found**
   (`odezva-solvers-3d`, `fdtd_3d/eigen.rs`). When a Krylov attempt did not
   converge, the next, in a space twice as large, replaced its result even
@@ -354,13 +383,16 @@ Where a first setup was wrong, here are its value and the corrected one:
   inside each port's face, so the line before that plane loses nothing
   of it, and the energy balance's loss covers 30 mm less those cells:
   0.304 dB/m before, 0.3295 now, against 0.3403.
-- c32: the runs stop 60 dB below the energy's peak; they stopped at the
-  default −40 dB. The peak is the incident pulse's, which passes the
-  sphere whatever it scatters, so a weak scatterer's ringing was cut
-  short: at 30 cells per wavelength the PEC sphere's backscatter read
-  −0.36 dB at ka 0.5 and −0.064 at ka 1 (−0.068 and +0.005 at −60 dB),
-  and with a larger air box, which the pulse leaves sooner, +1.07 and
-  −0.37 dB. The errors had grown as the cells shrank; now they shrink.
+- c32: the runs stop at the default −40 dB. Against the energy's peak,
+  the incident pulse's, which passes the sphere whatever it scatters, a
+  weak scatterer's ringing was cut short: at 30 cells per wavelength the
+  PEC sphere's backscatter read −0.36 dB at ka 0.5 and −0.064 at ka 1
+  (−0.068 and +0.005 at −60 dB), and with a larger air box, which the
+  pulse leaves sooner, +1.07 and −0.37 dB; the errors grew as the cells
+  shrank. c32 ran at −60 dB until the energy decay of a run with a plane
+  wave was measured against what is left once the wave has crossed the
+  domain (see [Bugs found and fixed](#bugs-found-and-fixed)); −40 dB now
+  stops where −60 dB did, and the results are the same to the bit.
 - c34: fails by the reference, not the solver. 4πa⁴/(3λ²) is the
   trihedral's high-frequency limit; at a finite edge its plates' and
   edges' terms, of order λ/a, beat with it. The solver's value at 5λ is
@@ -389,7 +421,6 @@ Where a first setup was wrong, here are its value and the corrected one:
   - c23, c29, c40 and c43 are Tier 3, which the checklist runs only after
     the owner agrees to their cost.
 - **Partly run**:
-  - c14's even mode was not run: open issue 10.
   - c38's oblique incidence and its Floquet modes' power were not run.
   - c28's efficiencies ran at the middle level only, on the CPU.
   - c24's magnetic dual is UNSUPPORTED: there is no magnetic current

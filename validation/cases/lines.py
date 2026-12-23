@@ -209,11 +209,10 @@ def c13():
 
 
 def c14():
-    """c13's stripline with a second strip 0.5 mm off: the odd mode's
-    impedance from a half model, strip 1 beside an electric wall on the
-    symmetry plane, and how little the whole pair turns one mode into the
-    other. The even mode's half model needs a magnetic wall, beside which a
-    waveguide port diverges (see the report): not run."""
+    """c13's stripline with a second strip 0.5 mm off: the odd and even
+    modes' impedances from half models, strip 1 beside an electric or a
+    magnetic wall on the symmetry plane, and how little the whole pair
+    turns one mode into the other."""
     w, gap, b, eps = 2.0, 0.5, 3.0, 2.2
     z_even, z_odd = A.coupled_stripline(w * 1e-3, gap * 1e-3, b * 1e-3, eps)
     line = {"voltage": {"position": {"x": oz.s(gap / 2 + w / 2), "y": "1.5"},
@@ -222,8 +221,11 @@ def c14():
 
     def project(kind):
         p = oz.Project(f"c14 coupled stripline, {kind}", f=(0.5, 1.5))
-        p.domain(boundaries={f: "electric" for f in ("x_min", "x_max", "y_min", "y_max")})
-        x0 = 0.0 if kind == "odd" else -8.0
+        walls = {f: "electric" for f in ("x_min", "x_max", "y_min", "y_max")}
+        if kind == "even":
+            walls["x_min"] = "magnetic"
+        p.domain(boundaries=walls)
+        x0 = -8.0 if kind == "pair" else 0.0
         p.box("substrate", (x0, 0, 0), (8, 3, 8), p.material("εr 2.2", epsilon_r=eps))
         strips = [("strip 1", gap / 2)] + ([("strip 2", -gap / 2 - w)] if kind == "pair" else [])
         for name, start in strips:
@@ -242,7 +244,7 @@ def c14():
     # Cells of 0.25, 0.125 and 0.0625 mm: 1, 2 and 4 from strip to wall.
     cells = {n: 0.25 / 2 ** k for k, n in enumerate(LEVELS)}
     rows, jobs, wall, projects = {}, [], 0.0, []
-    for kind in ("odd", "pair"):
+    for kind in ("odd", "even", "pair"):
         p, s = project(kind)
         setups = {n: p.setup(f"cells {cells[n]:g} mm in the substrate", "fdtd_3d_gpu",
                              {"cells_per_wavelength": lam / (cells[n] * np.sqrt(eps)) * 0.9995,
@@ -267,12 +269,18 @@ def c14():
                 row["S11_dB_max"] = float(20 * np.log10(abs(S[:, 0, 0]).max()))
             rows[kind].append(row)
             print("c14", kind, n, job.id, round(job.wall, 1), row)
-    h = [r["cell_mm"] for r in rows["odd"]]
-    vals = [r["Z"] for r in rows["odd"]]
-    ext, order = oz.richardson(h, vals)
-    metrics = {"odd Z Ω": {"value": ext, "reference": float(z_odd), "error": ext / z_odd - 1, "tolerance": 0.01,
-                           "per_level": vals, "extrapolated": ext, "observed_order": order,
-                           "criterion": "the Richardson limit of three levels, as c13's"}}
+    metrics = {}
+    for kind, z in (("odd", z_odd), ("even", z_even)):
+        h = [r["cell_mm"] for r in rows[kind]]
+        vals = [r["Z"] for r in rows[kind]]
+        ext, order = oz.richardson(h, vals)
+        metrics[f"{kind} Z Ω"] = {"value": ext, "reference": float(z), "error": ext / z - 1, "tolerance": 0.01,
+                                  "per_level": vals, "extrapolated": ext, "observed_order": order,
+                                  "criterion": "the Richardson limit of three levels, as c13's"}
+        metrics[f"{kind} |S11| dB"] = {"value": rows[kind][-1]["S11_dB_max"], "reference": -30.0,
+                                       "error": max(0.0, rows[kind][-1]["S11_dB_max"] + 30), "tolerance": 0.0,
+                                       "per_level": [r["S11_dB_max"] for r in rows[kind]],
+                                       "criterion": "the half line's own mode matched: below −30 dB at the finest"}
     conv = [r["conversion_dB"] for r in rows["pair"]]
     metrics["mode conversion dB"] = {"value": conv[-1], "reference": -40.0, "error": max(0.0, conv[-1] + 40),
                                      "tolerance": 0.0, "per_level": conv,
@@ -284,8 +292,8 @@ def c14():
            "notes": "Two zero-thickness PEC strips w 2 mm, gap 0.5 mm, mid-way in b 3 mm, εr 2.2, walls at x = ±8 mm, "
                     "8 mm long. The pair's TEM modes are degenerate and any mix of them is a port mode; in a closed "
                     "box every TEM mode's mean transverse E is 0, so a TEM port's polarization cannot pick one "
-                    "either. The odd mode's Z comes from a half model with an electric wall at x = 0. The even "
-                    "mode's needs a magnetic wall there, beside which a waveguide port diverges: not run."}
+                    "either. The odd mode's Z comes from a half model with an electric wall at x = 0, the even "
+                    "mode's from one with a magnetic wall there."}
     oz.save_result("c14", res)
     print("c14", res["status"], json.dumps(metrics, default=float))
 

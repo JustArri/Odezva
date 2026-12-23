@@ -43,7 +43,7 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `subgrid_margin` | Subgridding | 0 to 10: how far the fine box reaches past the model, in the background's cells | 2 |
 | `subgrid_steps` | Subgridding | `shared`: both grids at the fine box's step; `local`: the coarse grid at its own, with a solve on the box's surface each step that keeps the energy ([design](../design/fdtd-3d-subgridding.md#phase-4-in-the-cpu-solver)); about twice as fast in a large domain, a little slower in a small one | `local` |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
-| `level_db` | Stop | negative dB: the energy decay that stops a run | −40 |
+| `level_db` | Stop | negative dB: the energy decay that stops a run, against the peak or, with a plane wave, what is left once it has crossed the domain | −40 |
 | `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop once the spectra, completed from the modes their signals ring with, settle | `off` |
 | `extrapolation_db` | Stop | a number below 0, in dB, with `extrapolate` on: how little the completed spectra may still change between checks | −40 |
 | `time_limit` | Stop | `automatic` or `set`, when `stop` is `energy_decay`: when a run whose energy has not decayed ends | `automatic` |
@@ -267,7 +267,11 @@ its region or the whole face ([design](../design/fdtd-3d-ports.md)):
    periodic faces close it as they are. Degenerate modes are turned so
    that the first has its mean E along the face's first tangent axis
    and the next along the second; `tem` takes the combination of mode
-   1's set whose E points along its angle.
+   1's set whose E points along its angle. In a closed box no TEM mode
+   has a mean E, so a `tem` mode of a degenerate set (two conductors in
+   one shield) takes the combination its voltage path sees most, apart
+   from the port's modes listed before it, and one without a path is
+   refused.
 2. **Launching**: a listed mode enters through a total-field/scattered-
    field plane two cells inside the face, its profile at the mode
    frequency times a 1D wave whose wavenumber is the mode's there; 1 W
@@ -342,8 +346,10 @@ reciprocally, |S₂₁ − S₁₂| below 10⁻³ with a coupling above 0.05.
 ## Stopping
 
 As the [1D FDTD's](fdtd-1d.md#stopping): the energy decay ends at its
-level, at settled extrapolated spectra ([design](../design/extrapolation.md)),
-or at its time limit; the duration at its time. A run that ends with more
+level, measured against the energy's peak or, with a plane wave, against
+what is left once the wave has crossed the domain; at settled
+extrapolated spectra ([design](../design/extrapolation.md)); or at its
+time limit. The duration ends at its time. A run that ends with more
 than −40 dB of its peak energy left, not extrapolated, warns that its
 spectra are of a truncated signal.
 

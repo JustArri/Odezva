@@ -393,27 +393,32 @@ def c30(levels=(15, 20, 30)):
                               "end": oz.pt(round(radius, 6), 0, gap), "impedance": "140",
                               "modes": [{"type": "tem", "polarization": {"angle": "0"}}]})
         ff = p.output("far field", {"type": "far_field", "frequency": "10"})
+        # The wire runs along x, then y, from point to point: a turn is a
+        # staircase of perimeter 8r, 4/π the circle's, λ at 7.85 GHz.
+        f_stair = A.C0 / (8 * radius * 1e-3) / 1e9
+        ff_stair = p.output("far field, staircase C = λ", {"type": "far_field", "frequency": f"{f_stair:.4f}"})
         ns = levels if hand == "right" else levels[-1:]
-        # A staircased helix's thin wire grows late (open issue 12): stop at
-        # 12 ns, when its ringing has died down, before that shows.
         setups = {n: p.setup(f"{n} cells per wavelength", "fdtd_3d_gpu",
-                             {"cells_per_wavelength": n, "frequency_points": 101, "level_db": -50,
-                              "time_limit": ("choice", "set"), "max_time": 12}) for n in ns}
+                             {"cells_per_wavelength": n, "frequency_points": 101, "level_db": -50}) for n in ns}
         p.save()
         projects.append(p.id)
         for n, st in setups.items():
             job = oz.run(p, st)
-            d = next(x for x in job.results()["outputs"] if x["output"] == ff)["data"]
-            th, ph = job.data(ff, d["theta"]["dataset"]), job.data(ff, d["phi"]["dataset"])
-            et, ep = job.data(ff, d["e_theta"]["dataset"]), job.data(ff, d["e_phi"]["dataset"])
-            i, j = int(np.argmin(abs(th))), int(np.argmin(abs(ph)))
-            ex, ey = complex(et[i, j]), complex(ep[i, j])  # θ̂ = x̂ and φ̂ = ŷ on the axis at φ = 0
-            er, el = abs(ex + 1j * ey) / np.sqrt(2), abs(ex - 1j * ey) / np.sqrt(2)
-            ar = 20 * np.log10((er + el) / abs(er - el))
-            D = job.data(ff, d["directivity"]["dataset"])
+            def on_axis(o):
+                d = next(x for x in job.results()["outputs"] if x["output"] == o)["data"]
+                th, ph = job.data(o, d["theta"]["dataset"]), job.data(o, d["phi"]["dataset"])
+                et, ep = job.data(o, d["e_theta"]["dataset"]), job.data(o, d["e_phi"]["dataset"])
+                i, j = int(np.argmin(abs(th))), int(np.argmin(abs(ph)))
+                ex, ey = complex(et[i, j]), complex(ep[i, j])  # θ̂ = x̂ and φ̂ = ŷ on the axis at φ = 0
+                er, el = abs(ex + 1j * ey) / np.sqrt(2), abs(ex - 1j * ey) / np.sqrt(2)
+                D = job.data(o, d["directivity"]["dataset"])
+                return 20 * np.log10((er + el) / abs(er - el)), er, el, D[i, j], D.max()
+            ar, er, el, d_axis, d_max = on_axis(ff)
+            ar_stair = on_axis(ff_stair)[0]
             rows.append({"n": n, "hand": hand, "job": job.id, "wall_s": job.wall, "axial_ratio_dB": float(ar),
                          "sense": "right" if er > el else "left", "E_R": float(er), "E_L": float(el),
-                         "D_axis_dBi": float(10 * np.log10(D[i, j])), "D_max_dBi": float(10 * np.log10(D.max()))})
+                         "D_axis_dBi": float(10 * np.log10(d_axis)), "D_max_dBi": float(10 * np.log10(d_max)),
+                         "axial_ratio_staircase_dB": float(ar_stair), "staircase_GHz": f_stair})
             print("c30", hand, n, job.id, round(job.wall, 1), rows[-1])
     right = [r for r in rows if r["hand"] == "right"]
     left = [r for r in rows if r["hand"] == "left"][0]
