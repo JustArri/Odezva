@@ -19,6 +19,8 @@
     import chevronUp from '@iconify-icons/lucide/chevron-up';
     import chevron from '@iconify-icons/lucide/chevron-right';
     import goIcon from '@iconify-icons/lucide/arrow-up-right';
+    import copyIcon from '@iconify-icons/lucide/copy';
+    import checkIcon from '@iconify-icons/lucide/check';
     import { SvelteSet } from 'svelte/reactivity';
     import type { Issue, ProjectStore } from '$lib/state/project.svelte';
     import { describeTarget, sectionOf } from '$lib/issues';
@@ -53,6 +55,14 @@
     );
     const parts = $derived(partLabels(jobs));
     const issues = $derived(store.issues);
+
+    /** The row whose text was just copied, for a moment. */
+    let copied = $state<string | null>(null);
+    async function copyIssue(key: string, where: string, message: string) {
+        await navigator.clipboard.writeText(`${message}\n${where}`);
+        copied = key;
+        setTimeout(() => copied === key && (copied = null), 1500);
+    }
     const errors = $derived(issues.filter((issue) => !issue.warning).length);
     // The job opened in Results or Jobs, whose warnings show even when older.
     const opened = $derived(
@@ -145,6 +155,14 @@
                         {shortWhere(where)}
                     </span>
                 {/if}
+            </button>
+            <button
+                type="button"
+                class="text-muted hover:text-fg shrink-0 rounded p-0.5"
+                aria-label="Copy its text"
+                title="Copy its text"
+                onclick={() => copyIssue(key, where, message)}>
+                <Icon icon={copied === key ? checkIcon : copyIcon} class="size-3.5" />
             </button>
             <a
                 {href}
