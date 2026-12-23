@@ -64,6 +64,7 @@
     import {
         devicePlace,
         keepVisible,
+        leadLines,
         loadsOf,
         loadSymbol,
         symbolColor,
@@ -821,12 +822,12 @@
                     content.add(dot);
                     loadPickable.push(dot);
                 }
-                content.add(
-                    new THREE.Line(
-                        new THREE.BufferGeometry().setFromPoints(devicePlace(a, b).points),
-                        new THREE.LineBasicMaterial({ color: chosen ? accent : wire })
-                    )
-                );
+                for (const line of leadLines(
+                    symbol,
+                    devicePlace(a, b).points,
+                    new THREE.LineBasicMaterial({ color: chosen ? accent : wire })
+                ))
+                    content.add(line);
             }
         }
     }

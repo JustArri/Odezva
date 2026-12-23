@@ -30,6 +30,8 @@
     import { appendObject, deleteObject, splitObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
     import { waveFace } from '$lib/excitations';
+    import { loadsOf, type SymbolKind } from '$lib/loadSymbols';
+    import { glyph, glyphPaths } from '$lib/schematic';
     import { formatNumber, lengthUnits, timeScale, timeUnits } from '$lib/units';
     import { drawnNodes, meshView, type CellRun } from '$lib/meshView';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
@@ -785,6 +787,21 @@
         return [...sheets, ...feeds].some((marker) => Math.abs(x(marker.z) - cx) < half);
     }
 
+    /** Each element's and discrete source's glyph, by section and id. */
+    const glyphKinds = $derived(
+        new Map(loadsOf(details).map((load) => [`${load.section}-${load.id}`, load.kind]))
+    );
+
+    /** How long a glyph is across the strip, in pixels. */
+    const GLYPH = 40;
+
+    /** A glyph's paths along the sheet, its forward end up, and its color. */
+    function sheetGlyph(kind: SymbolKind | undefined) {
+        if (!kind) return null;
+        const shape = glyph(kind);
+        return { ...glyphPaths(shape, GLYPH), color: shape.color };
+    }
+
     /** Discrete ports and sources, as sheets with a source at their z. */
     const feeds = $derived(
         details.excitations.flatMap((excitation) => {
@@ -839,6 +856,52 @@
             : []
     );
 </script>
+
+<!-- A sheet across the strip with its glyph in the middle, the line stopping
+     at the glyph so nothing runs through it. -->
+{#snippet sheetWithGlyph(
+    px: number,
+    cy: number,
+    drawn: { stroke: string; fill: string; color: string | null },
+    chosen: boolean
+)}
+    {@const color = chosen ? undefined : (drawn.color ?? undefined)}
+    {@const tone = chosen ? 'stroke-accent' : drawn.color ? '' : 'stroke-fg'}
+    {@const toneFill = chosen ? 'fill-accent' : drawn.color ? '' : 'fill-fg'}
+    <line
+        x1={px}
+        x2={px}
+        y1={band.top}
+        y2={cy - GLYPH / 2}
+        stroke={color}
+        class={tone}
+        stroke-width={chosen ? 3 : 2} />
+    <line
+        x1={px}
+        x2={px}
+        y1={cy + GLYPH / 2}
+        y2={band.bottom}
+        stroke={color}
+        class={tone}
+        stroke-width={chosen ? 3 : 2} />
+    <!-- Along the sheet, its forward end up. -->
+    <g transform="translate({px},{cy}) rotate(-90)">
+        <rect
+            x={-GLYPH / 2}
+            y={-GLYPH * 0.2}
+            width={GLYPH}
+            height={GLYPH * 0.4}
+            fill="transparent" />
+        <path
+            d={drawn.stroke}
+            fill="none"
+            stroke={color}
+            class={tone}
+            stroke-width="1.5"
+            stroke-linejoin="round" />
+        <path d={drawn.fill} fill={color} class={toneFill} />
+    </g>
+{/snippet}
 
 <svelte:window onkeydown={onKey} />
 
@@ -1098,6 +1161,7 @@
                     {@const px = x(feed.z)}
                     {@const chosen = feed.id === selectedExcitation}
                     {@const cy = (band.top + band.bottom) / 2}
+                    {@const drawn = sheetGlyph(glyphKinds.get(`excitations-${feed.id}`))}
                     <g
                         role="button"
                         tabindex="-1"
@@ -1117,31 +1181,30 @@
                             y2={band.bottom}
                             class="stroke-transparent"
                             stroke-width="8" />
-                        <line
-                            x1={px}
-                            x2={px}
-                            y1={band.top}
-                            y2={band.bottom}
-                            class="stroke-warn"
-                            stroke-width={chosen ? 3 : 2} />
-                        <circle
-                            cx={px}
-                            {cy}
-                            r="7"
-                            class={chosen ? 'fill-warn stroke-warn' : 'fill-panel stroke-warn'}
-                            stroke-width="1.5" />
-                        <!-- A wave for a port, + for a voltage source, an arrow for a current source, a double wave for a field source. -->
-                        <path
-                            d={feed.type === 'voltage_source'
-                                ? `M ${px - 3.5} ${cy} h 7 M ${px} ${cy - 3.5} v 7`
-                                : feed.type === 'current_source'
-                                  ? `M ${px} ${cy + 4} v -8 M ${px - 3} ${cy - 1} l 3 -3 l 3 3`
-                                  : feed.type === 'field_source'
-                                    ? `M ${px - 4} ${cy - 2} q 2 -3 4 0 t 4 0 M ${px - 4} ${cy + 2} q 2 -3 4 0 t 4 0`
-                                    : `M ${px - 4} ${cy} q 2 -4 4 0 t 4 0`}
-                            fill="none"
-                            class={chosen ? 'stroke-panel' : 'stroke-warn'}
-                            stroke-width="1.5" />
+                        {#if drawn}
+                            {@render sheetWithGlyph(px, cy, drawn, chosen)}
+                        {:else}
+                            <line
+                                x1={px}
+                                x2={px}
+                                y1={band.top}
+                                y2={band.bottom}
+                                class="stroke-warn"
+                                stroke-width={chosen ? 3 : 2} />
+                            <circle
+                                cx={px}
+                                {cy}
+                                r="7"
+                                class={chosen ? 'fill-warn stroke-warn' : 'fill-panel stroke-warn'}
+                                stroke-width="1.5" />
+                            <!-- A field source's double wave. -->
+                            <path
+                                d="M {px - 4} {cy - 2} q 2 -3 4 0 t 4 0 M {px - 4} {cy +
+                                    2} q 2 -3 4 0 t 4 0"
+                                fill="none"
+                                class={chosen ? 'stroke-panel' : 'stroke-warn'}
+                                stroke-width="1.5" />
+                        {/if}
                     </g>
                 {/each}
 
@@ -1167,21 +1230,16 @@
                             y2={band.bottom}
                             class="stroke-transparent"
                             stroke-width="8" />
-                        <line
-                            x1={px}
-                            x2={px}
-                            y1={band.top}
-                            y2={band.bottom}
-                            class={chosen ? 'stroke-accent' : 'stroke-fg'}
-                            stroke-width={chosen ? 3 : 2} />
-                        <rect
-                            x={px - 4}
-                            y={(band.top + band.bottom) / 2 - 7}
-                            width="8"
-                            height="14"
-                            rx="1"
-                            class={chosen ? 'fill-accent stroke-accent' : 'fill-panel stroke-fg'}
-                            stroke-width="1.5" />
+                        {@render sheetWithGlyph(
+                            px,
+                            (band.top + band.bottom) / 2,
+                            sheetGlyph(glyphKinds.get(`elements-${sheet.id}`)) ?? {
+                                stroke: '',
+                                fill: '',
+                                color: null
+                            },
+                            chosen
+                        )}
                     </g>
                 {/each}
 

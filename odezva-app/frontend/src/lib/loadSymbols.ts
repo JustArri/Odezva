@@ -148,6 +148,41 @@ export function devicePlace(start: THREE.Vector3, end: THREE.Vector3) {
 export const symbolColor = (kind: SymbolKind): THREE.ColorRepresentation =>
     glyph(kind).color ?? ELEMENT_COLOR;
 
+/**
+ * The parts of a path outside its glyph, `half` either side of its middle:
+ * from the start to the glyph and from the glyph to the end, so no line runs
+ * through the glyph. A glyph longer than the path leaves none.
+ */
+export function pathBeside(points: THREE.Vector3[], half: number): THREE.Vector3[][] {
+    const lengths = points.slice(1).map((point, k) => point.distanceTo(points[k]));
+    const total = lengths.reduce((a, b) => a + b, 0);
+    /** The path between distances `from` and `to` along it. */
+    const between = (from: number, to: number) => {
+        const out: THREE.Vector3[] = [];
+        let walked = 0;
+        lengths.forEach((length, k) => {
+            const [a, b] = [Math.max(from, walked), Math.min(to, walked + length)];
+            if (b > a && length > 0) {
+                const at = (d: number) =>
+                    points[k].clone().lerp(points[k + 1], (d - walked) / length);
+                if (!out.length) out.push(at(a));
+                out.push(at(b));
+            }
+            walked += length;
+        });
+        return out;
+    };
+    return [between(0, total / 2 - half), between(total / 2 + half, total)].filter(
+        (part) => part.length > 1
+    );
+}
+
+/** How long a device's glyph is, in the path's units: half the path where its run has room. */
+export function glyphLength(place: ReturnType<typeof devicePlace>): number {
+    const length = Math.min(place.total * 0.5, place.room * 0.9);
+    return length < place.total * 0.2 ? place.total * 0.3 : length;
+}
+
 const material = (color: THREE.ColorRepresentation) =>
     new THREE.MeshStandardMaterial({
         color,
@@ -205,14 +240,34 @@ export function loadSymbol(
 ): THREE.Group | null {
     const place = devicePlace(start, end);
     if (!(place.total > 0)) return null;
-    let length = Math.min(place.total * 0.5, place.room * 0.9);
-    if (length < place.total * 0.2) length = place.total * 0.3;
+    const length = glyphLength(place);
     const symbol = shape(kind, length);
     symbol.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), place.direction);
     symbol.position.copy(place.middle);
     symbol.userData.length = length;
     symbol.userData.axis = place.direction.clone();
     return symbol;
+}
+
+/**
+ * The path beside a glyph, as two lines, which `keepVisible` cuts back as
+ * the glyph grows: `points` the whole path, `scale` the glyph's last.
+ */
+export type LeadLines = { lines: THREE.Line[]; points: THREE.Vector3[]; scale: number };
+
+/**
+ * The path of `symbol`'s device from its `points`, as lines in `material`
+ * that stop at the glyph and follow its size.
+ */
+export function leadLines(
+    symbol: THREE.Object3D,
+    points: THREE.Vector3[],
+    material: THREE.LineBasicMaterial
+): THREE.Line[] {
+    const lines = [0, 1].map(() => new THREE.Line(new THREE.BufferGeometry(), material));
+    const leads: LeadLines = { lines, points, scale: 0 };
+    symbol.userData.leads = leads;
+    return lines;
 }
 
 /** The fewest pixels a symbol is long on screen: a small device grows to it. */
@@ -262,7 +317,17 @@ export function keepVisible(symbols: THREE.Object3D[], camera: THREE.Camera, hei
         }
         const length = symbol.userData.length as number | undefined;
         if (!length) continue;
-        symbol.scale.setScalar(Math.max(1, (SHOWN * perPixel) / length));
+        const scale = Math.max(1, (SHOWN * perPixel) / length);
+        symbol.scale.setScalar(scale);
+        const leads = symbol.userData.leads as LeadLines | undefined;
+        if (leads && Math.abs(scale - leads.scale) > leads.scale * 0.01) {
+            leads.scale = scale;
+            const parts = pathBeside(leads.points, (length * scale) / 2);
+            leads.lines.forEach((line, k) => {
+                line.geometry.setFromPoints(parts[k] ?? []);
+                line.visible = !!parts[k];
+            });
+        }
         const axis = symbol.userData.axis as THREE.Vector3 | undefined;
         if (!axis) continue;
         if (camera instanceof THREE.OrthographicCamera) camera.getWorldDirection(toCamera).negate();

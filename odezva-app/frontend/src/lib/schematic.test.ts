@@ -17,11 +17,22 @@ test("a reversed diode's triangle and bar swap ends", () => {
     expect(fillCenter(forward.fills) < fillCenter(back.fills)).toBe(true);
 });
 
-test("a port's and a current source's arrows point the way they drive", () => {
-    for (const type of ['port', 'current'] as const) {
-        const tip = (reverse: boolean) => glyph({ type, reverse }).fills[0][0][0];
-        expect(tip(false) > 0).toBe(true);
-        expect(tip(true) < 0).toBe(true);
+test("a current source's arrow points to `position`, where its current leaves", () => {
+    const tip = (reverse: boolean) => glyph({ type: 'current', reverse }).fills[0][0][0];
+    expect(tip(false) < 0).toBe(true);
+    expect(tip(true) > 0).toBe(true);
+});
+
+test("a voltage source's and a port's + is at `position` unless reversed", () => {
+    for (const type of ['voltage', 'port'] as const) {
+        // The plus's bar along the axis is the first of the three sign strokes.
+        const plus = (reverse: boolean) => {
+            const lines = glyph({ type, reverse }).lines;
+            const bar = lines[lines.length - 3];
+            return (bar[0][0] + bar[1][0]) / 2;
+        };
+        expect(plus(false) < 0).toBe(true);
+        expect(plus(true) > 0).toBe(true);
     }
 });
 

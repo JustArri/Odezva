@@ -207,21 +207,29 @@ package it might come in, in any section:
   sets them between two rails. A diode is a triangle and bar, a Touchstone
   block or circuit a box. A voltage source is a red circle with + and −, a
   current source a blue circle with an arrow, a discrete port an orange
-  box with an arrow.
-- **Directions**: where a device has one, the glyph shows it: a diode's
-  triangle points the way forward current flows, to the bar at its
-  cathode; a voltage source's + is on the end it drives toward; a current
-  source's and a port's arrows point the way they drive; a circuit's box
-  has a dot at its pin, node 1, its ground at the other end. RLC parts and
-  Touchstone one-ports work the same either way round.
+  box with + and −.
+- **Directions**, for an angle of 0° (180° swaps them):
+  - a diode's triangle points the way forward current flows, to the bar
+    at its cathode, at `end`;
+  - a voltage source's + is at `position`: it holds E along its
+    direction, and E runs from + to −. A port, a resistor in series with
+    such a source, shows the same + and −;
+  - a current source's arrow is the current through it, which leaves at
+    `position`: it drives E along its direction as a voltage source does;
+  - a circuit's box has a dot at its pin, node 1, at `position`, its
+    ground at `end`.
+
+  RLC parts and Touchstone one-ports work the same either way round. In
+  1D, where a device's direction lies across the strip, its glyph stands
+  along its sheet with 0° up.
 - **Terminals**: a dot at `position` and one at `end`, where the path
-  starts and ends; the path between them is a thin line, the glyph sits
-  on its middle edge, where the solver puts the device, along the run
-  that holds it.
+  starts and ends. The path between them is a thin line up to the glyph,
+  never through it; the glyph sits on its middle edge, where the solver
+  puts the device, along the run that holds it.
 - **In 3D** the glyph turns about its path to face the camera, and the
   terminals stay in front of the geometry, a fixed size on screen.
 - **In 2D** a device across the plane, along y (no `end`), is a ring at
-  its point: ⊗ when it points along +y, into the screen, ⊙ along −y,
+  its point: ⊗ when its angle is 0°, along +y, into the screen, ⊙ at 180°,
   empty when it has no direction, with its glyph as a tag above.
 - A glyph is drawn to its path's scale but never shorter than about 36
   pixels, so a resistor across a narrow gap still shows from afar.

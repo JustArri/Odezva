@@ -182,15 +182,21 @@ export function glyph(kind: SymbolKind): Glyph {
                       ];
             return { lines: [...leads(0.22), rect(0.22, H * 1.3)], fills: pin, color: null };
         }
-        case 'voltage': {
-            // A plus inside on the end it drives toward, a minus on the other.
+        case 'voltage':
+        case 'port': {
+            // Its + and −: a voltage source holds E = V/p along its direction,
+            // and E runs from + to −, so + is at `position` (the glyph's start)
+            // unless reversed. A port, R in series with a source, is the same
+            // source behind a box, its impedance. The − lies across the axis
+            // so the leads' line never hides it.
             const s = kind.reverse ? -1 : 1;
             const r = 0.22;
-            const [at, arm] = [s * r * 0.45, r * 0.22];
+            const [at, arm] = [-s * r * 0.48, r * 0.26];
+            const body = kind.type === 'voltage' ? ring(r) : rect(r, r * 0.75);
             return {
                 lines: [
                     ...leads(r),
-                    ring(r),
+                    body,
                     [
                         [at - arm, 0],
                         [at + arm, 0]
@@ -200,25 +206,25 @@ export function glyph(kind: SymbolKind): Glyph {
                         [at, arm]
                     ],
                     [
-                        [-at - arm, 0],
-                        [-at + arm, 0]
+                        [-at, -arm],
+                        [-at, arm]
                     ]
                 ],
                 fills: [],
-                color: GLYPH_COLORS.voltage
+                color: GLYPH_COLORS[kind.type]
             };
         }
-        case 'current':
-        case 'port': {
+        case 'current': {
+            // The arrow shows the current through the source, which leaves at
+            // its head: the solver's J = −I/p along the direction runs from
+            // `end` to `position` unless reversed.
             const s = kind.reverse ? -1 : 1;
             const r = 0.22;
-            const head = arrow(-s * r * 0.6, s * r * 0.6, r * 0.28);
-            // A port: a box, its impedance, around the arrow it drives with.
-            const body = kind.type === 'current' ? ring(r) : rect(r, r * 0.75);
+            const head = arrow(s * r * 0.6, -s * r * 0.6, r * 0.28);
             return {
-                lines: [...leads(r), body, head.shaft],
+                lines: [...leads(r), ring(r), head.shaft],
                 fills: [head.head],
-                color: GLYPH_COLORS[kind.type]
+                color: GLYPH_COLORS.current
             };
         }
     }

@@ -76,7 +76,7 @@
         type XZ
     } from '$lib/transform';
     import { planeMap } from '$lib/copies';
-    import { devicePlace, loadsOf, type Load } from '$lib/loadSymbols';
+    import { devicePlace, glyphLength, loadsOf, pathBeside, type Load } from '$lib/loadSymbols';
     import { glyph, glyphPaths } from '$lib/schematic';
     import { apply3 } from '$lib/solids';
     import * as THREE from 'three';
@@ -1112,7 +1112,7 @@
     } & (
         | {
               across: false;
-              path: [number, number][];
+              paths: [number, number][][];
               x: number;
               y: number;
               angle: number;
@@ -1168,9 +1168,7 @@
                 }
                 const place = devicePlace(new THREE.Vector3(...start), new THREE.Vector3(...end));
                 if (!(place.total > 0)) return;
-                let world = Math.min(place.total * 0.5, place.room * 0.9);
-                if (world < place.total * 0.2) world = place.total * 0.3;
-                const length = Math.max(GLYPH, world * v.scale);
+                const length = Math.max(GLYPH, glyphLength(place) * v.scale);
                 const [x, y] = screen(place.middle);
                 marks.push({
                     load,
@@ -1180,7 +1178,10 @@
                     ...glyphPaths(shape, length),
                     terminals: [screen(place.points[0]), screen(place.points.at(-1)!)],
                     across: false,
-                    path: place.points.map(screen),
+                    // The path beside the glyph, never through it.
+                    paths: pathBeside(place.points, length / v.scale / 2).map((part) =>
+                        part.map(screen)
+                    ),
                     x,
                     y,
                     // Screen y grows downward, z upward.
@@ -1705,11 +1706,13 @@
                         <circle cx={mark.x} cy={mark.y} r="2" fill={color} class={toneFill} />
                     {/if}
                 {:else}
-                    <polyline
-                        points={mark.path.map(([x, y]) => `${x},${y}`).join(' ')}
-                        fill="none"
-                        class={mark.chosen ? 'stroke-accent' : 'stroke-muted'}
-                        stroke-width="1.5" />
+                    {#each mark.paths as path, k (k)}
+                        <polyline
+                            points={path.map(([x, y]) => `${x},${y}`).join(' ')}
+                            fill="none"
+                            class={mark.chosen ? 'stroke-accent' : 'stroke-muted'}
+                            stroke-width="1.5" />
+                    {/each}
                     <g transform="translate({mark.x},{mark.y}) rotate({mark.angle})">
                         <rect
                             x={-mark.length / 2}
