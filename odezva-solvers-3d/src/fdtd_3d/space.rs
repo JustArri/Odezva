@@ -181,6 +181,8 @@ pub(super) struct SpaceSettings {
     /// Where devices (ports, sources, elements) end, m: a wire that ends
     /// at one is joined there, not free.
     pub joints: Vec<[f64; 3]>,
+    /// Each device's two ends, m: a straight wire joins one there.
+    pub devices: Vec<([f64; 3], [f64; 3])>,
 }
 
 /// A point of [`Space::sides`] with no material.
@@ -413,7 +415,7 @@ impl Space {
             &settings.joints,
         )?;
         space.hold_closed_edges(input, super::walls::MARGIN / (courant * courant));
-        space.oblique = super::oblique::Oblique::new(&space, materials, &settings.joints)?;
+        space.oblique = super::oblique::Oblique::new(&space, materials, &settings.devices)?;
         Ok(space)
     }
 

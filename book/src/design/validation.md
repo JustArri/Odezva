@@ -58,12 +58,15 @@ reference. Each one failed:
 
 ## Summary
 
-Of the 52 cases, 39 were run: **38 PASS** and **1 FAIL**, by its
-reference: c28's thin patch resonates 3.0 % below the transmission-line
+Of the 52 cases, 39 were run: **37 PASS** and **2 FAIL**, by their
+references: c28's thin patch resonates 3.0 % below the transmission-line
 model and 5.6 % above the cavity model, which bracket it, each a few
-percent accurate. c50's Wilkinson, as drawn, isolates to −16.5 dB, as
-its circuit does with the resistor's span; a compensated branch-line
-(c50_compensated, an added case) lands on 5 GHz with 0.13 dB split. c12 and c16 now run against a
+percent accurate; c50's branch-line splits by 0.51 dB, 0.01 dB past its
+0.5 dB, once its ports' regions no longer cut into the lines' modes.
+c50's Wilkinson, its bends now mitered, isolates to −18.3 dB at its own
+center, better than its circuit with the resistor's span; a compensated
+branch-line (c50_compensated, an added case) lands on 5 GHz with 0.11 dB
+split. c12 and c16 now run against a
 mode-matching code, c34 against physical optics at its own size, and c30
 was redesigned for the staircased thin wire (open issue 13). Eight are
 **NO_REFERENCE** (they need published data or a cross-solver), one is
@@ -163,8 +166,8 @@ the solver's wall-clock seconds over all levels.
 | c47 | Air coax 50–25–50 Ω, 30 mm middle | TEM sections from the radii | \|S11\| 0.6000, 0.5963 vs 0.6003 at 2.50, 7.49 GHz; passive, reciprocal; runs stop at −80 dB (were 10 ns, issue 1), same S to 10⁻⁵. TDR: the 50 → 25 Ω step alone, its S11 over 1–9 GHz under a Hann window in time, Γ −0.33754, −0.33545, −0.33533 at 4, 8, 16 cells per radius vs −0.33356 (no step capacitance) | −0.004 / 0.02 | 2.7 | 968 | PASS |
 | c48 | Multilayer via | cross-solver | – | – | – | – | NO_REFERENCE |
 | c49 | SMA edge launch | cross-solver | – | – | – | – | NO_REFERENCE |
-| c50 | Branch-line coupler and Wilkinson divider (100 Ω lumped resistor) in microstrip, εr 2.2, h 0.787 mm, designed for 5 GHz | the branch-line at its own center (best isolation), between its ideal circuit's with the arms center to center (5 GHz) and edge to edge (6.96 GHz): split within 0.5 dB, 90° ± 2°, match and isolation below −20 dB. The Wilkinson as drawn: isolation within the ideal circuit's with the resistor's 2.6 mm span as a wire's partial inductance (radius a quarter to an eighth of the strips' cell); split within 0.5 dB; the resistor's dissipation against what the ports miss | branch-line at 5.71, 5.70, 5.69 GHz: split 0.48 dB, 89.4°, isolation −48 dB, match −25 dB. Wilkinson at 4.78, 4.78, 4.74 GHz: isolation −17.8, −17.3, −16.5 dB within the span's −18.6…−16.9, −17.8…−16.3, −16.9…−15.5 dB; match −16.2 dB (reported); split 0.004 dB; the resistor takes 0.443 of port 2's power, what the ports, the open faces and the ports' other modes leave within 0.0011. Before: the Wilkinson held to the ideal circuit, −16.5 dB against −20 | 0 (within the span's band) / 0 | – | 261 | PASS |
-| c50_compensated | c50's branch-line drawn for 5 GHz from the drawn layout's results: arms lengthened by 0.430 of the crossing arm's width, shunt arms lowered to 47.3 Ω by its 0.48 dB split | the ideal branch-line at 5 GHz: center within 1.5 %, split within 0.5 dB, 90° ± 2°, match and isolation below −20 dB | center 5.00, 5.01, 5.00 GHz; split 0.02, 0.08, 0.13 dB; 89.6°; isolation −48.8 dB, match −25.8 dB | 0.13 / 0.5 dB (split) | – | 140 | PASS |
+| c50 | Branch-line coupler and Wilkinson divider (100 Ω lumped resistor) in microstrip, εr 2.2, h 0.787 mm, designed for 5 GHz. **Layout**: the branch-line's strips are boxes meeting at T-junctions (it has no bends); the Wilkinson's are polygons whose six 90° bends are mitered (Douville–James: 1.61 mm on the 70.7 Ω arms, 2.57 mm on the 50 Ω outputs); ports' regions from the ground to the air's top, ±7 mm around the Wilkinson's lines, ±5.2 mm around the branch-line's | the branch-line at its own center (best isolation), between its ideal circuit's with the arms center to center (5 GHz) and edge to edge (6.96 GHz): split within 0.5 dB, 90° ± 2°, match and isolation below −20 dB. The Wilkinson at its own center: isolation no worse than the ideal circuit's with the resistor's 2.6 mm span as a wire's partial inductance at that center (radius a quarter to an eighth of the strips' cell); split within 0.5 dB; the resistor's dissipation against what the ports miss | branch-line at 5.71, 5.70, 5.70 GHz: split 0.40, 0.43, 0.51 dB, 89.5°, isolation −44.7 dB, match −30.2 dB. Wilkinson at 5.80, 5.78, 5.73 GHz: isolation −20.2, −19.4, −18.3 dB, no worse than the span's −15.7, −15.1, −14.5 dB; match −52.7, −52.7, −41.4 dB and output match −20.6, −19.8, −18.5 dB (reported); split 0.009 dB; the resistor takes 0.468 of port 2's power, what the ports, the open faces and the ports' other modes leave within 0.0012. Before (sharp bends, ±4 mm ports up to h + 5 mm): branch-line split 0.48 dB, isolation −48 dB, match −25 dB; Wilkinson at 4.78, 4.78, 4.74 GHz, isolation −16.5 dB, match −16.2 dB, output match −16.3 dB. Wider ports alone moved the Wilkinson's isolation to −15.1 dB and its best match from 5.24 to 4.87 GHz; the miters then moved its best match to 5.78 GHz and its isolation null from 6.5 to 6.9 GHz, as its sharp outputs' bends, about −17 dB each at 5 GHz by their excess capacitance, no longer reflect | 0.51 / 0.5 dB (branch-line split) | – | 265 | FAIL |
+| c50_compensated | c50's branch-line drawn for 5 GHz from the drawn layout's results: arms lengthened by 0.436 of the crossing arm's width, shunt arms lowered to 47.2 Ω by its 0.51 dB split. **Layout**: boxes meeting at T-junctions, as c50's branch-line; ports' regions ±5.2 mm, up to the air's top | the ideal branch-line at 5 GHz: center within 1.5 %, split within 0.5 dB, 90° ± 2°, match and isolation below −20 dB | center 4.99, 5.00, 4.99 GHz; split 0.00, 0.07, 0.11 dB; 89.7°; isolation −45.3 dB, match −33.4 dB. Before (±4 mm ports): center 5.00, 5.01, 5.00 GHz, split 0.13 dB, isolation −48.8 dB, match −25.8 dB | 0.11 / 0.5 dB (split) | – | 650 | PASS |
 | c51 | Hairpin or edge-coupled filter | cross-solver | – | – | – | – | NO_REFERENCE |
 | c52 | Lossy sphere R 50 mm, εr 41.5, σ 0.97 S/m, 900 MHz | Mie series | Qabs 1.2017 vs 1.1749 (extrapolated 1.1672; 1.2864, 1.2313, 1.2017 per level). Before the fix: 1.222 | +2.3 % / 3 % (was +4.0 %) | 0.89 | 563 | PASS |
 
@@ -304,17 +307,38 @@ a local change.
     so that its charge is the wire's ([design](fdtd-3d.md#straight-thin-wires)).
     A free 150 mm wire's backscatter peaks within 0.3 % at 0°, 30°, 45°
     and half a cell off the lines, 0.4–0.7 % above a moment method's
-    0.930 GHz. **Still open**: ports and elements on a straight wire
-    (step 3), the GPU (step 4), and c30 drawn for C = λ (step 5).
+    0.930 GHz. **Step 3 built**: ports and elements on a straight wire,
+    joined at their grid nodes; a fed straight dipole converges on the
+    moment method's resonance at second order (+1.07 % at 40 cells per
+    wavelength, +0.18 % at 80), alike at 30°. **Still open**: the GPU
+    (step 4) and c30 drawn for C = λ (step 5).
 14. **A staircased thin wire diverges under a plane wave.** Found while
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells
     per wavelength, on the way to −60 dB. The same wire straight does
     not. Not diagnosed yet.
+15. **c50's ports still warn of power by their walls at the finer
+    levels.** With regions ±7 mm around the Wilkinson's lines and up to
+    the air's top, its outputs still have up to 3 % of their power in
+    the outer tenth of their planes at 0.2 mm strips (none at 0.4 mm);
+    the branch-line's, ±5.2 mm at most, 1–2 %. The share is counted over
+    the outer tenth of the plane's nodes, not of its width, so a grid
+    graded fine around the strip reaches further into the air there.
+    Every other case's ports were checked by short runs of their saved
+    projects: none warns. Whether to count by width, or to widen the
+    branch-line's feeds apart, is open.
 
 ## Bugs found and fixed
 
 Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
+
+- **A polygon strip whose sides inside its bounds got no mesh line**
+  (`odezva-solvers-3d`, `fdtd_3d/mod.rs`, with `Outline::straight_edges`
+  in `odezva-core`). The mesher put lines through objects' bounding
+  boxes only, so a polygon sheet's inner sides were staircased: c50's
+  mitered Wilkinson ran 1 GHz high and unconverged. Sides along an axis
+  now get lines. Guarded by
+  `a_polygons_sides_along_the_axes_lie_on_mesh_lines`.
 
 - **A slanted thin wire whose current left charge on the grid**
   (`odezva-solvers-3d`, `fdtd_3d/oblique.rs`, new with issue 13's
@@ -525,9 +549,15 @@ Where a first setup was wrong, here are its value and the corrected one:
   dB only. As drawn, its resistor spans the 2.6 mm between the arms'
   ends, a wire whose partial inductance μ0ℓ/2π (ln(2ℓ/r) − 1), 1.5–2 nH
   for a radius of a quarter to an eighth of the cell, turns the ideal
-  circuit's isolation into −15.5…−18.6 dB at 5 GHz: the run's −16.5 to
-  −17.8 dB lie within, so the Wilkinson is held to that band, not to −20
-  dB. A compensated Wilkinson, its arms folded so the resistor's ends lie
+  circuit's isolation into −15.5…−18.6 dB at 5 GHz: the sharp layout's
+  −16.5 to −17.8 dB lay within, so the Wilkinson was held to that band,
+  not to −20 dB. Mitered (2026-12-23), its center rose to 5.73–5.80 GHz
+  and its isolation there to −18.3…−20.2 dB, past the band's better
+  edge though the inductance's reactance grows with frequency: the cut
+  corners of the outputs' bends face each other across the resistor's
+  gap and change the field there, which the circuit leaves out. The
+  inductance only spoils isolation, so the Wilkinson is now held to no
+  worse than the circuit with it, at its own center. A compensated Wilkinson, its arms folded so the resistor's ends lie
   0.5 mm apart, reached −18.6 dB only, its outputs leaving side by side
   and coupling; it was dropped. c50_compensated draws the branch-line
   from c50's results instead: each arm lengthened by k times the crossing

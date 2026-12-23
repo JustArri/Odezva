@@ -400,9 +400,12 @@ Resolving them would cost cells for nothing.
   where a wire along the axes is a staircase up to √2 longer. It is off
   by default, so a stored project keeps its meaning. Straight wires that
   share an end point join there; one ending on a conductor or an electric
-  face is grounded. The 3D FDTD takes them on the CPU; ports and elements
-  on a straight wire, and joins with wires along the axes, are refused
-  for now ([design](../design/fdtd-3d.md)).
+  face is grounded. A port or element whose end lies on a straight wire
+  joins it there, at the mesh lines the mesher puts through its ends; if
+  both its ends lie on one wire, the wire leaves the stretch between them
+  to it, so a port from `middle` feeds a straight dipole as it does one
+  along the axes. The 3D FDTD takes them on the CPU; joins with wires
+  along the axes are refused for now ([design](../design/fdtd-3d.md)).
 - Ports and elements anchor on a wire: a discrete port from `middle`
   feeds a dipole, and the wire leaves its edge to it.
 - Sheets and wires copy in copy nodes, and take transforms, but are no
