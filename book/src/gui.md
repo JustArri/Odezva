@@ -59,6 +59,10 @@
   - a dispersion table fitted past its limit.
 
   A form keeps only what explains an input or the action just taken.
+
+  Each is one line: the message, cut to fit, and where it is, short
+  ("job 3a525b2c", "3 jobs"). Clicking the line shows the whole message
+  and where it came from; the arrow at its end goes to it.
 - **Selection is shared** between the geometry view and the editors.
 
 ## Editing in the 1D view

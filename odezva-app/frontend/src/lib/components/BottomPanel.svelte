@@ -17,6 +17,9 @@
     import { ui } from '$lib/state/ui.svelte';
     import chevronDown from '@iconify-icons/lucide/chevron-down';
     import chevronUp from '@iconify-icons/lucide/chevron-up';
+    import chevron from '@iconify-icons/lucide/chevron-right';
+    import goIcon from '@iconify-icons/lucide/arrow-up-right';
+    import { SvelteSet } from 'svelte/reactivity';
     import type { Issue, ProjectStore } from '$lib/state/project.svelte';
     import { describeTarget, sectionOf } from '$lib/issues';
     import JobState from './JobState.svelte';
@@ -35,6 +38,12 @@
     let { store }: { store: ProjectStore } = $props();
 
     const projectId = $derived(store.id);
+
+    /** The issue rows shown whole. */
+    const expanded = new SvelteSet<string>();
+
+    /** Where an issue is, short for its line: a job list's setups left out. */
+    const shortWhere = (where: string) => where.replace(/\s*\(.*\)$/, '');
     const jobs = $derived(allJobs().filter((job) => job.project === projectId));
     const shown = $derived(
         shownJobs(
@@ -111,18 +120,43 @@
     }
 </script>
 
-{#snippet row(href: string, isWarning: boolean, where: string, message: string)}
-    <li>
-        <a {href} class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
-            <Icon
-                icon={isWarning ? warning : alert}
-                class={[
-                    'size-3.5 shrink-0 self-center',
-                    isWarning ? 'text-warn' : 'text-danger'
-                ]} />
-            <span class="text-muted shrink-0 text-xs">{where}</span>
-            <span>{message}</span>
-        </a>
+<!-- One line an issue: what, then where, short; a click shows it all. -->
+{#snippet row(key: string, href: string, isWarning: boolean, where: string, message: string)}
+    {@const open = expanded.has(key)}
+    <li class="text-xs">
+        <div class="hover:bg-hover group flex items-center gap-1.5 rounded px-1">
+            <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left"
+                aria-expanded={open}
+                onclick={() => (open ? expanded.delete(key) : expanded.add(key))}>
+                <Icon
+                    icon={chevron}
+                    class={[
+                        'text-muted size-3 shrink-0 transition-transform',
+                        open && 'rotate-90'
+                    ]} />
+                <Icon
+                    icon={isWarning ? warning : alert}
+                    class={['size-3.5 shrink-0', isWarning ? 'text-warn' : 'text-danger']} />
+                <span class={['text-fg/85 min-w-0 flex-1', !open && 'truncate']}>{message}</span>
+                {#if !open}
+                    <span class="text-muted max-w-[35%] shrink-0 truncate">
+                        {shortWhere(where)}
+                    </span>
+                {/if}
+            </button>
+            <a
+                {href}
+                class="text-muted hover:text-fg shrink-0 rounded p-0.5"
+                aria-label="Go to it"
+                title="Go to it">
+                <Icon icon={goIcon} class="size-3.5" />
+            </a>
+        </div>
+        {#if open}
+            <p class="text-muted pb-1.5 pl-[2.6rem]">{where}</p>
+        {/if}
     </li>
 {/snippet}
 
@@ -210,6 +244,7 @@
                     <ul>
                         {#each issues as issue, index (index)}
                             {@render row(
+                                `issue-${index}`,
                                 issueLink(issue),
                                 issue.warning ?? false,
                                 `${ownSetup(issue) ? '' : `${setupName(issue.setup!)}: `}${describeTarget(
@@ -220,7 +255,13 @@
                             )}
                         {/each}
                         {#each warnings as entry, index (index)}
-                            {@render row(entry.href, true, entry.where, entry.message)}
+                            {@render row(
+                                `warning-${index}`,
+                                entry.href,
+                                true,
+                                entry.where,
+                                entry.message
+                            )}
                         {/each}
                     </ul>
                 {/if}
