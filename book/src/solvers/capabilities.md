@@ -27,6 +27,11 @@ several runs share one well, `whole` when one run fills it, which a job
 service then runs alone on its GPU ([job service](../services.md)). CPU
 solvers leave it out.
 
+How many CPU cores its runs keep busy it says in `cores`: `one` for a
+solver on one thread or one that mostly waits on a GPU; left out, all of
+them. A job service runs no more at once than its machine has
+([The queue](../jobs.md#the-queue)).
+
 ## Meshers
 
 A solver that discretizes the structure names its mesher in `mesher`.

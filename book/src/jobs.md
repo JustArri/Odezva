@@ -57,9 +57,45 @@ queued ──▶ running ──▶ finished
 - **Failed** carries the error, such as a material leaving its allowed range
   during the run.
 - **Cancelled** jobs have no results.
+- **Queued** carries nothing; the job's `queue` tells its place.
 
-Jobs run one at a time by default (`--workers` for more), first in, first
-out.
+## The queue
+
+A job service starts its queued jobs by **priority**, higher first, and
+among equal priorities in the order submitted. A job's priority is the
+spec's `priority`, 0 by default; `PUT /api/jobs/{id}/priority` with
+`{ "priority": 5 }` changes it, and a queued job moves behind every
+queued job of its new priority or higher. A running job is never
+stopped for another.
+
+A job starts when a worker is free (`--workers`, one by default) and
+what it needs fits beside the running jobs, so that it slows none of
+them:
+
+- **CPU cores.** A solver says how many its runs keep busy (`cores` in
+  its description): all of them, such as the CPU 2D and 3D FDTD, or one,
+  such as the 1D solvers and the GPU solvers, whose host thread mostly
+  waits. A job of all cores claims all but a quarter of the machine's,
+  so jobs of one core still run beside it; two never run at once.
+- **The GPU.** A job whose runs fill a GPU (`gpu: whole`) waits until
+  its GPU runs nothing; ones that share it (`shared`) run together
+  ([Choosing a GPU](services.md#choosing-a-gpu)).
+- **Memory.** A job waits while the machine's free memory is below a
+  tenth of its memory (at least 1 GiB), and, when free memory is short
+  of three times that, while a job just started still prepares or meshes,
+  up to 30 s, taking its own. With nothing of the service running, a job
+  starts whatever the memory.
+
+A job may start before one queued ahead of it that waits for something
+else: a GPU job passes a CPU job waiting for cores. It never passes one
+that waits for what it needs too, so a job is not passed for good.
+
+While queued, a job's `queue` gives its `position`, 1 for the next to
+start, and what it is `waiting_for`: `worker`, `gpu`, `cores` or
+`memory`. Both change as the queue moves, each change a `job` event. The
+GUI shows them in the jobs list, "queued 2nd, waiting for CPU cores", and
+the job's priority in its details, where it can be changed while the job
+has not ended.
 
 ## Managing jobs
 
@@ -68,6 +104,7 @@ out.
 | `GET /api/jobs` | Every job, newest first; `?project=<id>` for one project's |
 | `GET /api/jobs/{id}` | One job |
 | `POST /api/jobs/{id}/cancel` | A queued job ends at once; a running one at the solver's next check |
+| `PUT /api/jobs/{id}/priority` | Sets the job's priority; a queued job moves in the queue |
 | `POST /api/jobs/{id}/rerun` | A new job from the same spec |
 | `POST /api/jobs/{id}/combine` | A job combining a finished job's runs (below) |
 | `DELETE /api/jobs/{id}` | Deletes the job and its results (cancel a running one first) |

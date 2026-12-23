@@ -1721,8 +1721,10 @@ fn not_found(error: StoreError, id: JobId) -> StoreError {
 }
 
 /// Writes through a temporary file, so a crash never leaves half a file.
+/// Writes `value` to `path` through a temporary file of its own, so that
+/// threads writing one file at once each replace it whole.
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), StoreError> {
-    let temporary = path.with_extension("json.tmp");
+    let temporary = path.with_extension(format!("{}.json.tmp", uuid::Uuid::new_v4().simple()));
     let mut file = BufWriter::new(File::create(&temporary)?);
     serde_json::to_writer(&mut file, value)?;
     file.flush()?;

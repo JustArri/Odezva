@@ -210,6 +210,7 @@ impl Solver for Fdtd3d {
             .concat(),
             mesher: Some(MESHER.into()),
             gpu: crate::data::capability::GpuUse::None,
+            cores: crate::data::capability::CoreUse::All,
         }
     }
 
@@ -257,6 +258,8 @@ impl Solver for Fdtd3dGpu {
         // A run of a few hundred thousand cells keeps an RTX 3090 busy:
         // four runs sharing it took 48 s each where one alone took 29 s.
         info.gpu = crate::data::capability::GpuUse::Whole;
+        // Its host thread mostly waits on the GPU.
+        info.cores = crate::data::capability::CoreUse::One;
         info
     }
 

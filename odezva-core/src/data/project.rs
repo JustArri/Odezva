@@ -3201,6 +3201,7 @@ mod tests {
             band: None,
             values: Some(vec![value("w", "1.5")]),
             mesh_lines: None,
+            priority: 0,
         };
 
         // As if `w` were edited, `h` following it; the snapshot unchanged.
@@ -7872,6 +7873,7 @@ mod tests {
                 value: "111 111".into(),
             }]),
             mesh_lines: None,
+            priority: 0,
         };
         assert_eq!(spec.build_model().copies[0].copies.len(), 6);
         spec.values.as_mut().unwrap()[0].value = "11".into();

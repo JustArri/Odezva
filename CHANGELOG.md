@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - job priorities, and job services that start a queued job only when its CPU cores, GPU and memory are free, showing its place in the queue and what it waits for
  - a design proposal for compressing recordings
  - a 3D view of 3D field monitors, with cutting planes normal to each axis inside the volume and its objects
  - folders for saved projects, and each project's creation and last-saved dates, sortable in the list

@@ -20,6 +20,8 @@ import type {
     JobSpec,
     Phase,
     PointSplit,
+    QueuePlace,
+    QueueWait,
     Progress,
     SplitBy,
     Study,
@@ -439,6 +441,35 @@ export async function portModesSetup(
 
 export async function cancelJob(id: JobId) {
     await api.cancelJob(id);
+}
+
+/** Sets a job's priority: a queued one moves in its service's queue. */
+export async function setJobPriority(id: JobId, priority: number): Promise<Job> {
+    return ok(await api.setPriority(id, { priority })).data;
+}
+
+/** What a queued job waits for, as a phrase after "waiting for". */
+export const queueWaitLabels: Record<QueueWait, string> = {
+    worker: 'a free worker',
+    gpu: 'the GPU',
+    cores: 'CPU cores',
+    memory: 'free memory'
+};
+
+/** 1st, 2nd, 3rd, 4th, …, 11th, 12th, 13th, 21st. */
+export function ordinal(n: number): string {
+    const teen = n % 100 >= 11 && n % 100 <= 13;
+    const suffix = teen ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] ?? 'th');
+    return `${n}${suffix}`;
+}
+
+/** A queued job's place, "2nd in the queue, waiting for the GPU", or null. */
+export function queueText(queue: QueuePlace | null | undefined): string | null {
+    if (!queue) return null;
+    const place = `${ordinal(queue.position)} in the queue`;
+    return queue.waiting_for
+        ? `${place}, waiting for ${queueWaitLabels[queue.waiting_for]}`
+        : place;
 }
 
 /** Runs a job's snapshot again, on the job service that has it. */

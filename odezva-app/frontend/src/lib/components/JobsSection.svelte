@@ -1,6 +1,7 @@
 <script lang="ts">
     import { pointLabel } from '$lib/units';
     import { terminalLabel } from '$lib/excitations';
+    import DragNumber from './DragNumber.svelte';
     import Icon from '@iconify/svelte';
     import square from '@iconify-icons/lucide/square';
     import rotate from '@iconify-icons/lucide/rotate-ccw';
@@ -15,6 +16,8 @@
     import type { Job, ResultsArrayRef, Terminal } from '$lib/generated/runtime/models';
     import {
         cancelJob,
+        queueText,
+        setJobPriority,
         combineJob,
         deleteJob,
         isActive,
@@ -465,7 +468,9 @@
                                     {/if}
                                 </div>
                             </td>
-                            <td class="px-2 py-1.5"><JobState state={job.state} compact /></td>
+                            <td class="px-2 py-1.5">
+                                <JobState state={job.state} queue={job.queue} compact />
+                            </td>
                             <td
                                 class="text-muted truncate px-2 py-1.5 text-xs whitespace-nowrap"
                                 title={formatDateTime(job.submitted_at)}>
@@ -550,10 +555,29 @@
                     </p>
                 {:else if state.type === 'failed'}
                     <p class="text-danger whitespace-pre-line">{state.error}</p>
+                {:else if state.type === 'queued' && job.queue}
+                    <p>{queueText(job.queue)}</p>
                 {/if}
                 <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-xs">
                     <dt class="text-muted">Job service</dt>
                     <dd>{jobServiceName(job)}</dd>
+                    {#if isActive(job) && !job.part_of}
+                        <dt class="text-muted self-center">Priority</dt>
+                        <dd>
+                            <DragNumber
+                                label="Priority"
+                                title="Where the job goes in its service's queue: higher first, and among equal priorities in the order submitted. A running job is not stopped for another. Drag, click to type, or scroll"
+                                min={-100}
+                                max={100}
+                                narrow
+                                value={job.priority ?? 0}
+                                onchange={(priority) =>
+                                    act(() => setJobPriority(job.id, priority))} />
+                        </dd>
+                    {:else if job.priority}
+                        <dt class="text-muted">Priority</dt>
+                        <dd class="tabular-nums">{job.priority}</dd>
+                    {/if}
                     <dt class="text-muted">Queued</dt>
                     <dd class="font-mono text-xs">{formatDateTime(job.submitted_at)}</dd>
                     {#if 'started_at' in state}
