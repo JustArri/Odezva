@@ -47,6 +47,7 @@
     import AdaptationView from './AdaptationView.svelte';
     import StudyView from './StudyView.svelte';
     import ExpandJob from './ExpandJob.svelte';
+    import Help from './Help.svelte';
     import { SvelteSet } from 'svelte/reactivity';
 
     let { store }: { store: ProjectStore } = $props();
@@ -299,7 +300,26 @@
     <div class="grid min-w-0 flex-1 content-start gap-4 overflow-auto p-5">
         <!-- Fixed height, so the selection's buttons appear without a shift. -->
         <div class="flex h-7 items-center gap-3">
-            <h2 class="text-base font-semibold">Jobs</h2>
+            <div class="flex items-center gap-1.5">
+                <h2 class="text-base font-semibold">Jobs</h2>
+                <Help title="Jobs">
+                    <p>A job runs a setup on a snapshot of the project taken when it was queued.</p>
+                    <p>
+                        A job is <b>outdated</b>
+                        once the project has changed since:
+                    </p>
+                    <ul>
+                        <li>
+                            <b>Rerun</b>
+                            repeats the same snapshot.
+                        </li>
+                        <li>
+                            <b>Run again</b>
+                            runs the project as it is now.
+                        </li>
+                    </ul>
+                </Help>
+            </div>
             <span class="label">
                 {jobs.length}
                 {jobs.length === 1 ? 'job' : 'jobs'}{jobs.filter(isActive).length
@@ -331,15 +351,6 @@
                 </div>
             {/if}
         </div>
-        <p class="text-muted max-w-3xl">
-            A job runs a setup on a snapshot of the project taken when it was queued. A job is
-            <em>outdated</em>
-            once the project has changed since:
-            <em>Rerun</em>
-            repeats the same snapshot,
-            <em>Run again</em>
-            runs the project as it is now.
-        </p>
         {#if error}
             <p class="text-danger text-xs">{error}</p>
         {/if}
@@ -682,11 +693,16 @@
                             event.preventDefault();
                             combine(job);
                         }}>
-                        <h4 class="eyebrow">Combine runs</h4>
-                        <p class="text-muted text-xs">
-                            Each run scaled and delayed, then summed, as if the terminals had been
-                            driven together. Needs a linear, time-invariant structure.
-                        </p>
+                        <div class="flex items-center gap-1.5">
+                            <h4 class="eyebrow">Combine runs</h4>
+                            <Help title="Combine runs">
+                                <p>
+                                    Each run scaled and delayed, then summed, as if the terminals
+                                    had been driven together.
+                                </p>
+                                <p>Needs a linear, time-invariant structure.</p>
+                            </Help>
+                        </div>
                         <table class="text-xs">
                             <thead class="text-muted text-left">
                                 <tr>

@@ -39,6 +39,7 @@
     import DispersionTerms from './DispersionTerms.svelte';
     import DispersionTableEditor from './DispersionTableEditor.svelte';
     import MaterialResponse from './MaterialResponse.svelte';
+    import Help from './Help.svelte';
     import { constant } from '$lib/geometry';
     import { formatNumber, frequencyUnits, unitOf } from '$lib/units';
 
@@ -88,6 +89,12 @@
     }
 
     type KindType = MaterialInfo['kind']['type'];
+
+    const kindNames: Record<KindType, string> = {
+        normal: 'Dielectric / magnetic',
+        lossy_metal: 'Lossy metal',
+        pec: 'Perfect electric conductor'
+    };
 
     async function setType(target: MaterialInfo, type: KindType) {
         error = null;
@@ -169,7 +176,10 @@
             table: 'dispersion_table',
             tableTitle: 'Dispersion table',
             symbol: 'ε',
-            text: 'Dielectric loss as a datasheet gives it: tan δ at one frequency, held nearly constant three decades either side of it by the Djordjevic–Sarkar model. Both are constants, εr must be too, and electric dispersion terms cannot be added alongside.'
+            text: [
+                'Dielectric loss as a datasheet gives it: tan δ at one frequency, held nearly constant three decades either side of it by the Djordjevic–Sarkar model.',
+                'Both are constants, εr must be too, and electric dispersion terms cannot be added alongside.'
+            ]
         },
         {
             loss: 'magnetic_loss_tangent',
@@ -180,7 +190,10 @@
             table: 'magnetic_dispersion_table',
             tableTitle: 'Magnetic dispersion table',
             symbol: 'μ',
-            text: 'Magnetic loss the same way, tan δμ at one frequency, as for ferrites and absorbers. Both are constants, μr must be too, and magnetic dispersion terms cannot be added alongside.'
+            text: [
+                'Magnetic loss the same way as dielectric loss, tan δμ at one frequency, as for ferrites and absorbers.',
+                'Both are constants, μr must be too, and magnetic dispersion terms cannot be added alongside.'
+            ]
         }
     ] as const;
 
@@ -260,6 +273,35 @@
     ] as const);
 </script>
 
+{#snippet kindHelp(type: KindType)}
+    {#if type === 'pec'}
+        <p>A perfect electric conductor: the tangential electric field is zero inside it.</p>
+    {:else if type === 'lossy_metal'}
+        <!-- prettier-ignore -->
+        <p>
+            A good conductor seen through its surface impedance <code>Zs = √(jωμ/σ)</code>.
+        </p>
+        <ul>
+            <li>
+                The field inside is not solved, so the metal needs no mesh, but it must be thicker
+                than a few skin depths.
+            </li>
+            <li>Both values are constants.</li>
+        </ul>
+    {:else}
+        <ul>
+            <!-- prettier-ignore -->
+            <li>
+                Properties may vary with <code>$t</code>
+                and
+                <code>$z</code>.
+            </li>
+            <li>With dispersion terms, εr and μr are the values at infinite frequency.</li>
+            <li>With a loss tangent, they are the values at its frequency.</li>
+        </ul>
+    {/if}
+{/snippet}
+
 <div class="flex h-full min-h-0">
     <EntityList
         title="Materials"
@@ -307,7 +349,12 @@
                     </div>
                     {#if !target.builtin}
                         <label class="flex flex-col gap-1">
-                            <span class="label">Type</span>
+                            <span class="label flex items-center gap-1">
+                                Type
+                                <Help title={kindNames[target.kind.type]}>
+                                    {@render kindHelp(target.kind.type)}
+                                </Help>
+                            </span>
                             <select
                                 class="control"
                                 value={target.kind.type}
@@ -338,24 +385,19 @@
                 {/if}
 
                 {#if target.builtin}
-                    <p class="text-muted">
+                    <p class="text-muted flex items-center gap-1">
                         A built-in material: only its name and color can change.
+                        {#if target.kind.type !== 'normal'}
+                            <Help title={kindNames[target.kind.type]}>
+                                {@render kindHelp(target.kind.type)}
+                            </Help>
+                        {/if}
                     </p>
                 {/if}
 
-                {#if target.kind.type === 'pec'}
-                    <p class="text-muted">
-                        A perfect electric conductor: the tangential electric field is zero inside
-                        it.
-                    </p>
-                {:else if target.kind.type === 'lossy_metal'}
+                {#if target.kind.type === 'lossy_metal'}
                     {@const metal = target.kind}
                     <section class="grid gap-3">
-                        <p class="text-muted">
-                            A good conductor seen through its surface impedance Zs = √(jωμ/σ): the
-                            field inside is not solved, so the metal needs no mesh, but it must be
-                            thicker than a few skin depths. Both values are constants.
-                        </p>
                         <div class="grid grid-cols-2 gap-3">
                             <ExprInput
                                 label="Conductivity σ"
@@ -381,16 +423,9 @@
                                     })} />
                         </div>
                     </section>
-                {:else if !target.builtin}
+                {:else if target.kind.type === 'normal' && !target.builtin}
                     {@const kind = target.kind}
                     <section class="grid gap-3">
-                        <p class="text-muted">
-                            Properties may vary with <code class="font-mono">$t</code>
-                            and
-                            <code class="font-mono">$z</code>
-                            . With dispersion terms, εr and μr are the values at infinite frequency;
-                            with a loss tangent, the value at its frequency.
-                        </p>
                         <div class="grid grid-cols-2 gap-3">
                             {#each properties as property (property.key)}
                                 <ExprInput
@@ -413,16 +448,27 @@
                                 onchange={(event) =>
                                     setAnisotropic(target, event.currentTarget.checked)} />
                             <span class="eyebrow">Anisotropic</span>
+                            <Help title="Anisotropic">
+                                <p>
+                                    Values along the coordinate axes, for a crystal aligned with
+                                    them: a diagonal tensor. Each one left unset is the isotropic
+                                    value.
+                                </p>
+                                <ul>
+                                    <li>
+                                        E along an axis sees that axis's εr and σ; H along it, its
+                                        μr and σm.
+                                    </li>
+                                    <li>
+                                        In 1D along z, a wave sees x and y, so z only matters to
+                                        solvers in more dimensions.
+                                    </li>
+                                    <li>Dispersion terms and loss tangents stay isotropic.</li>
+                                </ul>
+                            </Help>
                         </label>
                         {#if kind.anisotropy}
                             {@const anisotropy = kind.anisotropy}
-                            <p class="text-muted">
-                                Values along the coordinate axes, for a crystal aligned with them: a
-                                diagonal tensor. Each one left unset is the value above. E along an
-                                axis sees that axis's εr and σ; H along it, its μr and σm. In 1D
-                                along z, a wave sees x and y, so z only matters to solvers in more
-                                dimensions. Dispersion terms and loss tangents stay isotropic.
-                            </p>
                             <div class="grid grid-cols-3 gap-3">
                                 {#each properties as property (property.key)}
                                     {#each axes as axis (axis)}
@@ -453,15 +499,23 @@
                                 onchange={(event) =>
                                     setNonlinear(target, event.currentTarget.checked)} />
                             <span class="eyebrow">Nonlinear</span>
+                            <Help title="Nonlinear">
+                                <p>
+                                    D gains <code>ε₀(χ⁽²⁾E² + χ⁽³⁾E³)</code>
+                                    along E, instantly: harmonics, self-phase modulation, a field-dependent
+                                    index.
+                                </p>
+                                <ul>
+                                    <li>Both are constants in SI.</li>
+                                    <li>
+                                        Runs with it are nonlinear, so they cannot be combined, and
+                                        an energy balance holds only over the whole run.
+                                    </li>
+                                </ul>
+                            </Help>
                         </label>
                         {#if kind.nonlinear}
                             {@const nonlinear = kind.nonlinear}
-                            <p class="text-muted">
-                                D gains ε₀(χ⁽²⁾E² + χ⁽³⁾E³) along E, instantly: harmonics,
-                                self-phase modulation, a field-dependent index. Both are constants
-                                in SI. Runs with it are nonlinear, so they cannot be combined, and
-                                an energy balance holds only over the whole run.
-                            </p>
                             <div class="grid grid-cols-2 gap-3">
                                 {#each nonlinearTerms as term (term.key)}
                                     <OptionalExpr
@@ -488,16 +542,30 @@
                                 onchange={(event) =>
                                     setFerrite(target, event.currentTarget.checked)} />
                             <span class="eyebrow">Ferrite</span>
+                            <Help title="Ferrite">
+                                <p>
+                                    Saturated by a static field along the bias: across it, the
+                                    Polder tensor; along it, μr.
+                                </p>
+                                <ul>
+                                    <li>
+                                        <code>f₀ = γμ₀H₀/2π</code>
+                                        is about 2.8 MHz per oersted of the field inside.
+                                    </li>
+                                    <li>
+                                        <code>f_m = γμ₀M_s/2π</code>
+                                        is 2.8 MHz per gauss of 4πM_s.
+                                    </li>
+                                    <li>α is Gilbert's damping.</li>
+                                </ul>
+                                <p>
+                                    All constants; 3D only, and μr must be constant with no other
+                                    magnetic dispersion.
+                                </p>
+                            </Help>
                         </label>
                         {#if kind.ferrite}
                             {@const ferrite = kind.ferrite}
-                            <p class="text-muted">
-                                Saturated by a static field along the bias: across it, the Polder
-                                tensor; along it, μr. f₀ = γμ₀H₀/2π is about 2.8 MHz per oersted of
-                                the field inside, f_m = γμ₀M_s/2π 2.8 MHz per gauss of 4πM_s, and α
-                                Gilbert's damping. All constants; 3D only, and μr must be constant
-                                with no other magnetic dispersion.
-                            </p>
                             <div class="grid grid-cols-3 gap-3">
                                 {#each axes as axis (axis)}
                                     <ExprInput
@@ -568,9 +636,13 @@
                                                 event.currentTarget.checked
                                             )} />
                                     <span class="eyebrow">{side.title}</span>
+                                    <Help title={side.title}>
+                                        {#each side.text as paragraph (paragraph)}
+                                            <p>{paragraph}</p>
+                                        {/each}
+                                    </Help>
                                 </label>
                                 {#if loss}
-                                    <p class="text-muted">{side.text}</p>
                                     <div class="grid grid-cols-2 gap-3">
                                         <ExprInput
                                             label="Loss tangent tan δ"
@@ -611,25 +683,34 @@
                 {/if}
 
                 <section class="grid gap-3">
-                    <h3 class="eyebrow">Preview color</h3>
-                    <p class="text-muted">
-                        How views draw the material. Solvers never read it. A parametrized color is
-                        written in a color model as expressions, which may vary with
-                        <code class="font-mono">$t</code>
-                        and
-                        <code class="font-mono">$z</code>
-                        like the properties, and with the material's own
-                        <code class="font-mono">$eps_r</code>
-                        ,
-                        <code class="font-mono">$mu_r</code>
-                        ,
-                        <code class="font-mono">$sigma</code>
-                        and
-                        <code class="font-mono">$sigma_m</code>
-                        in project units, to show how the material behaves: channels from 0 to 1, clamped,
-                        hue in degrees, wrapping. The geometry view and results draw it as sampled by
-                        the last model update.
-                    </p>
+                    <div class="flex items-center gap-1.5">
+                        <h3 class="eyebrow">Preview color</h3>
+                        <Help title="Preview color">
+                            <p>How views draw the material. Solvers never read it.</p>
+                            <!-- prettier-ignore -->
+                            <p>
+                                A parametrized color is written in a color model as expressions,
+                                which may vary with <code>$t</code>
+                                and
+                                <code>$z</code>
+                                like the properties, and with the material's own
+                                <code>$eps_r</code>,
+                                <code>$mu_r</code>,
+                                <code>$sigma</code>
+                                and
+                                <code>$sigma_m</code>
+                                in project units, to show how the material behaves:
+                            </p>
+                            <ul>
+                                <li>channels from 0 to 1, clamped;</li>
+                                <li>hue in degrees, wrapping.</li>
+                            </ul>
+                            <p>
+                                The geometry view and results draw it as sampled by the last model
+                                update.
+                            </p>
+                        </Help>
+                    </div>
                     <div class="flex flex-wrap items-end gap-3">
                         <label class="flex flex-col gap-1">
                             <span class="label">Color</span>

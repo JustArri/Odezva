@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import * as api from '$lib/generated/runtime/api';
     import { errorMessage, ok } from '$lib/api/fetch';
     import type { FieldData } from '$lib/generated/editor/models';
@@ -111,11 +112,16 @@
 </script>
 
 <section class="grid gap-3">
-    <h3 class="eyebrow">Import from a job</h3>
-    <p class="text-muted">
-        Pick a finished job and the probes that recorded E and H at the plane: the tangential
-        components it lacks are zero. H is moved onto the times of E.
-    </p>
+    <div class="flex items-center gap-1">
+        <h3 class="eyebrow">Import from a job</h3>
+        <Help title="Import from a job">
+            <p>
+                Pick a finished job and the probes that recorded E and H at the plane: the
+                tangential components it lacks are zero.
+            </p>
+            <p>H is moved onto the times of E.</p>
+        </Help>
+    </div>
     <select
         class="control"
         aria-label="Job to import from"

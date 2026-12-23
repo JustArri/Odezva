@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
@@ -81,24 +82,45 @@
 </script>
 
 <section class="grid gap-2">
-    <button
-        type="button"
-        class="eyebrow flex items-center gap-2 text-left"
-        aria-expanded={shown}
-        onclick={() => (open = !shown)}>
-        <span>{shown ? '▾' : '▸'} Mesh rules</span>
-        {#if written.length}
-            <span class="text-muted normal-case">{written.length}</span>
-        {/if}
-    </button>
+    <div class="flex items-center gap-1.5">
+        <button
+            type="button"
+            class="eyebrow flex items-center gap-2 text-left"
+            aria-expanded={shown}
+            onclick={() => (open = !shown)}>
+            <span>{shown ? '▾' : '▸'} Mesh rules</span>
+            {#if written.length}
+                <span class="text-muted normal-case">{written.length}</span>
+            {/if}
+        </button>
+        <Help title="Mesh rules">
+            <p>Finer cells over chosen geometry.</p>
+            <ul>
+                <li>
+                    A <b>step</b>
+                    is the largest cell over each chosen part's box.
+                </li>
+                <li>
+                    <b>Cells across</b>
+                    sets at least that many across it.
+                </li>
+                <li>
+                    An <b>edge step</b>
+                    refines around its faces.
+                </li>
+                <li>
+                    The <b>buffer</b>
+                    is how many refined cells reach out around them (3 when empty).
+                </li>
+                <li>
+                    <b>Ignore</b>
+                    keeps the part from placing mesh lines of its own.
+                </li>
+            </ul>
+            <p>Where rules and settings overlap, the finest cell wins.</p>
+        </Help>
+    </div>
     {#if shown}
-        <p class="text-muted text-xs">
-            Finer cells over chosen geometry. A step is the largest cell over each chosen part's
-            box; cells across sets at least that many across it; an edge step refines around its
-            faces; the buffer is how many refined cells reach out around them (3 when empty). Ignore
-            keeps the part from placing mesh lines of its own. Where rules and settings overlap, the
-            finest cell wins.
-        </p>
         {#each written as rule, index (index)}
             {@const info = rules[index]}
             <div class="border-line grid gap-3 rounded-md border p-3">

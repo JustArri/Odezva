@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import type { NodeRef, PlacingPatch } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
     import { nodeChoices } from '$lib/anchors';
@@ -30,7 +31,17 @@
 
 <div class="grid gap-1">
     <label class="grid gap-1 text-xs">
-        <span class="text-muted">In node</span>
+        <span class="text-muted flex items-center gap-1">
+            In node
+            <Help title="In node">
+                <p>In a node, its points are in the node's frame:</p>
+                <ul>
+                    <li>it moves and turns with it,</li>
+                    <li>is left out with it,</li>
+                    <li>and goes when the node is deleted with its contents.</li>
+                </ul>
+            </Help>
+        </span>
         <select
             class="input"
             value={typeof parent === 'number' ? String(parent) : ''}
@@ -41,10 +52,6 @@
             {/each}
         </select>
     </label>
-    <p class="text-muted text-xs">
-        In a node, its points are in the node's frame: it moves and turns with it, is left out with
-        it, and goes when the node is deleted with its contents.
-    </p>
     {#if error}
         <p class="text-danger text-xs">{error}</p>
     {/if}

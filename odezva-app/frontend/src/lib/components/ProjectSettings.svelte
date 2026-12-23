@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { Units } from '$lib/generated/editor/models';
@@ -47,12 +48,17 @@
 
 <div class="grid max-w-2xl gap-8 p-6">
     <section>
-        <h2 class="text-base font-semibold">Units</h2>
-        <p class="text-muted mt-1">
-            Expressions are written in these units. Changing a unit rewrites every field to keep its
-            value: numbers are converted, and an expression gets a factor around it. Without that,
-            the expressions stay as written and their meaning changes.
-        </p>
+        <div class="flex items-center gap-1.5">
+            <h2 class="text-base font-semibold">Units</h2>
+            <Help title="Units">
+                <p>Expressions are written in these units.</p>
+                <p>
+                    Changing a unit rewrites every field to keep its value: numbers are converted,
+                    and an expression gets a factor around it. Without that, the expressions stay as
+                    written and their meaning changes.
+                </p>
+            </Help>
+        </div>
         <label class="mt-3 flex items-center gap-2">
             <input type="checkbox" bind:checked={keepValues} />
             <span>Keep values when a unit changes</span>
@@ -84,12 +90,18 @@
     </section>
 
     <section>
-        <h2 class="text-base font-semibold">Frequencies of interest</h2>
-        <p class="text-muted mt-1">
-            Where you want answers: S-parameters and spectra span it, and the mesh is fine enough
-            for it. The built-in Gaussian covers it; signals that do not are warned about. Both ends
-            must be constant.
-        </p>
+        <div class="flex items-center gap-1.5">
+            <h2 class="text-base font-semibold">Frequencies of interest</h2>
+            <Help title="Frequencies of interest">
+                <p>Where you want answers:</p>
+                <ul>
+                    <li>S-parameters and spectra span it;</li>
+                    <li>the mesh is fine enough for it;</li>
+                    <li>the built-in Gaussian covers it; signals that do not are warned about.</li>
+                </ul>
+                <p>Both ends must be constant.</p>
+            </Help>
+        </div>
         <div class="mt-3 grid grid-cols-2 gap-3">
             <ExprInput
                 label="From"

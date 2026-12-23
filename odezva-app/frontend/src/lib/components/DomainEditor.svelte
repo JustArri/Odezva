@@ -12,6 +12,7 @@
     import { lengthUnits, formatNumber } from '$lib/units';
     import { cssColor } from '$lib/materials';
     import ExprInput from './ExprInput.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -131,15 +132,22 @@
     <div class={formPane(canvas())} style:width={formWidth(canvas())}>
         <div class="grid max-w-3xl gap-8 p-6">
             <section>
-                <h2 class="text-base font-semibold">Domain</h2>
-                <p class="text-muted mt-1">
-                    {solid
-                        ? '3D in x, y and z.'
-                        : flat
-                          ? '2D in the x–z plane, uniform along y.'
-                          : '1D along z.'} The domain spans the geometry plus the padding on each side;
-                    the background fills everything the objects leave.
-                </p>
+                <div class="flex items-center gap-1.5">
+                    <h2 class="text-base font-semibold">Domain</h2>
+                    <Help title="Domain">
+                        <p>
+                            {solid
+                                ? '3D in x, y and z.'
+                                : flat
+                                  ? '2D in the x–z plane, uniform along y.'
+                                  : '1D along z.'}
+                        </p>
+                        <p>
+                            The domain spans the geometry plus the padding on each side; the
+                            background fills everything the objects leave.
+                        </p>
+                    </Help>
+                </div>
                 {#if rows}
                     <table class="mt-3 w-fit text-xs tabular-nums">
                         <thead>

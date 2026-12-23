@@ -2,11 +2,11 @@
     import * as edits from '$lib/edits';
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
-    import help from '@iconify-icons/lucide/circle-help';
     import { errorMessage } from '$lib/api/fetch';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import type { Symmetry } from '$lib/generated/editor/models';
     import MaskCard, { parseSize, symmetries } from './MaskCard.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -38,11 +38,17 @@
 <div class="flex max-w-5xl flex-col gap-3">
     <div class="flex items-center gap-3">
         <span class="label">{masks.length} {masks.length === 1 ? 'mask' : 'masks'}</span>
-        <span
-            class="text-faint hover:text-fg flex items-center"
-            title="A grid of cell states an array node reads: a copy in state 0 is left out, and $m gives each copy's state to its contents. Sweeps list masks by their value; optimizations search them. Click a cell to step its state; pale cells follow another by symmetry.">
-            <Icon icon={help} class="size-3.5" />
-        </span>
+        <Help title="Masks">
+            <p>
+                A grid of cell states an array node reads: a copy in state 0 is left out, and
+                <code>$m</code>
+                gives each copy's state to its contents.
+            </p>
+            <ul>
+                <li>Sweeps list masks by their value; optimizations search them.</li>
+                <li>Click a cell to step its state; pale cells follow another by symmetry.</li>
+            </ul>
+        </Help>
     </div>
     {#each masks as mask (mask.id)}
         <MaskCard {store} {mask} />

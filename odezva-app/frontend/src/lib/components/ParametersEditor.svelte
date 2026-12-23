@@ -4,12 +4,12 @@
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
     import search from '@iconify-icons/lucide/search';
-    import help from '@iconify-icons/lucide/circle-help';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -80,11 +80,15 @@
                 · <span class="text-danger">{errors} with errors</span>
             {/if}
         </span>
-        <span
-            class="text-faint hover:text-fg flex items-center"
-            title="Plain numbers without units: a field that uses one reads it in that field's unit. Renaming a parameter rewrites the expressions that use it.">
-            <Icon icon={help} class="size-3.5" />
-        </span>
+        <Help title="Parameters">
+            <ul>
+                <li>
+                    Plain numbers without units: a field that uses one reads it in that field's
+                    unit.
+                </li>
+                <li>Renaming a parameter rewrites the expressions that use it.</li>
+            </ul>
+        </Help>
         <label class="control-box ml-auto flex h-7 w-56 shrink-0 items-center gap-1.5 px-2">
             <Icon icon={search} class="text-faint size-3.5" />
             <input

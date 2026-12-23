@@ -38,6 +38,7 @@
     import Placement from './Placement.svelte';
     import UnitSymbol from './UnitSymbol.svelte';
     import TextCell from './TextCell.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -207,6 +208,17 @@
     /** An element waiting for its Touchstone file before it becomes a block. */
     let pending = $state<number | null>(null);
 
+    const shownKind = (target: ElementInfo): Kind =>
+        pending === target.id ? 'touchstone' : kindOf(target);
+
+    const kindLabels: Record<Kind, string> = {
+        parallel: 'Parallel RLC',
+        series: 'Series RLC',
+        diode: 'Diode',
+        touchstone: 'Touchstone block',
+        netlist: 'Circuit'
+    };
+
     const kindOf = (target: ElementInfo): Kind =>
         pending === target.id
             ? 'touchstone'
@@ -329,6 +341,53 @@
     }
 </script>
 
+{#snippet kindHelp(kind: Kind)}
+    {#if kind === 'series'}
+        <p>Z = R + jωL + 1/(jωC); a part without a value is a short.</p>
+    {:else if kind === 'parallel'}
+        <p>Y = 1/R + 1/(jωL) + jωC; a part without a value is open.</p>
+    {/if}
+    {#if kind === 'series' || kind === 'parallel'}
+        <ul>
+            <li>At least one part needs a value, and every value must stay positive.</li>
+            <li>Values may vary in time with $t, as switches and varactors do.</li>
+        </ul>
+    {:else if kind === 'touchstone'}
+        <p>
+            A one-port from a Touchstone file (.s1p, .y1p or .z1p, version 1 or 2.0): its S, Y or Z
+            at frequencies, fitted by vector fitting to an admittance Y = G + jωC + Σ r/(jω − p)
+            that never gives energy.
+        </p>
+        <ul>
+            <li>
+                The lowest order whose RMS error in S is within the limit is used, up to the maximum
+                order.
+            </li>
+            <li>In 1D the block is a sheet with that admittance per square, J = Y E.</li>
+            <li>
+                A short circuit cannot be fitted, and outside the file's frequencies the fit is an
+                extrapolation.
+            </li>
+        </ul>
+    {:else if kind === 'netlist'}
+        <!-- prettier-ignore -->
+        <p>
+            A netlist between pin <code>1</code>
+            and ground
+            <code>0</code>, as in SPICE: currents flow through a component from its first node to its second.
+        </p>
+        <p>
+            In 1D the element is a square array of the circuit of the given pitch: each sees V₁ − V₀
+            = E·pitch along the direction and carries J·pitch.
+        </p>
+        <p>
+            A run starts from the circuit's DC operating point with the pin shorted, as the field is
+            at rest, so a bias network holds its bias from the start; the energy balance counts what
+            the field adds to it.
+        </p>
+    {/if}
+{/snippet}
+
 <div class="flex h-full min-h-0">
     <EntityList
         title="Elements"
@@ -372,7 +431,14 @@
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Kind</span>
+                        <span class="label flex items-center gap-1">
+                            Kind
+                            {#if shownKind(target) !== 'diode'}
+                                <Help title={kindLabels[shownKind(target)]}>
+                                    {@render kindHelp(shownKind(target))}
+                                </Help>
+                            {/if}
+                        </span>
                         <select
                             class="control"
                             value={kindOf(target)}
@@ -400,7 +466,19 @@
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
                 <section class="grid gap-2">
-                    <h3 class="font-semibold">Position</h3>
+                    <div class="flex items-center gap-1.5">
+                        <h3 class="font-semibold">Position</h3>
+                        {#if dimension === 'one'}
+                            <Help title="Position">
+                                <p>Constant, and strictly inside the domain.</p>
+                                <p>
+                                    In 1D an element is a sheet across the domain at z: RLC values
+                                    or a one-port's admittance per square, or an array of diodes or
+                                    circuits.
+                                </p>
+                            </Help>
+                        {/if}
+                    </div>
                     <Placement
                         {dimension}
                         unit={units.length}
@@ -411,13 +489,6 @@
                         parent={target.parent}
                         gap={target.gap}
                         commitPlacing={(placing) => patch(target.id, placing)} />
-                    {#if dimension === 'one'}
-                        <p class="text-muted text-xs">
-                            Constant, and strictly inside the domain. In 1D an element is a sheet
-                            across the domain at z: RLC values or a one-port's admittance per
-                            square, or an array of diodes or circuits.
-                        </p>
-                    {/if}
                 </section>
                 {#if pending === target.id || target.circuit.type === 'touchstone'}
                     {@const block = target.circuit.type === 'touchstone' ? target.circuit : null}
@@ -426,15 +497,6 @@
                     )?.block_fit}
                     <section class="grid gap-2">
                         <h3 class="font-semibold">Touchstone block</h3>
-                        <p class="text-muted text-xs">
-                            A one-port from a Touchstone file (.s1p, .y1p or .z1p, version 1 or
-                            2.0): its S, Y or Z at frequencies, fitted by vector fitting to an
-                            admittance Y = G + jωC + Σ r/(jω − p) that never gives energy. The
-                            lowest order whose RMS error in S is within the limit is used, up to the
-                            maximum order. In 1D the block is a sheet with that admittance per
-                            square, J = Y E. A short circuit cannot be fitted, and outside the
-                            file's frequencies the fit is an extrapolation.
-                        </p>
                         <div class="flex flex-wrap items-center gap-3">
                             <label class="btn btn-secondary cursor-pointer">
                                 {block ? 'Load another file…' : 'Load file…'}
@@ -529,7 +591,22 @@
                     {@const circuit = target.circuit}
                     {@const bias = circuit.bias}
                     <section class="grid gap-2">
-                        <h3 class="font-semibold">Diode</h3>
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="font-semibold">Diode</h3>
+                            <Help title="Diode">
+                                <p>
+                                    Forward current flows along the direction, from +x towards +y.
+                                </p>
+                                <p>
+                                    In 1D the sheet is a square array of diodes, one per pitch²:
+                                    each sees E·pitch and carries J·pitch.
+                                </p>
+                                <p>
+                                    A run polarized along the direction drives them; across it they
+                                    are not there; at another angle the run fails.
+                                </p>
+                            </Help>
+                        </div>
                         <div class="grid grid-cols-2 gap-3">
                             <ExprInput
                                 label="Direction"
@@ -544,15 +621,37 @@
                                 commit={(pitch) =>
                                     patch(target.id, { circuit: diodeWith(target, { pitch }) })} />
                         </div>
-                        <p class="text-muted text-xs">
-                            Forward current flows along the direction, from +x towards +y. In 1D the
-                            sheet is a square array of diodes, one per pitch²: each sees E·pitch and
-                            carries J·pitch. A run polarized along the direction drives them; across
-                            it they are not there; at another angle the run fails.
-                        </p>
                     </section>
                     <section class="grid gap-2">
-                        <h3 class="font-semibold">Model parameters</h3>
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="font-semibold">Model parameters</h3>
+                            <Help title="Model parameters">
+                                <p>
+                                    The SPICE level-1 junction diode; a parameter without a value
+                                    takes SPICE's default.
+                                </p>
+                                <ul>
+                                    <li>
+                                        T sets the thermal voltage kT/q, <UnitSymbol
+                                            base="G"
+                                            sub="S" /> lies across the junction and <UnitSymbol
+                                            base="C"
+                                            sub="P" /> across the whole diode.
+                                    </li>
+                                    <li>
+                                        With N = 1 and <UnitSymbol base="C" sub="J0" /> = 0 this is CST's
+                                        diode: I0 is <UnitSymbol base="I" sub="S" />, R is <UnitSymbol
+                                            base="R"
+                                            sub="S" />, C is <UnitSymbol base="C" sub="P" />.
+                                    </li>
+                                    <li>
+                                        Parameters may vary in time with $t; M and <UnitSymbol
+                                            base="F"
+                                            sub="C" /> stay at least 0 and below 1.
+                                    </li>
+                                </ul>
+                            </Help>
+                        </div>
                         <div class="grid grid-cols-2 gap-3">
                             {#each diodeParameters as [key, label, symbol, unit, fallback, initial] (key)}
                                 <OptionalExpr
@@ -568,25 +667,24 @@
                                         })} />
                             {/each}
                         </div>
-                        <p class="text-muted text-xs">
-                            The SPICE level-1 junction diode; a parameter without a value takes
-                            SPICE's default. T sets the thermal voltage kT/q, <UnitSymbol
-                                base="G"
-                                sub="S" /> lies across the junction and <UnitSymbol
-                                base="C"
-                                sub="P" /> across the whole diode. With N = 1 and <UnitSymbol
-                                base="C"
-                                sub="J0" /> = 0 this is CST's diode: I0 is <UnitSymbol
-                                base="I"
-                                sub="S" />, R is <UnitSymbol base="R" sub="S" />, C is <UnitSymbol
-                                base="C"
-                                sub="P" />. Parameters may vary in time with $t; M and <UnitSymbol
-                                base="F"
-                                sub="C" /> stay at least 0 and below 1.
-                        </p>
                     </section>
                     <section class="grid gap-2">
-                        <h3 class="font-semibold">Bias</h3>
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="font-semibold">Bias</h3>
+                            <Help title="Bias">
+                                <p>
+                                    The DC current through each diode, or the voltage across it with <UnitSymbol
+                                        base="R"
+                                        sub="S" /> included, both forward positive, as an ideal bias
+                                    tee holds them.
+                                </p>
+                                <p>
+                                    Runs solve the waves around that operating point, so
+                                    S-parameters are small-signal there.
+                                </p>
+                                <p>Constant; the diode's parameters must then be constant too.</p>
+                            </Help>
+                        </div>
                         <div class="grid grid-cols-2 gap-3">
                             <label class="flex flex-col gap-1">
                                 <span class="label">Operating point</span>
@@ -628,14 +726,6 @@
                                         })} />
                             {/if}
                         </div>
-                        <p class="text-muted text-xs">
-                            The DC current through each diode, or the voltage across it with <UnitSymbol
-                                base="R"
-                                sub="S" /> included, both forward positive, as an ideal bias tee holds
-                            them. Runs solve the waves around that operating point, so S-parameters are
-                            small-signal there. Constant; the diode's parameters must then be constant
-                            too.
-                        </p>
                     </section>
                 {:else}
                     {@const circuit = target.circuit}
@@ -656,13 +746,6 @@
                                         })} />
                             {/each}
                         </div>
-                        <p class="text-muted text-xs">
-                            {circuit.topology === 'series'
-                                ? 'Z = R + jωL + 1/(jωC); a part without a value is a short.'
-                                : 'Y = 1/R + 1/(jωL) + jωC; a part without a value is open.'}
-                            At least one part needs a value, and every value must stay positive. Values
-                            may vary in time with $t, as switches and varactors do.
-                        </p>
                     </section>
                 {/if}
             </div>

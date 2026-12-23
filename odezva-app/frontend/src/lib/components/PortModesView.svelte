@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import * as edits from '$lib/edits';
     import type {
@@ -224,12 +225,19 @@
         <p class="text-danger text-xs">{error}</p>
     {/if}
     {#if survey}
-        <p class="text-muted text-xs">
-            At the mode frequency, {frequency}. Modes without an effective index do not propagate
-            there; {three
-                ? 'pick a mode’s number to see its E across the port’s plane.'
-                : 'those below the cladding’s index belong to the walls the port puts at its ends.'}
-        </p>
+        <div class="text-muted flex items-center gap-1 text-xs">
+            At the mode frequency, {frequency}.
+            <Help title="Port modes">
+                <p>
+                    Modes without an effective index do not propagate at the mode frequency{three
+                        ? '.'
+                        : '; those below the cladding’s index belong to the walls the port puts at its ends.'}
+                </p>
+                {#if three}
+                    <p>Pick a mode’s number to see its E across the port’s plane.</p>
+                {/if}
+            </Help>
+        </div>
         {#each ports as port (port.id)}
             {#if port.kind.type === 'waveguide_port'}
                 <section class="grid gap-1">

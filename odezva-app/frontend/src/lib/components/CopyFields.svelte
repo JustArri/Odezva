@@ -17,6 +17,7 @@
     import type { CopyInfo } from '$lib/nodes';
     import { copyMaps, groupLabels } from '$lib/copies';
     import ExprInput from './ExprInput.svelte';
+    import Help from './Help.svelte';
     import MaskCard from './MaskCard.svelte';
     import MaskGrid from './MaskGrid.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -146,7 +147,13 @@
 
 <div class="grid gap-3">
     {#if node.kind === 'array'}
-        <span class="label">Steps</span>
+        <span class="label flex items-center gap-1">
+            Steps
+            <Help title="Steps">
+                <p>Copy (i, j, k) moves by i, j and k steps; the contents are copy 0.</p>
+                <p>Steps need not lie along the axes, for triangular and oblique lattices.</p>
+            </Help>
+        </span>
         {#each node.steps as step, k (k)}
             <div
                 class="grid items-end gap-2"
@@ -181,7 +188,22 @@
                 </button>
             </div>
         {/if}
-        <span class="label">Cells</span>
+        <span class="label flex items-center gap-1">
+            Cells
+            <Help title="Cells">
+                <!-- prettier-ignore -->
+                <p>
+                    A mask, whose size must be the counts, or a state expression in <code>$i</code>,
+                    <code>$j</code>
+                    and
+                    <code>$k</code>
+                    gives each copy a state,
+                    <code>$m</code>
+                    in the contents.
+                </p>
+                <p>State 0 is left out unless unticked.</p>
+            </Help>
+        </span>
         <div class="flex flex-wrap items-end gap-3">
             <select
                 class="control"
@@ -226,7 +248,15 @@
         {#if cellsMode !== 'all'}
             <div class="flex flex-wrap items-end gap-3">
                 <label class="flex flex-col gap-1">
-                    <span class="label">Diagonal corners</span>
+                    <span class="label flex items-center gap-1">
+                        Diagonal corners
+                        <Help title="Diagonal corners">
+                            <p>
+                                Copies meeting only at a corner are joined by a bridge or separated
+                                by a gap, as chosen.
+                            </p>
+                        </Help>
+                    </span>
                     <select
                         class="control"
                         value={node.cells?.corners?.kind ?? 'as-drawn'}
@@ -305,36 +335,21 @@
             onchange={(event) =>
                 commit({ excitations: event.currentTarget.checked ? 'copy' : 'first' })} />
         <span>Copy excitations</span>
+        <Help title="Copy excitations">
+            <p>
+                Excitations copy only with Copy excitations, each copy a terminal of its own, since
+                a feed usually breaks the symmetry on purpose; otherwise they stay in the first
+                copy.
+            </p>
+            <p>
+                A simultaneous drive of a copied port drives every copy, its amplitude, delay and
+                phase graded by the same indices.
+            </p>
+        </Help>
     </label>
     <p class="text-muted text-xs">
         {copies == null
             ? 'The copies have no place until every field has a value and counts are whole.'
             : `${copies} copies, this one included.`}
-        {#if node.kind === 'array'}
-            Copy (i, j, k) moves by i, j and k steps; the contents are copy 0. Steps need not lie
-            along the axes, for triangular and oblique lattices. A mask, whose size must be the
-            counts, or a state expression in $i, $j and $k gives each copy a state, $m in the
-            contents; state 0 is left out unless unticked. Copies meeting only at a corner are
-            joined by a bridge or separated by a gap, as chosen.
-        {:else if node.kind === 'mirror'}
-            Its contents and their image across the plane through the origin, normal to the axis.
-        {:else if node.kind === 'polar'}
-            Its contents turned by 360° / count about the axis through the origin, as a rotation
-            turns them.
-        {:else}
-            Its contents are one part; the group turns it by 360° / n about the axis through the
-            origin, and its v groups also mirror it across planes holding the axis, the first
-            holding {dimension === 'three'
-                ? 'the first other axis (x about z or y, y about x)'
-                : 'x'}. Cₛ is that mirror alone.
-        {/if}
-        Copies of a solid or shape fill one union of its material. Fields inside may use the copy's index
-        to make copies differ: {node.kind === 'array'
-            ? '$i, $j and $k, its place along each step'
-            : '$n, its number'}, as in 1 + 0.2 * {node.kind === 'array' ? '$i' : '$n'}. Elements and
-        outputs in it copy with it, named by their copy as load[2]. Excitations copy only with Copy
-        excitations, each copy a terminal of its own, since a feed usually breaks the symmetry on
-        purpose; otherwise they stay in the first copy. A simultaneous drive of a copied port drives
-        every copy, its amplitude, delay and phase graded by the same indices.
     </p>
 </div>

@@ -5,6 +5,7 @@
     import { formatNumber, frequencyScale, frequencyUnits } from '$lib/units';
     import Plot, { type PlotSeries } from './Plot.svelte';
     import { isFitWarning } from '$lib/state/warnings.svelte';
+    import Help from './Help.svelte';
 
     let {
         projectId,
@@ -131,14 +132,27 @@
 </script>
 
 <section class="grid gap-3">
-    <h3 class="eyebrow">Response</h3>
-    <p class="text-muted">
-        The relative permittivity and permeability over the frequencies of interest, as solvers run
-        them, conductivity included. A loss tangent shows its Debye fit beside the model it stands
-        for and the values given at its frequency; a dispersion table shows its fit beside its
-        points. Loss shows as tan δ or as the imaginary part, which stays finite where a resonance
-        takes the real part through 0. Edits show at once, before the model is updated.
-    </p>
+    <div class="flex items-center gap-1.5">
+        <h3 class="eyebrow">Response</h3>
+        <Help title="Response">
+            <p>
+                The relative permittivity and permeability over the frequencies of interest, as
+                solvers run them, conductivity included.
+            </p>
+            <ul>
+                <li>
+                    A loss tangent shows its Debye fit beside the model it stands for and the values
+                    given at its frequency.
+                </li>
+                <li>A dispersion table shows its fit beside its points.</li>
+                <li>
+                    Loss shows as tan δ or as the imaginary part, which stays finite where a
+                    resonance takes the real part through 0.
+                </li>
+            </ul>
+            <p>Edits show at once, before the model is updated.</p>
+        </Help>
+    </div>
     {#if error}
         <p class="text-danger">{error}</p>
     {:else if response}

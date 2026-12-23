@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import type {
         Dimension,
         NodeRef,
@@ -103,6 +104,24 @@
                 checked={!!end}
                 onchange={(event) => setEdge(event.currentTarget.checked)} />
             <span>Edge in the plane, to an end</span>
+            <Help title="Placement in 2D">
+                <!-- prettier-ignore -->
+                <p>
+                    <b>Without an end</b> it spans an edge along y through the point, E along y
+                    (TE<sub>y</sub>): a line whose RLC values hold for 1 m of it, or an array of
+                    diodes, circuits or sources of the pitch in series along y.
+                </p>
+                <!-- prettier-ignore -->
+                <p>
+                    <b>With an end</b> it spans the grid's edges from the point to the end, along x
+                    or z, E in the plane (TM<sub>y</sub>): a strip along y whose RLC values hold for
+                    1 m of it, or an array of the pitch side by side.
+                </p>
+                <p>
+                    A diode, a circuit or a source at 0° runs from the point to the end (or along
+                    +y), at 180° the other way.
+                </p>
+            </Help>
         </label>
         {#if end}
             {@const target = end}
@@ -126,17 +145,32 @@
             <p class="text-danger text-xs">{error}</p>
         {/if}
         {@render gapSwitch()}
-        <p class="text-muted text-xs">
-            In 2D, without an end it spans an edge along y through the point, E along y (TE_y): a
-            line whose RLC values hold for 1 m of it, or an array of diodes, circuits or sources of
-            the pitch in series along y. With an end it spans the grid's edges from the point to the
-            end, along x or z, E in the plane (TM_y): a strip along y whose RLC values hold for 1 m
-            of it, or an array of the pitch side by side. A diode, a circuit or a source at 0° runs
-            from the point to the end (or along +y), at 180° the other way.
-        </p>
     {/if}
     {#if solid}
-        <h4 class="text-muted text-xs font-semibold">End</h4>
+        <div class="flex items-center gap-1">
+            <h4 class="text-muted text-xs font-semibold">End</h4>
+            <Help title="Placement in 3D">
+                <p>
+                    It spans a path of the grid's edges from the point to the end, along x, then y,
+                    then z; both snap to mesh lines, which the mesh puts through them.
+                </p>
+                <p>
+                    Its device sits on the path's middle edge and the rest is a perfect wire, as a
+                    discrete edge port is:
+                </p>
+                <ul>
+                    <li>RLC values and a port's impedance hold for the device itself;</li>
+                    <li>
+                        a diode, a circuit or a source at 0° runs from the point to the end, at 180°
+                        the other way.
+                    </li>
+                </ul>
+                <p>
+                    The path may run along the domain's faces, but not its device on an electric or
+                    open one.
+                </p>
+            </Help>
+        </div>
         {#if end}
             {@const target = end}
             <AnchorField point={target} {parent} label="End anchor" commit={commitEnd} />
@@ -169,14 +203,6 @@
             <p class="text-danger text-xs">{error}</p>
         {/if}
         {@render gapSwitch()}
-        <p class="text-muted text-xs">
-            In 3D it spans a path of the grid's edges from the point to the end, along x, then y,
-            then z; both snap to mesh lines, which the mesh puts through them. Its device sits on
-            the path's middle edge and the rest is a perfect wire, as a discrete edge port is: RLC
-            values and a port's impedance hold for the device itself, and a diode, a circuit or a
-            source at 0° runs from the point to the end, at 180° the other way. The path may run
-            along the domain's faces, but not its device on an electric or open one.
-        </p>
     {/if}
 </div>
 
@@ -189,10 +215,13 @@
                 disabled={!commitPlacing}
                 onchange={(event) => setGap(event.currentTarget.checked)} />
             <span>Span the gap between the two faces</span>
+            <Help title="Span a gap">
+                <p>
+                    Its ends sit in the middle of where the faces overlap, one on each, and follow
+                    them as the geometry changes.
+                </p>
+                <p>Both faces must be flat and parallel.</p>
+            </Help>
         </label>
-        <p class="text-muted text-xs">
-            Its ends sit in the middle of where the faces overlap, one on each, and follow them as
-            the geometry changes. Both faces must be flat and parallel.
-        </p>
     {/if}
 {/snippet}

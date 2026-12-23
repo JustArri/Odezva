@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import type { NodeRef, PointExprInfo, PointString } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
     import { anchorNames, nodeChoices, offsetsFor, placePoint } from '$lib/anchors';
@@ -89,7 +90,16 @@
         </label>
         {#if anchored != null}
             <label class="grid gap-1 text-xs">
-                <span class="text-muted">At</span>
+                <span class="text-muted flex items-center gap-1">
+                    At
+                    <Help title="Anchor">
+                        <p>
+                            The point sits at this place of the anchor node, with the offsets below
+                            from it in the node's own frame: it moves, turns and resizes with the
+                            node.
+                        </p>
+                    </Help>
+                </span>
                 <select
                     class="input"
                     value={point.anchor?.at ?? ''}
@@ -102,12 +112,6 @@
             </label>
         {/if}
     </div>
-    {#if anchored != null}
-        <p class="text-muted text-xs">
-            Offsets from the anchor in the node's own frame: it moves, turns and resizes with the
-            node.
-        </p>
-    {/if}
     {#if error}
         <p class="text-danger text-xs">{error}</p>
     {/if}

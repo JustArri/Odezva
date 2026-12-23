@@ -2,11 +2,13 @@
     import Icon from '@iconify/svelte';
     import trash from '@iconify-icons/lucide/trash-2';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
+    import Help from './Help.svelte';
     import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
     import PaneResizer from './PaneResizer.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
+        ExcitationKindExprInfo,
         ExcitationInfo,
         ExcitationKindString,
         Face,
@@ -410,6 +412,127 @@
     const select_ = 'control';
 </script>
 
+{#snippet typeHelp(kind: ExcitationKindExprInfo)}
+    {#if kind.type === 'waveguide_port'}
+        <p>
+            A waveguide port at a domain face launches {flat || solid
+                ? 'modes of the guide that crosses it'
+                : 'the modes of the line beyond it'} and records the waves that come back, for S-parameters.
+        </p>
+        {#if flat}
+            <p>
+                Its modes are solved along the face, numbered from 1 by falling effective index in
+                each system: E along y, or E in the plane.
+            </p>
+        {:else if solid}
+            <p>
+                Its modes are solved on the face, numbered from 1 by falling effective index; a TEM
+                mode takes the combination of mode 1's degenerate set whose E points along its
+                angle.
+            </p>
+        {:else}
+            <p>A mode is a TEM wave whose E points at the polarization angle from x towards y.</p>
+        {/if}
+        <ul>
+            <li>
+                Each mode is driven in a run of its own{flat
+                    ? ', carries 1 W per meter of y,'
+                    : solid
+                      ? ', carries 1 W,'
+                      : ''} and has its own row and column in the S-matrix.
+            </li>
+            {#if flat || solid}
+                <li>A region lets several ports share a face; the face must be open.</li>
+            {:else}
+                <li>Modes on one face must be perpendicular.</li>
+            {/if}
+        </ul>
+    {:else if kind.type === 'discrete_port'}
+        <p>
+            A discrete port is a source in series with its impedance inside the domain. It drives
+            the structure and receives from it, and its S-parameters are referred to its impedance.
+        </p>
+        <p>
+            In 1D it is a sheet across the domain at z, the same for every polarization; each mode
+            drives E at its polarization angle. A port in an empty line sees the two halves in
+            parallel, η₀/2 ≈ 188 Ω.
+        </p>
+    {:else if kind.type === 'voltage_source'}
+        <p>
+            An ideal voltage source inside the domain drives its voltage along the polarization
+            angle, the signal scaled to it.
+        </p>
+        <ul>
+            <li>It is not a port and has no S-parameters.</li>
+            <li>While another excitation drives, it is a short along its polarization.</li>
+            <!-- prettier-ignore -->
+            <li>
+                In 1D it is a sheet: a square array of sources of the pitch, each across a gap of
+                the pitch, so it holds <code>E = V/p</code>.
+            </li>
+        </ul>
+    {:else if kind.type === 'current_source'}
+        <p>
+            An ideal current source inside the domain drives its current along the polarization
+            angle, the signal scaled to it.
+        </p>
+        <ul>
+            <li>It is not a port and has no S-parameters.</li>
+            <li>While another excitation drives, it is open.</li>
+            <!-- prettier-ignore -->
+            <li>
+                In 1D it is a sheet: a square array of sources of the pitch, so it carries a surface
+                current <code>I/p</code>.
+            </li>
+        </ul>
+    {:else if kind.type === 'field_source'}
+        <!-- prettier-ignore -->
+        <p>
+            Fields recorded elsewhere, imported onto a plane: it launches the wave they carry along
+            its direction, <code>(E + η H × direction)/2</code>, so a recorded wave goes on as it did.
+        </p>
+        <ul>
+            <li>The data holds the tangential E and H over time, in SI.</li>
+            <li>
+                The signal is only what spectra are referred to: the signal the fields were recorded
+                with.
+            </li>
+            <li>
+                The material around the plane must be constant, linear, non-dispersive and
+                isotropic.
+            </li>
+        </ul>
+    {:else if kind.type === 'current_density'}
+        <p>
+            An impressed current density J over a region inside the domain, along the polarization
+            angle, the signal scaled to it.
+        </p>
+        <ul>
+            <!-- prettier-ignore -->
+            <li>
+                J is in A/m² and may vary with <code>$x</code>,
+                <code>$y</code>
+                and
+                <code>$z</code>, but not in time: the signal gives its time.
+            </li>
+            <li>It is not a port; while another excitation drives, it is not there.</li>
+            <li>
+                In 1D the region is a slab, and a thin one carries the surface current J·thickness.
+            </li>
+        </ul>
+    {:else if kind.type === 'plane_wave'}
+        <p>
+            A plane wave enters through the face it travels away from, with the signal scaled to the
+            amplitude.
+        </p>
+        <ul>
+            <li>θ is measured from +z and φ from +x.</li>
+            <li>ψ turns E from θ̂ towards φ̂.</li>
+            <li>In 1D, θ is 0 (along +z) or 180 (along −z).</li>
+        </ul>
+    {/if}
+{/snippet}
+
 <div class="flex h-full min-h-0">
     <EntityList
         title="Excitations"
@@ -471,7 +594,10 @@
                                 })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Type</span>
+                        <span class="label flex items-center gap-1">
+                            Type
+                            <Help title={typeLabels[kind.type]}>{@render typeHelp(kind)}</Help>
+                        </span>
                         <select
                             class={select_}
                             value={kind.type}
@@ -516,37 +642,6 @@
 
                 {#if kind.type === 'waveguide_port' || kind.type === 'discrete_port'}
                     {#if kind.type === 'waveguide_port'}
-                        {#if flat}
-                            <p class="text-muted">
-                                A waveguide port at a domain face launches modes of the guide that
-                                crosses it and records the waves that come back, for S-parameters.
-                                Its modes are solved along the face, numbered from 1 by falling
-                                effective index in each system: E along y, or E in the plane. Each
-                                mode is driven in a run of its own, carries 1 W per meter of y, and
-                                has its own row and column in the S-matrix. A region lets several
-                                ports share a face; the face must be open.
-                            </p>
-                        {:else if solid}
-                            <p class="text-muted">
-                                A waveguide port at a domain face launches modes of the guide that
-                                crosses it and records the waves that come back, for S-parameters.
-                                Its modes are solved on the face, numbered from 1 by falling
-                                effective index; a TEM mode takes the combination of mode 1's
-                                degenerate set whose E points along its angle. Each mode is driven
-                                in a run of its own, carries 1 W, and has its own row and column in
-                                the S-matrix. A region lets several ports share a face; the face
-                                must be open.
-                            </p>
-                        {:else}
-                            <p class="text-muted">
-                                A waveguide port at a domain face launches the modes of the line
-                                beyond it and records the waves that come back, for S-parameters.
-                                Each mode is driven in a run of its own and has its own row and
-                                column in the S-matrix; in 1D a mode is a TEM wave whose E points at
-                                the polarization angle from x towards y. Modes on one face must be
-                                perpendicular.
-                            </p>
-                        {/if}
                         <div class="grid grid-cols-2 gap-3">
                             <label class="flex flex-col gap-1">
                                 <span class="label">Face</span>
@@ -575,11 +670,16 @@
                                         patchKind(target, ['reference_impedance'], value)} />
                             {:else}
                                 <div class="flex flex-col gap-1">
-                                    <span class="label">Reference impedance</span>
-                                    <span class="text-muted text-xs">
-                                        Each mode’s unit power. Give every mode a voltage path{solid
-                                            ? ' or current loop'
-                                            : ''} to refer it to an impedance.
+                                    <span class="label flex items-center gap-1">
+                                        Reference impedance
+                                        <Help title="Reference impedance">
+                                            <p>
+                                                Without one, each mode is referred to its unit
+                                                power. Give every mode a voltage path{solid
+                                                    ? ' or current loop'
+                                                    : ''} to refer it to an impedance.
+                                            </p>
+                                        </Help>
                                     </span>
                                 </div>
                             {/if}
@@ -589,7 +689,20 @@
                                 info={kind.reference_plane}
                                 fallback="At the face"
                                 initial="0"
-                                commit={(value) => patchKind(target, ['reference_plane'], value)} />
+                                commit={(value) => patchKind(target, ['reference_plane'], value)}>
+                                {#snippet help()}
+                                    <p>
+                                        How far out from the face the S-parameters are referred to,
+                                        as if the line went on: positive outward, negative into the
+                                        domain.
+                                    </p>
+                                    <p>
+                                        Only their phases change{flat || solid
+                                            ? ', by each mode’s own propagation constant'
+                                            : ''}.
+                                    </p>
+                                {/snippet}
+                            </OptionalExpr>
                         </div>
                         {#if solid}
                             <label class="flex items-center gap-2">
@@ -599,6 +712,16 @@
                                     onchange={(event) =>
                                         setDirection(target, event.currentTarget.checked)} />
                                 <span>The line crosses the face at a slant</span>
+                                <Help title="A slanted line">
+                                    <p>
+                                        The way the line runs, any length, either sign, up to 60°
+                                        off the face's normal.
+                                    </p>
+                                    <p>
+                                        The port solves its modes across the line, and the reference
+                                        plane lies across it too.
+                                    </p>
+                                </Help>
                             </label>
                             {#if kind.direction}
                                 {@const direction = kind.direction}
@@ -611,11 +734,6 @@
                                                 patchKind(target, ['direction', axis], value)} />
                                     {/each}
                                 </div>
-                                <p class="text-muted text-xs">
-                                    The way the line runs, any length, either sign; up to 60° off
-                                    the face's normal. The port solves its modes across the line,
-                                    and the reference plane lies across it too.
-                                </p>
                             {/if}
                         {/if}
                         {#if flat}
@@ -628,6 +746,17 @@
                                     onchange={(event) =>
                                         setRegion(target, !event.currentTarget.checked)} />
                                 <span>The whole face</span>
+                                <Help title="Part of the face">
+                                    <p>
+                                        Unchecked, the port takes a stretch of its face, with
+                                        electric walls at its ends: its modes should have died out
+                                        before them.
+                                    </p>
+                                    <p>
+                                        Ports on one face may not overlap; the rest of the face
+                                        stays open.
+                                    </p>
+                                </Help>
                             </label>
                             {#if kind.region && isSpan(kind.region)}
                                 {@const region = kind.region}
@@ -645,11 +774,6 @@
                                         commit={(value) =>
                                             patchKind(target, ['region', 'end'], value)} />
                                 </div>
-                                <p class="text-muted text-xs">
-                                    The port takes this stretch of its face, with electric walls at
-                                    its ends: its modes should have died out before them. Ports on
-                                    one face may not overlap; the rest of the face stays open.
-                                </p>
                             {/if}
                         {:else if solid}
                             <label class="flex items-center gap-2">
@@ -659,6 +783,17 @@
                                     onchange={(event) =>
                                         setRegion(target, !event.currentTarget.checked)} />
                                 <span>The whole face</span>
+                                <Help title="Part of the face">
+                                    <p>
+                                        Unchecked, the port takes a rectangle of its face, with
+                                        electric walls around it: its modes should have died out
+                                        before them.
+                                    </p>
+                                    <p>
+                                        Ports on one face may not overlap; the rest of the face
+                                        stays open.
+                                    </p>
+                                </Help>
                             </label>
                             {#if kind.region && !isSpan(kind.region)}
                                 {@const region = kind.region}
@@ -680,29 +815,9 @@
                                         {/each}
                                     {/each}
                                 </div>
-                                <p class="text-muted text-xs">
-                                    The port takes this rectangle of its face, with electric walls
-                                    around it: its modes should have died out before them. Ports on
-                                    one face may not overlap; the rest of the face stays open.
-                                </p>
                             {/if}
                         {/if}
-                        <p class="text-muted text-xs">
-                            The reference plane is how far out from the face the S-parameters are
-                            referred to, as if the line went on: positive outward, negative into the
-                            domain. Only their phases change{flat || solid
-                                ? ', by each mode’s own propagation constant'
-                                : ''}.
-                        </p>
                     {:else}
-                        <p class="text-muted">
-                            A discrete port is a source in series with its impedance inside the
-                            domain. It drives the structure and receives from it, and its
-                            S-parameters are referred to its impedance. In 1D it is a sheet across
-                            the domain at z, the same for every polarization; each mode drives E at
-                            its polarization angle. A port in an empty line sees the two halves in
-                            parallel, η₀/2 ≈ 188 Ω.
-                        </p>
                         <Placement
                             {dimension}
                             {unit}
@@ -727,6 +842,20 @@
                         <section class="grid gap-2">
                             <div class="flex items-center gap-3">
                                 <h3 class="font-semibold">Load</h3>
+                                <Help title="Load">
+                                    <p>
+                                        The device the port feeds, such as a chip, whose impedance
+                                        changes with frequency: 15 Ω in series with 1.3 pF is about
+                                        15 − j141 Ω at 866 MHz.
+                                    </p>
+                                    <p>
+                                        The run drives through the port's impedance. S-parameter
+                                        views and goals are then referred to the load as power
+                                        waves, zero at the conjugate match, which for a linear
+                                        structure is what driving through the load would give.
+                                    </p>
+                                    <p>A Touchstone block as a load is set through the API.</p>
+                                </Help>
                                 <select
                                     class="control w-52"
                                     aria-label="Load of {target.name}"
@@ -774,20 +903,49 @@
                                     {/each}
                                 </div>
                             {/if}
-                            <p class="text-muted text-xs">
-                                The device the port feeds, such as a chip, whose impedance changes
-                                with frequency: 15 Ω in series with 1.3 pF is about 15 − j141 Ω at
-                                866 MHz. The run drives through the port's impedance; S-parameter
-                                views and goals are then referred to the load as power waves, zero
-                                at the conjugate match, which for a linear structure is what driving
-                                through the load would give. A Touchstone block as a load is set
-                                through the API.
-                            </p>
                         </section>
                     {/if}
                     <section class="grid gap-2">
                         <div class="flex items-center justify-between">
-                            <h3 class="font-semibold">Modes</h3>
+                            <div class="flex items-center gap-1.5">
+                                <h3 class="font-semibold">Modes</h3>
+                                {#if kind.type === 'waveguide_port' && (flat || solid)}
+                                    <Help title="Line impedance of a mode">
+                                        <p>
+                                            A voltage path{solid ? ', a current loop or both' : ''} give
+                                            a mode its line impedance at each frequency{flat
+                                                ? ', for 1 m of y'
+                                                : ''}:
+                                        </p>
+                                        <ul>
+                                            <li>
+                                                <code>|V|²/2P</code>
+                                                from a path
+                                            </li>
+                                            {#if solid}
+                                                <li>
+                                                    <code>2P/|I|²</code>
+                                                    from a loop
+                                                </li>
+                                                <li>
+                                                    <code>V/I</code>
+                                                    from both
+                                                </li>
+                                            {/if}
+                                        </ul>
+                                        <p>
+                                            Its S-parameters are then referred to it, or to the
+                                            reference impedance.
+                                        </p>
+                                        <p>
+                                            Run the path from the signal conductor to ground: it
+                                            fixes the mode’s sign.{solid
+                                                ? ' The loop goes around the signal conductor; its current flows into the domain.'
+                                                : ''}
+                                        </p>
+                                    </Help>
+                                {/if}
+                            </div>
                             <button
                                 type="button"
                                 class="btn btn-secondary btn-sm"
@@ -991,37 +1149,8 @@
                                 </div>
                             {/if}
                         {/each}
-                        {#if kind.type === 'waveguide_port' && (flat || solid)}
-                            <p class="text-muted text-xs">
-                                A voltage path{solid ? ', a current loop or both' : ''} give a mode its
-                                line impedance at each frequency: |V|²/2P from a path{solid
-                                    ? ', 2P/|I|² from a loop, V/I from both'
-                                    : ''}{flat ? ', for 1 m of y' : ''}. Its S-parameters are then
-                                referred to it, or to the reference impedance. Run the path from the
-                                signal conductor to ground: it fixes the mode’s sign. {solid
-                                    ? 'The loop goes around the signal conductor; its current flows into the domain.'
-                                    : ''}
-                            </p>
-                        {/if}
                     </section>
                 {:else if kind.type === 'voltage_source' || kind.type === 'current_source'}
-                    {#if kind.type === 'voltage_source'}
-                        <p class="text-muted">
-                            An ideal voltage source inside the domain drives its voltage along the
-                            polarization angle, the signal scaled to it. It is not a port and has no
-                            S-parameters. While another excitation drives, it is a short along its
-                            polarization. In 1D it is a sheet: a square array of sources of the
-                            pitch, each across a gap of the pitch, so it holds E = V/p.
-                        </p>
-                    {:else}
-                        <p class="text-muted">
-                            An ideal current source inside the domain drives its current along the
-                            polarization angle, the signal scaled to it. It is not a port and has no
-                            S-parameters. While another excitation drives, it is open. In 1D it is a
-                            sheet: a square array of sources of the pitch, so it carries a surface
-                            current I/p.
-                        </p>
-                    {/if}
                     <Placement
                         {dimension}
                         {unit}
@@ -1062,14 +1191,6 @@
                 {:else if kind.type === 'field_source'}
                     {@const data = kind.data}
                     {@const seconds = unitOf(details.units, 'time')}
-                    <p class="text-muted">
-                        Fields recorded elsewhere, imported onto a plane: it launches the wave they
-                        carry along its direction, (E + η H × direction)/2, so a recorded wave goes
-                        on as it did. The data holds the tangential E and H over time, in SI. The
-                        signal is only what spectra are referred to: the signal the fields were
-                        recorded with. The material around the plane must be constant, linear,
-                        non-dispersive and isotropic.
-                    </p>
                     <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
                         {#each axes as axis (axis)}
                             <ExprInput
@@ -1111,13 +1232,6 @@
                             : null}
                         commit={(imported) => run(() => patchKind(target, ['data'], imported))} />
                 {:else if kind.type === 'current_density'}
-                    <p class="text-muted">
-                        An impressed current density J over a region inside the domain, along the
-                        polarization angle, the signal scaled to it. J is in A/m² and may vary with
-                        $x, $y and $z, but not in time: the signal gives its time. It is not a port;
-                        while another excitation drives, it is not there. In 1D the region is a
-                        slab, and a thin one carries the surface current J·thickness.
-                    </p>
                     {@const region = kind.region}
                     <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
                         {#each ['min', 'max'] as const as side (side)}
@@ -1146,11 +1260,6 @@
                     </div>
                 {:else}
                     {@const field = waveField(kind)}
-                    <p class="text-muted">
-                        A plane wave enters through the face it travels away from, with the signal
-                        scaled to the amplitude. θ is measured from +z and φ from +x; ψ turns E from
-                        θ̂ towards φ̂. In 1D, θ is 0 (along +z) or 180 (along −z).
-                    </p>
                     <div class="grid grid-cols-2 gap-3">
                         <ExprInput
                             label="Direction θ"
@@ -1179,7 +1288,19 @@
                             info={kind.ellipticity}
                             fallback="Linear"
                             initial="1"
-                            commit={(value) => patchKind(target, ['ellipticity'], value)} />
+                            commit={(value) => patchKind(target, ['ellipticity'], value)}>
+                            {#snippet help()}
+                                <p>
+                                    The minor axis over the major one, −1 to 1: 0 is linear, ±1
+                                    circular, positive turning E right-handed about the direction of
+                                    travel.
+                                </p>
+                                <p>
+                                    The minor axis is a quarter period late at the reference
+                                    frequency, so the wave is exactly elliptical there.
+                                </p>
+                            {/snippet}
+                        </OptionalExpr>
                         {#if kind.ellipticity}
                             <OptionalExpr
                                 label="Reference frequency"
@@ -1191,12 +1312,6 @@
                                     patchKind(target, ['reference_frequency'], value)} />
                         {/if}
                     </div>
-                    <p class="text-muted text-xs">
-                        Ellipticity is the minor axis over the major one, −1 to 1: 0 is linear, ±1
-                        circular, positive turning E right-handed about the direction of travel. The
-                        minor axis is a quarter period late at the reference frequency, so the wave
-                        is exactly elliptical there.
-                    </p>
                     {#if field}
                         <p class="text-muted text-xs tabular-nums">
                             E points along ({field

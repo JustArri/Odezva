@@ -3,6 +3,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import { parseTable, type LossColumn } from '$lib/dispersionTable';
     import { formatNumber, frequencyScale, frequencyUnits } from '$lib/units';
+    import Help from './Help.svelte';
 
     let {
         title,
@@ -56,17 +57,29 @@
                     ? set({ points: [], max_order: 6, error_limit: 0.01 })
                     : commit(null)} />
         <span class="eyebrow">{title}</span>
+        <Help {title}>
+            <p>
+                {symbol}r as measured, at frequencies: fitted by vector fitting to poles, real or in
+                conjugate pairs, that lose energy at every frequency.
+            </p>
+            <ul>
+                <li>
+                    The lowest order whose weighted RMS error <code>|{symbol}fit − {symbol}|</code>
+                    is within the limit is used, up to the maximum order.
+                </li>
+                <li>
+                    The fit replaces {symbol}r; conductivity is added to it, so leave DC conduction
+                    out of the data.
+                </li>
+            </ul>
+            <p>
+                A file holds per line the frequency in {unit}, {symbol}′, {symbol}″ or tan δ, and
+                optionally a weight, separated by spaces, tabs, commas or semicolons, as CST writes
+                them.
+            </p>
+        </Help>
     </label>
     {#if table}
-        <p class="text-muted">
-            {symbol}r as measured, at frequencies: fitted by vector fitting to poles, real or in
-            conjugate pairs, that lose energy at every frequency. The lowest order whose weighted
-            RMS error |{symbol}fit − {symbol}| is within the limit is used, up to the maximum order.
-            The fit replaces {symbol}r; conductivity is added to it, so leave DC conduction out of
-            the data. A file holds per line the frequency in {unit}, {symbol}′, {symbol}″ or tan δ,
-            and optionally a weight, separated by spaces, tabs, commas or semicolons, as CST writes
-            them.
-        </p>
         <div class="flex flex-wrap items-end gap-3">
             <label class="flex flex-col gap-1">
                 <span class="label">Third column</span>

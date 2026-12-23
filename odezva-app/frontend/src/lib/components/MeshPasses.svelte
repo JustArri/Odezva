@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import type { SetupId } from '$lib/generated/editor/models';
     import type { AdaptSettings } from '$lib/generated/runtime/models';
@@ -37,21 +38,27 @@
 </script>
 
 <div class="grid gap-2">
-    <button
-        type="button"
-        class="flex items-center gap-2 text-left text-sm"
-        aria-expanded={open}
-        onclick={() => (open = !open)}>
-        <span class="font-semibold">{open ? '▾' : '▸'} Mesh passes</span>
-        <span class="text-muted text-xs">refine until the S-parameters settle</span>
-    </button>
+    <div class="flex items-center gap-1.5">
+        <button
+            type="button"
+            class="flex items-center gap-2 text-left text-sm"
+            aria-expanded={open}
+            onclick={() => (open = !open)}>
+            <span class="font-semibold">{open ? '▾' : '▸'} Mesh passes</span>
+            <span class="text-muted text-xs">refine until the S-parameters settle</span>
+        </button>
+        <Help title="Mesh passes">
+            <!-- prettier-ignore -->
+            <p>
+                Runs the setup again and again, its cells per wavelength, cells per radius and metal
+                edge refinement multiplied by the factor each pass, until no S-parameter moves by
+                more than the tolerance (
+                <code>|ΔS|</code>) from the pass before.
+            </p>
+            <p>The settings it ends with can then be written into the setup.</p>
+        </Help>
+    </div>
     {#if open}
-        <p class="text-muted text-xs">
-            Runs the setup again and again, its cells per wavelength, cells per radius and metal
-            edge refinement multiplied by the factor each pass, until no S-parameter moves by more
-            than the tolerance (|ΔS|) from the pass before. The settings it ends with can then be
-            written into the setup.
-        </p>
         <div class="grid grid-cols-4 gap-3">
             <label class="flex flex-col gap-1">
                 <span class="label">Factor</span>

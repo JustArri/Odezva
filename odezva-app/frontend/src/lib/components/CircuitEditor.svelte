@@ -135,16 +135,6 @@
 
 <section class="grid gap-3">
     <h3 class="font-semibold">Circuit</h3>
-    <p class="text-muted text-xs">
-        A netlist between pin <code>1</code>
-        and ground
-        <code>0</code>
-        , as in SPICE: currents flow through a component from its first node to its second. In 1D the
-        element is a square array of the circuit of the given pitch: each sees V₁ − V₀ = E·pitch along
-        the direction and carries J·pitch. A run starts from the circuit's DC operating point with the
-        pin shorted, as the field is at rest, so a bias network holds its bias from the start; the energy
-        balance counts what the field adds to it.
-    </p>
     <div class="grid grid-cols-2 gap-3">
         <ExprInput
             label="Direction"

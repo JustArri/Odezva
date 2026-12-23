@@ -37,6 +37,7 @@
     import RunButton from './RunButton.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
     import ExprInput from './ExprInput.svelte';
+    import Help from './Help.svelte';
     import { terminalLabel } from '$lib/excitations';
     import { copiersOf } from '$lib/copies';
     import { frequencyUnits, timeUnits } from '$lib/units';
@@ -390,7 +391,12 @@
                                 edits.setups.update(store, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Solver</span>
+                        <span class="label flex items-center gap-1">
+                            Solver
+                            <Help title="Solver">
+                                <p>Settings left at their default follow the solver.</p>
+                            </Help>
+                        </span>
                         <select
                             class={select_}
                             value={settings.solver}
@@ -418,7 +424,7 @@
                         Runs with <a class="hover:text-fg underline" href="/solvers">
                             {runner.name}
                         </a>
-                        v{runner.version}. Settings left at their default follow the solver.
+                        v{runner.version}.
                     </p>
                 {/if}
 
@@ -510,20 +516,37 @@
                                 checked={settings.simultaneous != null}
                                 onchange={() => setTogether(target, true)} />
                             Together, in one run
+                            <Help title="Together, in one run">
+                                <p>
+                                    Each drive is its excitation's signal times its amplitude,
+                                    starting after its delay.
+                                </p>
+                                <p>
+                                    A phase shifts it further by its share of a period of the phase
+                                    frequency, as CST's phase shift does; a negative phase by its
+                                    turn up to 360°.
+                                </p>
+                                <p>
+                                    The run gives no S-parameters; spectra are divided by the
+                                    reference signal's.
+                                </p>
+                                <!-- prettier-ignore -->
+                                <p>
+                                    A drive of a copied excitation drives every copy, or only the
+                                    copy it names; its fields may use the copy's <code>$i</code>,
+                                    <code>$j</code>,
+                                    <code>$k</code>
+                                    and
+                                    <code>$n</code>, as a phase of
+                                    <code>−90 * $i</code>
+                                    steers a row.
+                                </p>
+                            </Help>
                         </label>
                     </div>
                     {#if settings.simultaneous}
                         {@const together = settings.simultaneous}
                         {@const drives = drivesOf(target)}
-                        <p class="text-muted text-xs">
-                            Each drive is its excitation's signal times its amplitude, starting
-                            after its delay. A phase shifts it further by its share of a period of
-                            the phase frequency, as CST's phase shift does; a negative phase by its
-                            turn up to 360°. The run gives no S-parameters; spectra are divided by
-                            the reference signal's. A drive of a copied excitation drives every
-                            copy, or only the copy it names; its fields may use the copy's $i, $j,
-                            $k and $n, as a phase of −90 * $i steers a row.
-                        </p>
                         <table class="w-full text-sm">
                             <thead>
                                 <tr class="text-muted text-left text-xs">
@@ -809,11 +832,15 @@
                             applies(spec, runner?.settings ?? [], settings.settings)
                     )}
                     <section class="grid gap-2">
-                        <h3 class="eyebrow">{DIAGNOSTICS}</h3>
-                        <p class="text-muted text-xs">
-                            What the solver can tell about its own runs beyond the outputs. Each is
-                            stored with the job's results, under Solver data.
-                        </p>
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="eyebrow">{DIAGNOSTICS}</h3>
+                            <Help title={DIAGNOSTICS}>
+                                <p>
+                                    What the solver can tell about its own runs beyond the outputs.
+                                </p>
+                                <p>Each is stored with the job's results, under Solver data.</p>
+                            </Help>
+                        </div>
                         <ul class="grid gap-2">
                             {#each runner?.diagnostics ?? [] as spec (spec.id)}
                                 <li>

@@ -7,6 +7,7 @@
     import { bevelProblems } from '$lib/booleanBevels.svelte';
     import type { BooleanInfo } from '$lib/nodes';
     import ExprInput from './ExprInput.svelte';
+    import Help from './Help.svelte';
 
     let {
         details,
@@ -54,11 +55,15 @@
 </script>
 
 <div class="grid gap-1">
-    <span class="label">Edge bevels</span>
-    <p class="text-muted text-xs">
-        Round or cut an edge where two operands' faces meet: flat faces at any angle, or a
-        cylinder's side across a flat face.
-    </p>
+    <span class="label flex items-center gap-1">
+        Edge bevels
+        <Help title="Edge bevels">
+            <p>
+                Round or cut an edge where two operands' faces meet: flat faces at any angle, or a
+                cylinder's side across a flat face.
+            </p>
+        </Help>
+    </span>
     <datalist id={listId}>
         {#each faces as face (face)}
             <option value={face}></option>

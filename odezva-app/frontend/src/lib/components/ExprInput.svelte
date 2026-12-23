@@ -1,4 +1,6 @@
 <script lang="ts">
+    import Help from './Help.svelte';
+    import type { Snippet } from 'svelte';
     import { tick } from 'svelte';
     import type { ExprInfo } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
@@ -12,8 +14,11 @@
         label,
         name,
         exclude,
+        help,
         commit
     }: {
+        /** What the field means, under a help icon after the label. */
+        help?: Snippet;
         /**
          * The field as the server last reported it; absent, as an anchored
          * point's missing offset is, 0.
@@ -144,7 +149,12 @@
 
 <div class="flex min-w-0 flex-col gap-1">
     {#if label}
-        <label for={listId + '-input'} class="label">{label}</label>
+        <div class="flex min-w-0 items-center gap-1">
+            <label for={listId + '-input'} class="label">{label}</label>
+            {#if help}
+                <Help title={label}>{@render help()}</Help>
+            {/if}
+        </div>
     {/if}
     <div class="relative">
         <div

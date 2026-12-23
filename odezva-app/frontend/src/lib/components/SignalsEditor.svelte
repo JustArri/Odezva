@@ -18,6 +18,7 @@
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
     import LineChart from './LineChart.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -249,7 +250,29 @@
                                 edits.signals.update(store, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Type</span>
+                        <span class="label flex items-center gap-1">
+                            Type
+                            <Help title={types[kind.type]}>
+                                {#if kind.type === 'gaussian'}
+                                    <p>
+                                        A Gaussian pulse whose spectrum covers the project's
+                                        frequencies of interest, falling to −20 dB at its ends. It
+                                        follows them when they change.
+                                    </p>
+                                    {#if target.builtin}
+                                        <p>The built-in signal is always this kind.</p>
+                                    {/if}
+                                {:else if kind.type === 'expression'}
+                                    <p>
+                                        Any expression of <code>$t</code>
+                                        (in {time}), zero after the duration.
+                                    </p>
+                                    <p>Signals are unit-free: excitations scale them.</p>
+                                {:else}
+                                    <p>{pulses[kind.type]!.about}</p>
+                                {/if}
+                            </Help>
+                        </span>
                         <select
                             class="control"
                             disabled={target.builtin}
@@ -282,16 +305,9 @@
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
 
-                {#if kind.type === 'gaussian'}
-                    <p class="text-muted">
-                        A Gaussian pulse whose spectrum covers the project's frequencies of
-                        interest, falling to −20 dB at its ends. It follows them when they change.
-                        {#if target.builtin}The built-in signal is always this kind.{/if}
-                    </p>
-                {:else if kind.type !== 'expression'}
+                {#if kind.type !== 'gaussian' && kind.type !== 'expression'}
                     {@const pulse = pulses[kind.type]!}
                     {@const values = kind as unknown as Record<string, ExprInfo>}
-                    <p class="text-muted">{pulse.about}</p>
                     <div class="grid grid-cols-3 gap-3">
                         {#each pulse.fields as field (field.key)}
                             <ExprInput
@@ -305,12 +321,7 @@
                                 commit={(value) => patchKind(target, field.key, value)} />
                         {/each}
                     </div>
-                {:else}
-                    <p class="text-muted">
-                        Any expression of <code class="font-mono">$t</code>
-                        (in {time}), zero after the duration. Signals are unit-free: excitations
-                        scale them.
-                    </p>
+                {:else if kind.type === 'expression'}
                     <div class="grid grid-cols-[1fr_12rem] gap-3">
                         <ExprInput
                             label="Waveform"

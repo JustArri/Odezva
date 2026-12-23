@@ -12,6 +12,7 @@
         MonitorField,
         Orders,
         OutputInfo,
+        OutputKindExprInfo,
         OutputKindString,
         RegionExprInfo,
         SamplingString
@@ -33,6 +34,7 @@
     import EntityList from './EntityList.svelte';
     import AnchorField from './AnchorField.svelte';
     import ExprInput from './ExprInput.svelte';
+    import Help from './Help.svelte';
     import ParentField from './ParentField.svelte';
     import TextCell from './TextCell.svelte';
 
@@ -247,6 +249,91 @@
     const select_ = 'control';
 </script>
 
+{#snippet typeHelp(kind: OutputKindExprInfo)}
+    {#if kind.type === 'field_probe'}
+        <p>Records one field component at a point over time; its spectrum comes with it.</p>
+    {:else if kind.type === 'voltage'}
+        <p>
+            Records the voltage <code>∫E·dl</code>
+            from one point to the other over time, with its spectrum.
+        </p>
+        <p>
+            It runs along the mesh’s edges, along x, then {dimension === 'three'
+                ? 'y, then z'
+                : 'z'}, the mesh having lines through both ends.
+        </p>
+        <p>In a static field it is the potential of the first over the second.</p>
+    {:else if kind.type === 'current'}
+        <p>
+            Records the total current <code>∮H·dl</code>
+            around a rectangle over time, with its spectrum: conduction and displacement current through
+            it, {dimension === 'three'
+                ? 'along the axis it is flat in, its two ends equal there'
+                : 'along y'}.
+        </p>
+        <p>Its sides lie on the nearest cell centers.</p>
+    {:else if kind.type === 'field_monitor'}
+        {#if surfaceFields.has(kind.field)}
+            <p>
+                Records on the surfaces of perfect and lossy metals, or those inside a region, as {dimension ===
+                'two'
+                    ? 'pieces of the outlines'
+                    : 'triangles'} about a cell across, at one frequency or at times.
+            </p>
+        {:else}
+            <p>Records a field over the domain, or a region of it, at one frequency or at times.</p>
+        {/if}
+    {:else if kind.type === 'far_field'}
+        <p>
+            The field far away at one frequency, transformed from the tangential fields on a closed
+            surface around the structure:
+        </p>
+        <ul>
+            <li>its pattern over every direction,</li>
+            <li>the directivity,</li>
+            <li>and the gain where ports or sources drive the run.</li>
+        </ul>
+        <p>
+            A plane wave's run gives its bistatic radar cross section{dimension === 'two'
+                ? ', per unit length: the scattering width'
+                : ''}.
+        </p>
+        <p>Walls the surface leans on count as mirrors; periodic faces are not supported.</p>
+    {:else if kind.type === 'energy_balance'}
+        <p>
+            Where each run’s power goes over the frequencies of interest: to each port, out through
+            each open face without a port, and into each lossy material.
+        </p>
+        <p>What none of them accounts for is the residual, small in a converged run.</p>
+        <p>
+            Time-domain solvers add the energies of the whole run, with the work time-varying
+            materials do on the field.
+        </p>
+    {:else if kind.type === 'port_signals'}
+        <p>
+            Each port mode’s incident and outgoing power waves over time, referred to its reference
+            impedance, and their absolute spectra: the Fourier transforms as they are, not divided
+            by the excitation’s spectrum.
+        </p>
+        <p>
+            For runs where S-parameters do not hold, such as with diodes, they show DC, harmonics
+            and sidebands.
+        </p>
+    {:else}
+        <p>The scattering matrix between ports, over the frequencies of interest.</p>
+        <p>Each port it names must be excited by the setup that runs it.</p>
+    {/if}
+{/snippet}
+
+{#snippet stepHelp()}
+    <p>
+        {dimension === 'two'
+            ? 'The pattern runs around the x–z plane, its angle θ from z towards x.'
+            : 'The pattern covers θ from 0 to 180° and φ from 0 to 360°.'}
+    </p>
+    <p>The step is rounded to divide the circle evenly, at most 90°.</p>
+{/snippet}
+
 {#snippet portsSection(target: OutputInfo, chosen: number[] | null)}
     <label class="flex items-center gap-2">
         <input
@@ -362,14 +449,19 @@ domain along are marked, as what the monitor records leaves part of the domain o
                         )
                     )} />
             <span class="eyebrow">Absolute spectrum</span>
+            <Help title="Absolute spectrum">
+                <p>
+                    The Fourier transform of the recorded signal over a band of its own, not divided
+                    by the excitation’s spectrum.
+                </p>
+                <p>
+                    It shows where a time-varying material sends energy, also outside the
+                    frequencies of interest.
+                </p>
+                <p>The mesh is made fine enough for the band’s end.</p>
+            </Help>
         </label>
         {#if band}
-            <p class="text-muted">
-                The Fourier transform of the recorded signal over a band of its own, not divided by
-                the excitation’s spectrum. It shows where a time-varying material sends energy, also
-                outside the frequencies of interest. The mesh is made fine enough for the band’s
-                end.
-            </p>
             <div class="grid grid-cols-2 gap-3">
                 <ExprInput
                     label="From"
@@ -402,14 +494,19 @@ domain along are marked, as what the monitor records leaves part of the domain o
                         )
                     )} />
             <span class="eyebrow">Conversion</span>
+            <Help title="Conversion">
+                <!-- prettier-ignore -->
+                <p>
+                    For a material modulated periodically: what leaves at <code>f + n·fm</code>
+                    for each unit that comes in at
+                    <code>f</code>, per order
+                    <code>n</code>, over the frequencies of interest.
+                </p>
+                <p>The excitation’s band must be narrower than fm, or the orders overlap.</p>
+            </Help>
         </label>
         {#if conversion}
             {@const orders = conversion.orders}
-            <p class="text-muted">
-                For a material modulated periodically: what leaves at f + n·fm for each unit that
-                comes in at f, per order n, over the frequencies of interest. The excitation’s band
-                must be narrower than fm, or the orders overlap.
-            </p>
             <div class="grid grid-cols-3 gap-3">
                 <ExprInput
                     label="Modulation frequency fm"
@@ -487,7 +584,10 @@ domain along are marked, as what the monitor records leaves part of the domain o
                                 edits.outputs.update(store, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Type</span>
+                        <span class="label flex items-center gap-1">
+                            Type
+                            <Help title={types[kind.type]}>{@render typeHelp(kind)}</Help>
+                        </span>
                         <select
                             class={select_}
                             value={kind.type}
@@ -516,10 +616,6 @@ domain along are marked, as what the monitor records leaves part of the domain o
                 {/if}
 
                 {#if kind.type === 'field_probe'}
-                    <p class="text-muted">
-                        Records one field component at a point over time; its spectrum comes with
-                        it.
-                    </p>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="flex flex-col gap-1">
                             <span class="label">Field</span>
@@ -566,13 +662,6 @@ domain along are marked, as what the monitor records leaves part of the domain o
                     {@render bandSection(target, kind.band ?? null)}
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'voltage'}
-                    <p class="text-muted">
-                        Records the voltage ∫E·dl from one point to the other over time, with its
-                        spectrum: along the mesh’s edges, along x, then {dimension === 'three'
-                            ? 'y, then z'
-                            : 'z'}, the mesh having lines through both ends. In a static field it is
-                        the potential of the first over the second.
-                    </p>
                     {#each [['position', 'From'], ['end', 'To']] as const as [side, label] (side)}
                         <AnchorField
                             point={kind[side]}
@@ -618,28 +707,10 @@ domain along are marked, as what the monitor records leaves part of the domain o
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'current'}
                     {@const region = kind.region}
-                    <p class="text-muted">
-                        Records the total current ∮H·dl around a rectangle over time, with its
-                        spectrum: conduction and displacement current through it, {dimension ===
-                        'three'
-                            ? 'along the axis it is flat in, its two ends equal there'
-                            : 'along y'}. Its sides lie on the nearest cell centers.
-                    </p>
                     {@render regionTable(target, region)}
                     {@render bandSection(target, kind.band ?? null)}
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'field_monitor'}
-                    <p class="text-muted">
-                        {#if surfaceFields.has(kind.field)}
-                            Records on the surfaces of perfect and lossy metals, or those inside a
-                            region, as {dimension === 'two'
-                                ? 'pieces of the outlines'
-                                : 'triangles'} about a cell across, at one frequency or at times.
-                        {:else}
-                            Records a field over the domain, or a region of it, at one frequency or
-                            at times.
-                        {/if}
-                    </p>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="flex flex-col gap-1">
                             <span class="label">Quantity</span>
@@ -675,11 +746,24 @@ domain along are marked, as what the monitor records leaves part of the domain o
                             </select>
                         </label>
                         <label class="flex flex-col gap-1">
-                            <span class="label">Precision</span>
+                            <span class="label flex items-center gap-1">
+                                Precision
+                                <Help title="Precision">
+                                    <p>How the values are stored, compressed:</p>
+                                    <ul>
+                                        <li>f64 exact, about 3× smaller than plain f64;</li>
+                                        <li>f32, about 10×;</li>
+                                        <li>
+                                            16, 12 or 8 bits of each snapshot's peak, about 37×, 60×
+                                            and 150×.
+                                        </li>
+                                    </ul>
+                                    <p>They are served as f64 either way.</p>
+                                </Help>
+                            </span>
                             <select
                                 class={select_}
                                 value={kind.precision ?? 'single'}
-                                title="How the values are stored, compressed: f64 exact (about 3× smaller than plain f64), f32 (about 10×), or 16, 12 or 8 bits of each snapshot's peak (about 37×, 60× and 150×). Served as f64 either way."
                                 onchange={(event) =>
                                     run(() =>
                                         patchKind(target, ['precision'], event.currentTarget.value)
@@ -746,14 +830,19 @@ domain along are marked, as what the monitor records leaves part of the domain o
                                         )
                                     )} />
                             Automatic spacing
+                            <Help title="Automatic spacing">
+                                <p>
+                                    Snapshots fall on the solver's time steps: every Nth step, or,
+                                    left automatic, the most steps apart that still give 20 per
+                                    period of the highest frequency of interest.
+                                </p>
+                                <p>
+                                    The setup's mesh preview gives the time step, how often each
+                                    monitor takes a snapshot and how much memory it needs; the
+                                    result shows the spacing it had.
+                                </p>
+                            </Help>
                         </label>
-                        <p class="text-muted text-xs">
-                            Snapshots fall on the solver's time steps: every Nth step, or, left
-                            automatic, the most steps apart that still give 20 per period of the
-                            highest frequency of interest. The setup's mesh preview gives the time
-                            step, how often each monitor takes a snapshot and how much memory it
-                            needs; the result shows the spacing it had.
-                        </p>
                         <label class="flex items-center gap-2">
                             <input
                                 type="checkbox"
@@ -782,25 +871,19 @@ domain along are marked, as what the monitor records leaves part of the domain o
                                     )
                                 )} />
                         {surfaceFields.has(kind.field) ? 'Every conductor' : 'The whole domain'}
+                        <Help title="Region">
+                            <p>
+                                Unchecked, the monitor records a region. Along an axis where the
+                                region is thinner than a cell, the nearest node is taken: equal ends
+                                along every axis record one point.
+                            </p>
+                        </Help>
                     </label>
                     {#if kind.region}
                         {@const region = kind.region}
                         {@render regionTable(target, region, true)}
-                        <p class="text-muted text-xs">
-                            Along an axis where the region is thinner than a cell, the nearest node
-                            is taken: equal ends along every axis record one point.
-                        </p>
                     {/if}
                 {:else if kind.type === 'far_field'}
-                    <p class="text-muted">
-                        The field far away at one frequency, transformed from the tangential fields
-                        on a closed surface around the structure: its pattern over every direction,
-                        the directivity, and the gain where ports or sources drive the run. A plane
-                        wave's run gives its bistatic radar cross section{dimension === 'two'
-                            ? ', per unit length: the scattering width'
-                            : ''}. Walls the surface leans on count as mirrors; periodic faces are
-                        not supported.
-                    </p>
                     <div class="grid grid-cols-2 gap-3">
                         <ExprInput
                             label="Frequency"
@@ -812,10 +895,15 @@ domain along are marked, as what the monitor records leaves part of the domain o
                                 label="Pattern step"
                                 unit="°"
                                 info={kind.step}
-                                commit={(value) => patchKind(target, ['step'], value)} />
+                                commit={(value) => patchKind(target, ['step'], value)}>
+                                {#snippet help()}{@render stepHelp()}{/snippet}
+                            </ExprInput>
                         {:else}
                             <div class="flex flex-col gap-1">
-                                <span class="label">Pattern step</span>
+                                <span class="label flex items-center gap-1">
+                                    Pattern step
+                                    <Help title="Pattern step">{@render stepHelp()}</Help>
+                                </span>
                                 <span class="text-muted py-1.5 text-sm">5°</span>
                             </div>
                         {/if}
@@ -834,12 +922,6 @@ domain along are marked, as what the monitor records leaves part of the domain o
                                 )} />
                         Default step, 5°
                     </label>
-                    <p class="text-muted text-xs">
-                        {dimension === 'two'
-                            ? 'The pattern runs around the x–z plane, its angle θ from z towards x.'
-                            : 'The pattern covers θ from 0 to 180° and φ from 0 to 360°.'}
-                        The step is rounded to divide the circle evenly, at most 90°.
-                    </p>
                     <label class="flex items-center gap-2">
                         <input
                             type="checkbox"
@@ -853,32 +935,22 @@ domain along are marked, as what the monitor records leaves part of the domain o
                                     )
                                 )} />
                         Automatic surface, one cell inside the open faces
+                        <Help title="Surface">
+                            <p>
+                                Unchecked, the surface runs on the mesh nodes nearest the region's
+                                faces, inside the automatic one.
+                            </p>
+                            <p>
+                                It must enclose every source and scatterer; a face on a wall is left
+                                to the wall's mirror image.
+                            </p>
+                        </Help>
                     </label>
                     {#if kind.region}
                         {@const region = kind.region}
                         {@render regionTable(target, region)}
-                        <p class="text-muted text-xs">
-                            The surface runs on the mesh nodes nearest the region's faces, inside
-                            the automatic one. It must enclose every source and scatterer; a face on
-                            a wall is left to the wall's mirror image.
-                        </p>
                     {/if}
-                {:else if kind.type === 'energy_balance'}
-                    <p class="text-muted">
-                        Where each run’s power goes over the frequencies of interest: to each port,
-                        out through each open face without a port, and into each lossy material.
-                        What none of them accounts for is the residual, small in a converged run.
-                        Time-domain solvers add the energies of the whole run, with the work
-                        time-varying materials do on the field.
-                    </p>
                 {:else if kind.type === 'port_signals'}
-                    <p class="text-muted">
-                        Each port mode’s incident and outgoing power waves over time, referred to
-                        its reference impedance, and their absolute spectra: the Fourier transforms
-                        as they are, not divided by the excitation’s spectrum. For runs where
-                        S-parameters do not hold, such as with diodes, they show DC, harmonics and
-                        sidebands.
-                    </p>
                     {@render portsSection(target, kind.ports ?? null)}
                     <section class="grid gap-3">
                         <label class="flex items-center gap-1.5">
@@ -895,13 +967,16 @@ domain along are marked, as what the monitor records leaves part of the domain o
                                         )
                                     )} />
                             <span class="eyebrow">Own band</span>
+                            <Help title="Own band">
+                                <p>
+                                    The spectra over a band of their own instead of the frequencies
+                                    of interest.
+                                </p>
+                                <p>From 0 it holds DC; the mesh is made fine enough for its end.</p>
+                            </Help>
                         </label>
                         {#if kind.band}
                             {@const band = kind.band}
-                            <p class="text-muted">
-                                The spectra over this band instead of the frequencies of interest.
-                                From 0 it holds DC; the mesh is made fine enough for its end.
-                            </p>
                             <div class="grid grid-cols-2 gap-3">
                                 <ExprInput
                                     label="From"
@@ -921,11 +996,7 @@ domain along are marked, as what the monitor records leaves part of the domain o
                             </p>
                         {/if}
                     </section>
-                {:else}
-                    <p class="text-muted">
-                        The scattering matrix between ports, over the frequencies of interest. Each
-                        port it names must be excited by the setup that runs it.
-                    </p>
+                {:else if kind.type === 's_parameters'}
                     {@render portsSection(target, kind.ports ?? null)}
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {/if}

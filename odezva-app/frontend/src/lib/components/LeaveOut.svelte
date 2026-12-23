@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import type { ProjectDetails, SolverSetupString } from '$lib/generated/editor/models';
     import { treeRows } from '$lib/tree';
     import {
@@ -71,24 +72,37 @@
 {/snippet}
 
 <section class="grid gap-2">
-    <button
-        type="button"
-        class="eyebrow flex items-center gap-2 text-left"
-        aria-expanded={shown}
-        onclick={() => (open = !shown)}>
-        <span>{shown ? '▾' : '▸'} Leave out</span>
-        {#if summary}
-            <span class="text-muted normal-case">{summary}</span>
-        {/if}
-    </button>
+    <div class="flex items-center gap-1.5">
+        <button
+            type="button"
+            class="eyebrow flex items-center gap-2 text-left"
+            aria-expanded={shown}
+            onclick={() => (open = !shown)}>
+            <span>{shown ? '▾' : '▸'} Leave out</span>
+            {#if summary}
+                <span class="text-muted normal-case">{summary}</span>
+            {/if}
+        </button>
+        <Help title="Leave out">
+            <p>
+                What this setup leaves out is not in its model: its runs see the project as if it
+                were deleted.
+            </p>
+            <p>Use it to keep several variants in one project.</p>
+        </Help>
+    </div>
     {#if shown}
-        <p class="text-muted text-xs">
-            What this setup leaves out is not in its model: its runs see the project as if it were
-            deleted. Use it to keep several variants in one project.
-        </p>
         {#if tags.length}
             <div class="grid gap-1">
-                <span class="label">Tags</span>
+                <span class="label flex items-center gap-1">
+                    Tags
+                    <Help title="Tags">
+                        <p>
+                            A tag takes its nodes and what is in them, and on boards its layer or
+                            net.
+                        </p>
+                    </Help>
+                </span>
                 <ul class="grid gap-1">
                     {#each tags as entry (entry.tag)}
                         <li>
@@ -106,9 +120,6 @@
                         </li>
                     {/each}
                 </ul>
-                <span class="text-faint text-xs">
-                    A tag takes its nodes and what is in them, and on boards its layer or net.
-                </span>
             </div>
         {/if}
         {#if rows.length}

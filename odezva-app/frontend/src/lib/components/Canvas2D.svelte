@@ -1280,7 +1280,9 @@
 
     function keydown(event: KeyboardEvent) {
         cancelDrag(event);
-        const editing = (event.target as HTMLElement | null)?.closest('input, textarea, select');
+        const editing = (event.target as HTMLElement | null)?.closest(
+            'input, textarea, select, dialog'
+        );
         if (editing || !inGeometry) return;
         // Lists handle their own arrows and prevent the default.
         const arrow = ARROWS[event.key];

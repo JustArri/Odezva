@@ -1,4 +1,5 @@
 <script lang="ts">
+    import Help from './Help.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import type { SetupId } from '$lib/generated/editor/models';
     import type { DiagnosticResultArray, MesherInfo } from '$lib/generated/runtime/models';
@@ -115,6 +116,9 @@
             {mesher ? `With ${mesher.name}, ` : ''}as a run of the updated model would mesh it,
             without solving.
         </span>
+        <Help title="Mesh preview">
+            <p>Ask a run for the Mesh diagnostic to plot cell sizes along z with its results.</p>
+        </Help>
     </div>
     {#if error}
         <p class="text-danger text-xs">{error}</p>
@@ -138,8 +142,5 @@
                 <dd>{text}</dd>
             {/each}
         </dl>
-        <p class="text-faint text-xs">
-            Ask a run for the Mesh diagnostic to plot cell sizes along z with its results.
-        </p>
     {/if}
 </div>

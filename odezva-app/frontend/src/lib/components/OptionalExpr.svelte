@@ -5,6 +5,8 @@
     import UnitSymbol from './UnitSymbol.svelte';
     import Icon from '@iconify/svelte';
     import x from '@iconify-icons/lucide/x';
+    import Help from './Help.svelte';
+    import type { Snippet } from 'svelte';
 
     let {
         label,
@@ -14,8 +16,11 @@
         fallback,
         initial,
         clearLabel = 'Use default',
+        help,
         commit
     }: {
+        /** What the field means, under a help icon after the label. */
+        help?: Snippet;
         label: string;
         /** A symbol after the label, as its base and its subscript. */
         symbol?: [string, string];
@@ -52,6 +57,9 @@
                 (<UnitSymbol base={symbol[0]} sub={symbol[1]} />)
             {/if}
         </span>
+        {#if help}
+            <Help title={label}>{@render help()}</Help>
+        {/if}
         {#if info}
             <button
                 type="button"

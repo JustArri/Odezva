@@ -7,6 +7,7 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { toSource } from '$lib/source';
     import { formatNumber } from '$lib/units';
+    import Help from './Help.svelte';
 
     let { job, store }: { job: Job; store: ProjectStore } = $props();
 
@@ -71,16 +72,23 @@
 </script>
 
 <section class="grid gap-2">
-    <h3 class="eyebrow">Mesh passes</h3>
+    <div class="flex items-center gap-1.5">
+        <h3 class="eyebrow">Mesh passes</h3>
+        {#if record}
+            <Help title="Mesh passes">
+                <p>Each pass multiplies the setup's settings by {record.settings.factor}.</p>
+                <p>
+                    They settle once no S-parameter moves by more than {record.settings.tolerance}
+                    from the pass before, after {record.settings.min_passes} to {record.settings
+                        .max_passes} passes.
+                </p>
+            </Help>
+        {/if}
+    </div>
     {#if error}
         <p class="text-danger text-xs">{error}</p>
     {/if}
     {#if record}
-        <p class="text-muted text-xs">
-            Each pass multiplies the setup's settings by {record.settings.factor}; they settle once
-            no S-parameter moves by more than {record.settings.tolerance} from the pass before, after
-            {record.settings.min_passes} to {record.settings.max_passes} passes.
-        </p>
         <table class="w-fit text-xs tabular-nums">
             <thead>
                 <tr class="text-muted text-left">

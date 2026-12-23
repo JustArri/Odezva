@@ -35,6 +35,7 @@
     import { formatNumber } from '$lib/units';
     import ComplexPlane from './ComplexPlane.svelte';
     import Plot, { type PlotBand, type PlotSeries } from './Plot.svelte';
+    import Help from './Help.svelte';
 
     let {
         title,
@@ -51,7 +52,8 @@
         band = null,
         xLabel = null,
         goals = [],
-        controls
+        controls,
+        help
     }: {
         title: string;
         /** The kind of chart, such as `spectrum`: each remembers its view. */
@@ -76,6 +78,8 @@
         goals?: GoalMark[];
         /** More controls for the header, such as which curves to show. */
         controls?: Snippet;
+        /** Help icons beside the title, explaining the chart. */
+        help?: Snippet;
     } = $props();
 
     const remembered = $derived(ui.complexView(kind) as ComplexView | null);
@@ -274,7 +278,31 @@
 
 <div class="grid gap-1">
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <h4 class="eyebrow">{title}</h4>
+        <div class="flex items-center gap-1.5">
+            <h4 class="eyebrow">{title}</h4>
+            {@render help?.()}
+            {#if view === 'impedance'}
+                <Help title="Impedance">
+                    <p>
+                        Z = Z₀ (1 + S) / (1 − S), Z₀ being the impedance the reflection is referred
+                        to, or for power waves against a complex Z₀, Z = (Z₀* + S Z₀) / (1 − S):
+                    </p>
+                    <ul>
+                        {#each reflections as curve, index (index)}
+                            {@const z = curve.reference ?? 50}
+                            <li>
+                                {curve.label}
+                                {typeof z === 'number'
+                                    ? `${formatNumber(z)} Ω`
+                                    : typeof z.re === 'number'
+                                      ? `${formatImpedance(z as { re: number; im: number })} Ω`
+                                      : `${curve.referenceLabel ?? 'its load'}, at each frequency`}
+                            </li>
+                        {/each}
+                    </ul>
+                </Help>
+            {/if}
+        </div>
         {@render controls?.()}
         <div class="ml-auto flex items-center gap-3">
             {#if goals.length && !isPlane(view)}
@@ -358,21 +386,6 @@
         {#if (view === 'vswr' || view === 'impedance') && reflections.length < curves.length}
             <p class="text-muted text-xs">
                 {viewLabels[view]} is shown for the reflections only.
-            </p>
-        {/if}
-        {#if view === 'impedance'}
-            <p class="text-muted text-xs">
-                Z = Z₀ (1 + S) / (1 − S), Z₀ being the impedance the reflection is referred to, or
-                for power waves against a complex Z₀, Z = (Z₀* + S Z₀) / (1 − S):
-                {reflections
-                    .map((curve) => {
-                        const z = curve.reference ?? 50;
-                        if (typeof z === 'number') return `${curve.label} ${formatNumber(z)} Ω`;
-                        if (typeof z.re === 'number')
-                            return `${curve.label} ${formatImpedance(z as { re: number; im: number })} Ω`;
-                        return `${curve.label} ${curve.referenceLabel ?? 'its load'}, at each frequency`;
-                    })
-                    .join(', ')}.
             </p>
         {/if}
     {/if}

@@ -29,6 +29,7 @@
     } from '$lib/shapes';
     import { solid, solidBounds } from '$lib/solids';
     import ExprInput from './ExprInput.svelte';
+    import Help from './Help.svelte';
 
     let {
         shape,
@@ -253,6 +254,52 @@
     }
 </script>
 
+{#snippet shapeHelp()}
+    {#if shape.type === 'ring'}
+        <p>
+            Leave both angles empty for a whole ring; the arc runs counterclockwise from the start
+            angle to the end angle.
+        </p>
+        <p>An inner radius of 0 makes a disk or a pie slice.</p>
+    {:else if shape.type === 'polygon'}
+        <p>Points in order around the polygon; the last joins the first.</p>
+        <ul>
+            <li>Edges must not cross, and holes lie inside apart from each other.</li>
+            <li>
+                Under <Icon icon={ellipsis} class="inline" />, an arc point makes the edge into a
+                point an arc through it, and a fillet or chamfer rounds or cuts the corner between
+                two straight edges.
+            </li>
+        </ul>
+    {:else if shape.type === 'path'}
+        <p>
+            A trace of the width along its points; an arc point makes the stretch into a point an
+            arc through it. Bends are round.
+        </p>
+    {:else if shape.type === 'cylinder'}
+        <p>Leave the inner radius empty for a solid cylinder.</p>
+    {:else if shape.type === 'cone'}
+        <p>
+            Leave the inner radii empty for a solid cone; an empty inner end radius keeps the wall
+            as thick as at the start.
+        </p>
+    {:else if shape.type === 'torus'}
+        <p>The radius runs from the center to the middle of the tube, around the axis.</p>
+    {:else if shape.type === 'revolve'}
+        <p>
+            Its profile is set through the API for now: drawn in the half-plane of the axis, it
+            turns about the line through the origin along the axis.
+        </p>
+        <p>Leave both angles empty for a whole turn.</p>
+    {:else if shape.type === 'extrusion'}
+        <p>Its profile is set through the API for now.</p>
+    {/if}
+    {#if !space && !isSolid(shape.type)}
+        <p>Angles in degrees from +x towards +z, counterclockwise in the view.</p>
+    {/if}
+    <p>To turn, scale or move the shape, use its transform.</p>
+{/snippet}
+
 {#snippet pointList(infos: VertexExprInfo[], path: string, closed: boolean)}
     <div class="text-muted grid grid-cols-[2rem_1fr_1fr_2rem_2rem] gap-2 text-xs">
         <span>#</span>
@@ -340,7 +387,12 @@
 <div class="grid gap-3">
     {#if space}
         <label class="flex w-48 flex-col gap-1">
-            <span class="label">Shape</span>
+            <span class="label flex items-center gap-1">
+                Shape
+                <Help title={space && shape.type === 'box' ? 'Box' : shapeLabels[shape.type]}>
+                    {@render shapeHelp()}
+                </Help>
+            </span>
             <select
                 class="control"
                 value={shape.type}
@@ -356,12 +408,22 @@
         </label>
     {:else if isSolid(shape.type)}
         <div class="flex w-48 flex-col gap-1">
-            <span class="label">Shape</span>
+            <span class="label flex items-center gap-1">
+                Shape
+                <Help title={space && shape.type === 'box' ? 'Box' : shapeLabels[shape.type]}>
+                    {@render shapeHelp()}
+                </Help>
+            </span>
             <span>{shapeLabels[shape.type]}</span>
         </div>
     {:else}
         <label class="flex w-48 flex-col gap-1">
-            <span class="label">Shape</span>
+            <span class="label flex items-center gap-1">
+                Shape
+                <Help title={space && shape.type === 'box' ? 'Box' : shapeLabels[shape.type]}>
+                    {@render shapeHelp()}
+                </Help>
+            </span>
             <select
                 class="control"
                 value={shape.type}
@@ -385,7 +447,29 @@
             <ExprInput label="z max" {unit} info={shape.max.z!} commit={set('max.z')} />
         </div>
         <div class="grid gap-1">
-            <span class="label">{space ? 'Edge bevels' : 'Corner bevels'}</span>
+            <span class="label flex items-center gap-1">
+                {space ? 'Edge bevels' : 'Corner bevels'}
+                <Help title={space ? 'Edge bevels' : 'Corner bevels'}>
+                    {#if space}
+                        <!-- prettier-ignore -->
+                        <p>
+                            A bevel's edges are names like <code>x_max·z_max</code>, a face like
+                            <code>y_min</code>
+                            for all its edges, or
+                            <code>all</code>; separate several by commas.
+                        </p>
+                        <p>Three equal fillets round their corner into a ball.</p>
+                    {:else}
+                        <!-- prettier-ignore -->
+                        <p>
+                            A bevel's corners are names like <code>x_max·z_max</code>, a side like
+                            <code>x_min</code>
+                            for both its corners, or
+                            <code>all</code>; separate several by commas.
+                        </p>
+                    {/if}
+                </Help>
+            </span>
             {#each shape.bevels ?? [] as bevel, index (index)}
                 <div class="grid grid-cols-[7rem_1fr_2rem] items-end gap-2">
                     <label class="col-span-3 flex flex-col gap-1">
@@ -454,7 +538,17 @@
         {#if text != null}
             <div class="grid gap-2">
                 <label class="flex flex-col gap-1">
-                    <span class="label">Points ({unit}), one per line: x, z</span>
+                    <span class="label flex items-center gap-1">
+                        Points ({unit}), one per line: x, z
+                        <Help title="Points">
+                            <p>
+                                Separate x and z by a comma, a tab (as spreadsheets copy columns), a
+                                semicolon or spaces; values may be expressions.
+                            </p>
+                            <p>A JSON array of [x, z] pairs works too.</p>
+                            <p>Lines starting with # are skipped.</p>
+                        </Help>
+                    </span>
                     <textarea
                         class="control h-48 resize-y py-1 font-mono text-[13px]"
                         spellcheck="false"
@@ -473,11 +567,6 @@
                 {#if textError}
                     <p class="text-danger text-xs">{textError}</p>
                 {/if}
-                <p class="text-muted text-xs">
-                    Separate x and z by a comma, a tab (as spreadsheets copy columns), a semicolon
-                    or spaces; values may be expressions. A JSON array of [x, z] pairs works too.
-                    Lines starting with # are skipped.
-                </p>
                 <div class="flex gap-2">
                     <button type="button" class="btn btn-primary" onclick={applyText}>Apply</button>
                     <button
@@ -709,47 +798,14 @@
             </div>
             <ExprInput label="From" {unit} info={shape.from} commit={set('from')} />
             <ExprInput label="To" {unit} info={shape.to} commit={set('to')} />
-            <ExprInput label="Taper" unit="°" info={or(shape.taper)} commit={set('taper')} />
+            <ExprInput label="Taper" unit="°" info={or(shape.taper)} commit={set('taper')}>
+                {#snippet help()}
+                    <p>
+                        A taper leans the sides in by its angle from the start towards the end; a
+                        negative one leans them out.
+                    </p>
+                {/snippet}
+            </ExprInput>
         </div>
     {/if}
-
-    <p class="text-muted text-xs">
-        {#if shape.type === 'ring'}
-            Leave both angles empty for a whole ring; the arc runs counterclockwise from the start
-            angle to the end angle. An inner radius of 0 makes a disk or a pie slice.
-        {:else if shape.type === 'polygon'}
-            Points in order around the polygon; the last joins the first. Edges must not cross, and
-            holes lie inside apart from each other. Under
-            <Icon icon={ellipsis} class="inline" />, an arc point makes the edge into a point an arc
-            through it, and a fillet or chamfer rounds or cuts the corner between two straight
-            edges.
-        {:else if shape.type === 'path'}
-            A trace of the width along its points; an arc point makes the stretch into a point an
-            arc through it. Bends are round.
-        {:else if shape.type === 'cylinder'}
-            Leave the inner radius empty for a solid cylinder.
-        {:else if shape.type === 'cone'}
-            Leave the inner radii empty for a solid cone; an empty inner end radius keeps the wall
-            as thick as at the start.
-        {:else if shape.type === 'torus'}
-            The radius runs from the center to the middle of the tube, around the axis.
-        {:else if shape.type === 'revolve'}
-            Its profile is set through the API for now: drawn in the half-plane of the axis, it
-            turns about the line through the origin along the axis. Leave both angles empty for a
-            whole turn.
-        {:else if shape.type === 'box' && space}
-            A bevel's edges are names like x_max·z_max, a face like y_min for all its edges, or all;
-            separate several by commas. Three equal fillets round their corner into a ball.
-        {:else if shape.type === 'box'}
-            A bevel's corners are names like x_max·z_max, a side like x_min for both its corners, or
-            all; separate several by commas.
-        {:else if shape.type === 'extrusion'}
-            Its profile is set through the API for now. A taper leans the sides in by its angle from
-            the start towards the end; a negative one leans them out.
-        {/if}
-        {#if !space && !isSolid(shape.type)}
-            Angles in degrees from +x towards +z, counterclockwise in the view.
-        {/if}
-        To turn, scale or move the shape, use its transform.
-    </p>
 </div>

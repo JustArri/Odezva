@@ -13,6 +13,7 @@
         type XZ
     } from '$lib/transform';
     import ExprInput from './ExprInput.svelte';
+    import Help from './Help.svelte';
     import { ui } from '$lib/state/ui.svelte';
 
     let {
@@ -113,6 +114,14 @@
             <span class="font-semibold">{open ? '▾' : '▸'} Transform</span>
             <span class="text-muted text-xs">{identity ? 'none' : open ? '' : 'set'}</span>
         </button>
+        <Help title="Transform">
+            <ul>
+                <li>Scales{flat || space ? ' and rotates' : ''} about the pivot, then moves.</li>
+                <li>A negative scale mirrors.</li>
+                <li>Empty means none{flat ? '; angles turn counterclockwise' : ''}.</li>
+                <li>Values must be constant, but for copy indices in copy nodes.</li>
+            </ul>
+        </Help>
         <div class="ml-auto flex gap-1">
             {#if center}
                 <button
@@ -227,10 +236,5 @@
                     commit={set('origin', 'z')} />
             </div>
         {/if}
-        <p class="text-muted text-xs">
-            Scales{flat || space ? ' and rotates' : ''} about the pivot, then moves. A negative scale
-            mirrors. Empty means none{flat ? '; angles turn counterclockwise' : ''}. Values must be
-            constant, but for copy indices in copy nodes.
-        </p>
     {/if}
 </section>

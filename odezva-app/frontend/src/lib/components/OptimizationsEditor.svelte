@@ -28,6 +28,7 @@
     import TextCell from './TextCell.svelte';
     import MaskGrid from './MaskGrid.svelte';
     import RawCopy from './RawCopy.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -386,15 +387,20 @@
 
                 <section class="grid gap-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h3 class="eyebrow">Parameters</h3>
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="eyebrow">Parameters</h3>
+                            <Help title="Parameters">
+                                <p>
+                                    Each varies between its bounds, from its start (by default their
+                                    middle).
+                                </p>
+                            </Help>
+                        </div>
                         <RawCopy
                             label="parameters"
                             value={target.parameters ?? []}
                             paste={(value) => pasteList(target, 'parameters', value)} />
                     </div>
-                    <p class="text-muted text-xs">
-                        Each varies between its bounds, from its start (by default their middle).
-                    </p>
                     {#each target.parameters ?? [] as varied, index (varied.parameter)}
                         <div class="flex flex-wrap items-end gap-2">
                             <label class="flex flex-col gap-1">
@@ -478,11 +484,13 @@
 
                 {#if details.masks.length}
                     <section class="grid gap-2">
-                        <h3 class="eyebrow">Masks</h3>
-                        <p class="text-muted text-xs">
-                            Each varies every free cell, from its value in the project; the best
-                            point's mask applies as a parameter's value does.
-                        </p>
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="eyebrow">Masks</h3>
+                            <Help title="Masks">
+                                <p>Each varies every free cell, from its value in the project.</p>
+                                <p>The best point's mask applies as a parameter's value does.</p>
+                            </Help>
+                        </div>
                         {#each target.masks ?? [] as varied, index (varied.mask)}
                             {@const mask = details.masks.find(
                                 (entry) => entry.name === varied.mask
@@ -546,16 +554,21 @@
 
                 <section class="grid gap-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h3 class="eyebrow">Goals</h3>
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="eyebrow">Goals</h3>
+                            <Help title="Goals">
+                                <p>
+                                    A point's cost adds up each goal's weighted squared miss over
+                                    its band ({frequencyUnit}); the search lowers it.
+                                </p>
+                                <p>With no goals, a script tells each point's cost.</p>
+                            </Help>
+                        </div>
                         <RawCopy
                             label="goals"
                             value={goals}
                             paste={(value) => pasteList(target, 'goals', value)} />
                     </div>
-                    <p class="text-muted text-xs">
-                        A point's cost adds up each goal's weighted squared miss over its band ({frequencyUnit});
-                        the search lowers it. With no goals, a script tells each point's cost.
-                    </p>
                     {#each goals as goal, index (index)}
                         {@const m = goal.measure}
                         <div class="border-line grid gap-2 rounded border p-3">
@@ -1051,14 +1064,21 @@
                 </section>
 
                 <section class="grid gap-2">
-                    <h3 class="eyebrow">Verify</h3>
-                    <p class="text-muted text-xs">
-                        A coarse mesh flatters some points more than others, and a search goes where
-                        it flatters most. Name a setup to trust, such as a finer mesh: each batch's
-                        best points run there too, their fine − coarse difference corrects the
-                        points after them, and only verified points can be the best. Not counted in
-                        the budget.
-                    </p>
+                    <div class="flex items-center gap-1.5">
+                        <h3 class="eyebrow">Verify</h3>
+                        <Help title="Verify">
+                            <p>
+                                A coarse mesh flatters some points more than others, and a search
+                                goes where it flatters most.
+                            </p>
+                            <p>
+                                Name a setup to trust, such as a finer mesh: each batch's best
+                                points run there too, their fine − coarse difference corrects the
+                                points after them, and only verified points can be the best.
+                            </p>
+                            <p>Not counted in the budget.</p>
+                        </Help>
+                    </div>
                     <div class="flex flex-wrap items-end gap-3">
                         <label class="flex min-w-0 flex-col gap-1">
                             <span class="label">Verify on</span>
@@ -1103,23 +1123,23 @@
                     </div>
                     {#if keepsMesh(target) || target.fixed_mesh}
                         <label
-                            class="flex items-start gap-2 text-sm"
+                            class="flex items-center gap-2 text-sm"
                             title="Mesh every point through the start point's mesh lines">
                             <input
                                 type="checkbox"
-                                class="mt-1 accent-(--c-accent)"
+                                class="accent-(--c-accent)"
                                 checked={target.fixed_mesh ?? false}
                                 onchange={(event) =>
                                     update(target, { fixed_mesh: event.currentTarget.checked })} />
-                            <span>
-                                Keep the start point's mesh
-                                <span class="text-muted block text-xs">
+                            <span>Keep the start point's mesh</span>
+                            <Help title="Keep the start point's mesh">
+                                <p>
                                     Every point is meshed through the start's lines, with only those
                                     what it moves needs added, so points differ by their geometry
                                     rather than by a new mesh: the search sees smoother costs.
-                                    Verify runs mesh as usual.
-                                </span>
-                            </span>
+                                </p>
+                                <p>Verify runs mesh as usual.</p>
+                            </Help>
                         </label>
                     {/if}
                 </section>

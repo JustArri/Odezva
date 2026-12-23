@@ -43,7 +43,9 @@
         if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
         const editing =
             event.target instanceof Element &&
-            event.target.closest('input, textarea, select, [contenteditable], [role="dialog"]');
+            event.target.closest(
+                'input, textarea, select, [contenteditable], [role="dialog"], dialog'
+            );
         if (editing) return;
         const item = items.find((entry) => entry.id === selected);
         if (!item) return;

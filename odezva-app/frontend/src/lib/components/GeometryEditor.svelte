@@ -93,6 +93,7 @@
     import { profileAxes } from '$lib/solids';
     import type { Axis, PointString, ShapeString } from '$lib/generated/editor/models';
     import OptionalExpr from './OptionalExpr.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -296,7 +297,9 @@
         if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
         const editing =
             event.target instanceof Element &&
-            event.target.closest('input, textarea, select, [contenteditable], [role="dialog"]');
+            event.target.closest(
+                'input, textarea, select, [contenteditable], [role="dialog"], dialog'
+            );
         if (editing) return;
         if (event.key === 'Escape') {
             if (picked.length || object || conductor || meshNode || group) {
@@ -491,19 +494,30 @@
     {@const open = ui.cardOpen('bounds', true)}
     {#if box}
         <section class="grid gap-2">
-            <button
-                type="button"
-                class="flex items-center gap-2 text-left"
-                aria-expanded={open}
-                onclick={() => ui.setCardOpen('bounds', !open)}>
-                <span class="font-semibold">{open ? '▾' : '▸'} Bounding box</span>
-                {#if !open}
-                    <span class="text-muted text-xs tabular-nums">
-                        {box.axes.map((_, i) => formatNumber(box.max[i] - box.min[i])).join(' × ')}
-                        {unit}
-                    </span>
-                {/if}
-            </button>
+            <div class="flex items-center gap-2">
+                <button
+                    type="button"
+                    class="flex items-center gap-2 text-left"
+                    aria-expanded={open}
+                    onclick={() => ui.setCardOpen('bounds', !open)}>
+                    <span class="font-semibold">{open ? '▾' : '▸'} Bounding box</span>
+                    {#if !open}
+                        <span class="text-muted text-xs tabular-nums">
+                            {box.axes
+                                .map((_, i) => formatNumber(box.max[i] - box.min[i]))
+                                .join(' × ')}
+                            {unit}
+                        </span>
+                    {/if}
+                </button>
+                <Help title="Bounding box">
+                    <p>
+                        Where the model puts it{group
+                            ? ', around every enabled solid or shape it holds'
+                            : ''}; copies are not in it.
+                    </p>
+                </Help>
+            </div>
             {#if open}
                 <table class="w-fit text-xs tabular-nums">
                     <thead>
@@ -527,13 +541,119 @@
                         {/each}
                     </tbody>
                 </table>
-                <p class="text-muted text-xs">
-                    Where the model puts it{group
-                        ? ', around every enabled solid or shape it holds'
-                        : ''}; copies are not in it.
-                </p>
             {/if}
         </section>
+    {/if}
+{/snippet}
+
+{#snippet kindHelp(kind: NodeInfo['kind'])}
+    {#if kind === 'object'}
+        <ul>
+            {#if flat || space}
+                <!-- prettier-ignore -->
+                <li>
+                    Values must be constant, but for copy indices (
+                    <code>$i</code>,
+                    <code>$j</code>,
+                    <code>$k</code>,
+                    <code>$n</code>) in copy nodes.
+                </li>
+            {:else}
+                <li>Bounds must be constant.</li>
+            {/if}
+            <li>
+                Where {noun}s overlap, the one later in the list wins: drag rows to reorder them, or
+                use Alt+↑/↓.
+            </li>
+            <li>A disabled {noun} stays in the project but not in the model or the view.</li>
+        </ul>
+    {:else if kind === 'sheet'}
+        <p>A sheet conducts on the plane across its axis, with no thickness on the grid.</p>
+        <p>Of perfect conductor, or of lossy metal thicker than its skin depth, it is opaque.</p>
+    {:else if kind === 'board'}
+        <p>The board sits as KiCad draws it seen from above, with its bottom copper at z = 0.</p>
+        <p>
+            Its copper is sheets, its dielectric layers the outline extruded through them, its
+            plated holes rods of copper.
+        </p>
+        <p>The project keeps the file; re-import keeps what is set here.</p>
+    {:else if kind === 'wire'}
+        <p>
+            A thin wire runs along x, then y, then z from each point to the next, on the mesh lines,
+            which it puts through its points.
+        </p>
+        <ul>
+            <li>It needs constant values.</li>
+            <!-- prettier-ignore -->
+            <li>
+                A port or element anchors to its <code>start</code>,
+                <code>end</code>,
+                <code>middle</code>
+                or
+                <code>points[k]</code>.
+            </li>
+            <li>Lossy wires run as perfect conductors for now.</li>
+        </ul>
+    {:else if kind === 'mesh'}
+        <p>The solid the triangles of an STL file bound, filled with its material.</p>
+        <ul>
+            <li>Its triangles must close: a mesh with holes fills nothing.</li>
+            <li>The project keeps its triangles; re-import keeps what is set here.</li>
+        </ul>
+    {:else if kind === 'boolean'}
+        <p>
+            A boolean fills what its children make with its material: their union, their overlap, or
+            the first with the others cut out of it.
+        </p>
+        <ul>
+            <li>
+                Its children are its operands, in the list's order, and take no material of their
+                own; a group among them counts as everything in it.
+            </li>
+            <li>Drag nodes into it to add them.</li>
+            <li>Its transform moves it all.</li>
+        </ul>
+    {:else if kind === 'group'}
+        <ul>
+            <li>A group's transform moves everything in it, after their own transforms.</li>
+            <li>A disabled group takes what is in it out of the model.</li>
+            <li>New objects and groups go into the selected group.</li>
+        </ul>
+    {:else}
+        {#if kind === 'mirror'}
+            <p>
+                Its contents and their image across the plane through the origin, normal to the
+                axis.
+            </p>
+        {:else if kind === 'polar'}
+            <p>
+                Its contents turned by 360° / count about the axis through the origin, as a rotation
+                turns them.
+            </p>
+        {:else}
+            <p>
+                Its contents are one part; the group turns it by 360° / n about the axis through the
+                origin, and its v groups also mirror it across planes holding the axis, the first
+                holding {details.domain.dimension === 'three'
+                    ? 'the first other axis (x about z or y, y about x)'
+                    : 'x'}. Cₛ is that mirror alone.
+            </p>
+        {/if}
+        <ul>
+            <li>Copies of a solid or shape fill one union of its material.</li>
+            <!-- prettier-ignore -->
+            <li>
+                Fields inside may use the copy's index to make copies differ: {kind === 'array'
+                    ? '$i, $j and $k, its place along each step'
+                    : '$n, its number'}, as in
+                <code>1 + 0.2 * {kind === 'array' ? '$i' : '$n'}</code>.
+            </li>
+            <!-- prettier-ignore -->
+            <li>
+                Elements and outputs in it copy with it, named by their copy as
+                <code>load[2]</code>.
+            </li>
+        </ul>
     {/if}
 {/snippet}
 
@@ -620,15 +740,19 @@
 
 {#snippet tagsField(id: number, tags: string[])}
     <div class="grid gap-1">
+        <span class="label flex items-center gap-1">
+            Tags
+            <Help title="Tags">
+                <p>Tags group nodes across the tree; a group's tags cover what is in it.</p>
+                <p>Separate them with commas.</p>
+            </Help>
+        </span>
         <TextCell
             boxed
             label="Tags"
-            placeholder="none; separate with commas"
+            placeholder="none"
             value={tags.join(', ')}
             commit={(text) => patch(id, { tags: parseTags(text) })} />
-        <span class="text-faint text-xs">
-            Tags group nodes across the tree; a group's tags cover what is in it.
-        </span>
     </div>
 {/snippet}
 
@@ -1075,7 +1199,10 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">Name</span>
+                        <span class="label flex items-center gap-1">
+                            Name
+                            <Help title={label(target.kind)}>{@render kindHelp(target.kind)}</Help>
+                        </span>
                         <TextCell
                             boxed
                             label="{label('object')} name"
@@ -1101,12 +1228,6 @@
                             {unit}
                             {space}
                             commit={(shape) => patch(target.id, { shape })} />
-                        <p class="text-muted text-xs">
-                            Values must be constant, but for copy indices ($i, $j, $k, $n) in copy
-                            nodes. Where {noun}s overlap, the one later in the list wins: drag rows
-                            to reorder them, or use Alt+↑/↓. A disabled {noun} stays in the project but
-                            not in the model or the view.
-                        </p>
                     </section>
                 {:else}
                     {@const range = zRange(target.shape)}
@@ -1130,11 +1251,6 @@
                                         shape: interval(range.start.expression, end)
                                     })} />
                         </div>
-                        <p class="text-muted text-xs">
-                            Bounds must be constant. Where {noun}s overlap, the one later in the
-                            list wins: drag rows to reorder them, or use Alt+↑/↓. A disabled {noun}
-                            stays in the project but not in the model or the view.
-                        </p>
                     </section>
                 {/if}
                 <TransformFields
@@ -1151,7 +1267,10 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">Name</span>
+                        <span class="label flex items-center gap-1">
+                            Name
+                            <Help title={label(target.kind)}>{@render kindHelp(target.kind)}</Help>
+                        </span>
                         <TextCell
                             boxed
                             label="{label(target.kind)} name"
@@ -1223,7 +1342,15 @@
                                 initial="0.035"
                                 clearLabel="No thickness"
                                 commit={(thickness) =>
-                                    patch(sheet.id, { thickness: thickness ?? null })} />
+                                    patch(sheet.id, { thickness: thickness ?? null })}>
+                                {#snippet help()}
+                                    <p>
+                                        Lossy metal thinner than its skin depth passes some of a
+                                        wave as its sheet conductance σ·t says, so the sheet needs
+                                        its thickness.
+                                    </p>
+                                {/snippet}
+                            </OptionalExpr>
                         </div>
                         {#if sheet.profile.type === 'box'}
                             {@const box = sheet.profile}
@@ -1251,12 +1378,6 @@
                                 Its profile is a {sheet.profile.type}, which the API edits.
                             </p>
                         {/if}
-                        <p class="text-muted text-xs">
-                            A sheet conducts on the plane across its axis, with no thickness on the
-                            grid. Of perfect conductor, or of lossy metal thicker than its skin
-                            depth, it is opaque; thinner lossy metal passes some of a wave as its
-                            sheet conductance σ·t says, so it needs its thickness.
-                        </p>
                     </section>
                 {:else if target.kind === 'board'}
                     {@const board = target}
@@ -1397,21 +1518,24 @@
                                     </div>
                                 </div>
                             {/if}
-                            <p class="text-muted text-xs">
-                                {view.footprints.length} footprints. A port or element anchors to a pad
-                                by reference and number ({view.footprints
-                                    .flatMap((footprint) => footprint.pads)
-                                    .slice(0, 3)
-                                    .join(', ') || 'J1.1'}), and to the same point on another copper
-                                layer with @, as J1.1@B.Cu.
-                            </p>
+                            <div class="text-muted flex items-center gap-1 text-xs">
+                                {view.footprints.length} footprints
+                                <Help title="Pads">
+                                    <p>
+                                        A port or element anchors to a pad by reference and number ({view.footprints
+                                            .flatMap((footprint) => footprint.pads)
+                                            .slice(0, 3)
+                                            .join(', ') || 'J1.1'}).
+                                    </p>
+                                    <!-- prettier-ignore -->
+                                    <p>
+                                        It anchors to the same point on another copper layer with
+                                        <code>@</code>, as
+                                        <code>J1.1@B.Cu</code>.
+                                    </p>
+                                </Help>
+                            </div>
                         {/if}
-                        <p class="text-muted text-xs">
-                            The board sits as KiCad draws it seen from above, with its bottom copper
-                            at z = 0. Its copper is sheets, its dielectric layers the outline
-                            extruded through them, its plated holes rods of copper. The project
-                            keeps the file; re-import keeps what is set here.
-                        </p>
                     </section>
                 {:else}
                     {@const wire = target}
@@ -1421,7 +1545,13 @@
                                 label="Radius"
                                 {unit}
                                 info={wire.radius}
-                                commit={(radius) => patch(wire.id, { radius })} />
+                                commit={(radius) => patch(wire.id, { radius })}>
+                                {#snippet help()}
+                                    <p>
+                                        Far below the cells, the radius sets the wire's inductance.
+                                    </p>
+                                {/snippet}
+                            </ExprInput>
                             <label class="flex items-center gap-2 self-end pb-1.5 text-sm">
                                 <input
                                     type="checkbox"
@@ -1433,6 +1563,13 @@
                                             })
                                         )} />
                                 Straight
+                                <Help title="Straight">
+                                    <p>
+                                        A straight wire runs straight from each point to the next,
+                                        at any angle and off the mesh lines (the 3D FDTD on the
+                                        CPU).
+                                    </p>
+                                </Help>
                             </label>
                         </div>
                         <div class="grid gap-2">
@@ -1489,15 +1626,6 @@
                                 Point
                             </button>
                         </div>
-                        <p class="text-muted text-xs">
-                            A thin wire runs along x, then y, then z from each point to the next, on
-                            the mesh lines, which it puts through its points; a straight one runs
-                            straight from each point to the next, at any angle and off the lines
-                            (the 3D FDTD on the CPU). Its radius, far below the cells, sets its
-                            inductance; it needs constant values. A port or element anchors to its
-                            start, end, middle or points[k]. Lossy wires run as perfect conductors
-                            for now.
-                        </p>
                     </section>
                 {/if}
                 <TransformFields
@@ -1515,7 +1643,10 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">Name</span>
+                        <span class="label flex items-center gap-1">
+                            Name
+                            <Help title={label(target.kind)}>{@render kindHelp(target.kind)}</Help>
+                        </span>
                         <TextCell
                             boxed
                             label="Mesh name"
@@ -1562,14 +1693,14 @@
                             fallback="1"
                             initial="1"
                             clearLabel="Scale 1"
-                            commit={(scale) => patch(target.id, { scale: scale ?? null })} />
+                            commit={(scale) => patch(target.id, { scale: scale ?? null })}>
+                            {#snippet help()}
+                                <p>
+                                    STL has no units: the scale takes the file's numbers to {unit}.
+                                </p>
+                            {/snippet}
+                        </OptionalExpr>
                     </div>
-                    <p class="text-muted text-xs">
-                        The solid the triangles of an STL file bound, filled with its material. STL
-                        has no units: the scale takes the file's numbers to {unit}. Its triangles
-                        must close: a mesh with holes fills nothing. The project keeps its
-                        triangles; re-import keeps what is set here.
-                    </p>
                 </section>
                 <TransformFields
                     transform={target.transform}
@@ -1586,7 +1717,10 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">{kindName} name</span>
+                        <span class="label flex items-center gap-1">
+                            {kindName} name
+                            <Help title={kindName}>{@render kindHelp(target.kind)}</Help>
+                        </span>
                         <TextCell
                             boxed
                             label="{kindName} name"
@@ -1646,20 +1780,6 @@
                         masks={details.masks.map((mask) => mask.name)}
                         {store}
                         commit={(fields) => patch(target.id, fields)} />
-                {:else if target.kind === 'boolean'}
-                    <p class="text-muted text-xs">
-                        A boolean fills what its children make with its material: their union, their
-                        overlap, or the first with the others cut out of it. Its children are its
-                        operands, in the list's order, and take no material of their own; a group
-                        among them counts as everything in it. Drag nodes into it to add them. Its
-                        transform moves it all.
-                    </p>
-                {:else}
-                    <p class="text-muted text-xs">
-                        A group's transform moves everything in it, after their own transforms. A
-                        disabled group takes what is in it out of the model. New objects and groups
-                        go into the selected group.
-                    </p>
                 {/if}
             </div>
         {:else}

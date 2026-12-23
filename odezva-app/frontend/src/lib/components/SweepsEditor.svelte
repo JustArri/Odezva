@@ -23,6 +23,7 @@
     import { formatNumber } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import TextCell from './TextCell.svelte';
+    import Help from './Help.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -243,7 +244,23 @@
                         </select>
                     </label>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Points</span>
+                        <span class="label flex items-center gap-1">
+                            Points
+                            <Help title="Points">
+                                <ul>
+                                    <li>
+                                        <b>Every combination:</b>
+                                        every combination of the values, the first parameter changing
+                                        slowest.
+                                    </li>
+                                    <li>
+                                        <b>Values together:</b>
+                                        point n takes each parameter’s n-th value: lists of one length.
+                                    </li>
+                                </ul>
+                                <p>A point whose values make the model invalid fails alone.</p>
+                            </Help>
+                        </span>
                         <select
                             class="control"
                             value={target.combine ?? 'all'}
@@ -264,12 +281,6 @@
 
                 <section class="grid gap-2">
                     <h3 class="eyebrow">Parameters</h3>
-                    <p class="text-muted text-xs">
-                        {target.combine === 'together'
-                            ? 'Point n takes each parameter’s n-th value: lists of one length.'
-                            : 'Every combination of the values, the first parameter changing slowest.'}
-                        A point whose values make the model invalid fails alone.
-                    </p>
                     {#each target.parameters as swept, index (swept.parameter)}
                         {@const kind = mode(swept.values)}
                         {@const range = swept.values}

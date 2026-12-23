@@ -69,6 +69,7 @@
     import FarFieldView from './FarFieldView.svelte';
     import MathName from './MathName.svelte';
     import ResonanceFinder from './ResonanceFinder.svelte';
+    import Help from './Help.svelte';
     import Playback from './Playback.svelte';
     import DragNumber from './DragNumber.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
@@ -2181,9 +2182,41 @@
             {/if}
             <div class="grid gap-1">
                 <div class="flex flex-wrap items-center gap-2">
-                    <h4 class="eyebrow">
-                        {network === 's' ? 'Reference impedances' : 'Ports'}
-                    </h4>
+                    <div class="flex items-center gap-1.5">
+                        <h4 class="eyebrow">
+                            {network === 's' ? 'Reference impedances' : 'Ports'}
+                        </h4>
+                        {#if loadsShown}
+                            <Help title="Referred to the loads">
+                                <p>
+                                    Referred after the run to each port’s load, such as a chip, at
+                                    each frequency, as the power wave reflected at it (Kurokawa):
+                                    zero at its conjugate match.
+                                </p>
+                                <p>
+                                    The stored result and the Touchstone downloads keep the ports’
+                                    own impedances, which Touchstone files need to be real.
+                                </p>
+                            </Help>
+                        {:else if network === 's' && target}
+                            <Help title="Renormalized">
+                                <p>
+                                    Renormalized after the run from the ports’ reference impedances;
+                                    the stored result stays as the run made them.
+                                </p>
+                                {#if complexTarget}
+                                    <p>
+                                        Against a complex impedance S is the power wave reflected at
+                                        that load (Kurokawa), zero at its conjugate match.
+                                    </p>
+                                    <p>
+                                        Touchstone files hold only real reference impedances, so the
+                                        downloads keep the ports’ own.
+                                    </p>
+                                {/if}
+                            </Help>
+                        {/if}
+                    </div>
                     {#if network === 's' && (target || loadsShown)}
                         <button
                             type="button"
@@ -2251,28 +2284,28 @@
                     </tbody>
                 </table>
             </div>
-            {#if loadsShown}
-                <p class="text-muted text-xs">
-                    Referred after the run to each port’s load, such as a chip, at each frequency,
-                    as the power wave reflected at it (Kurokawa): zero at its conjugate match. The
-                    stored result and the Touchstone downloads keep the ports’ own impedances, which
-                    Touchstone files need to be real.
-                </p>
-            {:else if network === 's' && target}
-                <p class="text-muted text-xs">
-                    Renormalized after the run from the ports’ reference impedances; the stored
-                    result stays as the run made them.{complexTarget
-                        ? ' Against a complex impedance S is the power wave reflected at that load (Kurokawa), zero at its conjugate match. Touchstone files hold only real reference impedances, so the downloads keep the ports’ own.'
-                        : ''}
-                </p>
-            {/if}
             {#if arrays.line_impedances}
                 {@const lines = arrays.line_impedances}
                 {@const withLine = ports
                     .map((_, i) => i)
                     .filter((i) => column(lines, i, count).some((z) => Number.isFinite(z)))}
                 <div class="grid gap-1">
-                    <h4 class="eyebrow">Line impedance</h4>
+                    <div class="flex items-center gap-1.5">
+                        <h4 class="eyebrow">Line impedance</h4>
+                        <Help title="Line impedance">
+                            <p>
+                                Each port mode’s line impedance from its voltage path or current
+                                loop, at each frequency.
+                            </p>
+                            {#if data.reference_impedance_spectrum}
+                                <p>
+                                    A port without a reference impedance is referred to it there:
+                                    the impedances above are its values at the mode frequency, and
+                                    the Touchstone file is renormalized to them.
+                                </p>
+                            {/if}
+                        </Help>
+                    </div>
                     <Plot
                         x={scaled(arrays.frequencies, units.frequency.scale)}
                         series={withLine.map((i) => ({
@@ -2283,12 +2316,6 @@
                         xLabel="f ({units.frequency.name})"
                         yLabel="Ω" />
                 </div>
-                <p class="text-muted text-xs">
-                    Each port mode’s line impedance from its voltage path or current loop, at each
-                    frequency{data.reference_impedance_spectrum
-                        ? '. A port without a reference impedance is referred to it there: the impedances above are its values at the mode frequency, and the Touchstone file is renormalized to them'
-                        : ''}.
-                </p>
             {/if}
         </div>
         {#if data.conversion && arrays.conversion}
@@ -2366,7 +2393,20 @@
         <div class="grid gap-2">
             <div class="grid gap-1">
                 <div class="flex flex-wrap items-center gap-3">
-                    <h4 class="eyebrow">Port waves</h4>
+                    <div class="flex items-center gap-1.5">
+                        <h4 class="eyebrow">Port waves</h4>
+                        <Help title="Port waves">
+                            <p>
+                                Each port’s incident (a) and outgoing (b) power wave as it is,
+                                referred to its reference impedance, and its Fourier transform, not
+                                divided by the excitation’s spectrum.
+                            </p>
+                            <p>
+                                What a nonlinear or time-varying structure sends to DC, harmonics
+                                and sidebands shows here.
+                            </p>
+                        </Help>
+                    </div>
                     <div class="flex flex-wrap gap-3 text-xs">{@render waveControls()}</div>
                 </div>
                 <Plot
@@ -2425,7 +2465,16 @@
                 )}
                 <div class="grid gap-1">
                     <div class="flex flex-wrap items-center gap-3">
-                        <h4 class="eyebrow">Energy spectra</h4>
+                        <div class="flex items-center gap-1.5">
+                            <h4 class="eyebrow">Energy spectra</h4>
+                            <Help title="Energy spectra">
+                                <p>The energy each wave carries per hertz, 2|X(f)|².</p>
+                                <p>
+                                    It shows where a time-varying or nonlinear structure put the
+                                    energy, which the balance per frequency cannot say.
+                                </p>
+                            </Help>
+                        </div>
                         <label class="inline-flex items-center gap-1 text-xs">
                             <input type="checkbox" bind:checked={energyDb} />
                             dB under the largest
@@ -2445,9 +2494,7 @@
                         xLabel="f ({units.frequency.name})"
                         yLabel={energyDb ? 'dB' : data.outgoing_energy.unit} />
                     <p class="text-muted text-xs">
-                        The energy each wave carries per hertz, 2|X(f)|²: where a time-varying or
-                        nonlinear structure put the energy, which the balance per frequency cannot
-                        say. Within the band:
+                        Within the band:
                         {#each shownWaves as { wave, i } (`${wave}${i}`)}
                             {wave}{i + 1}
                             {formatValue(total(column(densities[wave as 'a' | 'b'], i, count)))}
@@ -2457,19 +2504,31 @@
                     </p>
                 </div>
             {/if}
-            <p class="text-muted text-xs">
-                Each port’s incident (a) and outgoing (b) power wave as it is, referred to its
-                reference impedance, and its Fourier transform, not divided by the excitation’s
-                spectrum: what a nonlinear or time-varying structure sends to DC, harmonics and
-                sidebands shows here.
-            </p>
             {#if arrays.tdr_impedance}
                 {@const profile = arrays.tdr_impedance}
                 {@const profiled = ports
                     .map((_, i) => i)
                     .filter((i) => column(profile, i, count).some((z) => Number.isFinite(z)))}
                 <div class="grid gap-1">
-                    <h4 class="eyebrow">TDR impedance</h4>
+                    <div class="flex items-center gap-1.5">
+                        <h4 class="eyebrow">TDR impedance</h4>
+                        <Help title="TDR impedance">
+                            <p>
+                                The impedance a step sees at each port driven with DC content, ∫V /
+                                ∫I over the round-trip time:
+                            </p>
+                            <ul>
+                                <li>matched where it stays at the reference impedance (dashed),</li>
+                                <li>higher at a series inductance or a narrower line,</li>
+                                <li>lower at a shunt capacitance or a denser medium.</li>
+                            </ul>
+                            <!-- prettier-ignore -->
+                            <p>
+                                The step’s rise time is the signal’s, 0.876 / f<sub>max</sub> for a
+                                Gaussian pulse from 0 Hz.
+                            </p>
+                        </Help>
+                    </div>
                     <Plot
                         {x}
                         series={profiled.flatMap((i) => [
@@ -2486,13 +2545,6 @@
                         xLabel="t ({units.time.name})"
                         yLabel="Ω" />
                 </div>
-                <p class="text-muted text-xs">
-                    The impedance a step sees at each port driven with DC content, ∫V / ∫I over the
-                    round-trip time: matched where it stays at the reference impedance (dashed),
-                    higher at a series inductance or a narrower line, lower at a shunt capacitance
-                    or a denser medium. The step’s rise time is the signal’s, 0.876 / f_max for a
-                    Gaussian pulse from 0 Hz.
-                </p>
             {/if}
             <ResonanceFinder
                 job={job.id}
@@ -2542,6 +2594,16 @@
                     timeScale={units.time.scale}
                     timeUnit={units.time.name}
                     band={frequencyBand}>
+                    {#snippet help()}
+                        <Help title="Active S-parameters">
+                            <!-- prettier-ignore -->
+                            <p>
+                                Each driven port’s outgoing wave over its own incident one, with
+                                every drive on: <code>Sᵢ = Σⱼ Sᵢⱼ aⱼ / aᵢ</code>.
+                            </p>
+                            <p>Values above 1 mean the port takes in more than it sends.</p>
+                        </Help>
+                    {/snippet}
                     {#snippet controls()}
                         {#each driven as port (port)}
                             <label class="inline-flex items-center gap-1">
@@ -2557,10 +2619,6 @@
                         {/each}
                     {/snippet}
                 </ComplexChart>
-                <p class="text-muted text-xs">
-                    Each driven port’s outgoing wave over its own incident one, with every drive on:
-                    Sᵢ = Σⱼ Sᵢⱼ aⱼ / aᵢ. Values above 1 mean the port takes in more than it sends.
-                </p>
             {/if}
             <ComplexChart
                 title="F-parameters"
@@ -2586,6 +2644,14 @@
                 timeScale={units.time.scale}
                 timeUnit={units.time.name}
                 band={frequencyBand}>
+                {#snippet help()}
+                    <Help title="F-parameters">
+                        <p>
+                            Each port’s incident (a) and outgoing (b) wave over the reference
+                            signal’s spectrum, referred to its reference impedance.
+                        </p>
+                    </Help>
+                {/snippet}
                 {#snippet controls()}
                     {#each ports.keys() as i (i)}
                         {#each ['a', 'b'] as wave (wave)}
@@ -2603,10 +2669,6 @@
                     {/each}
                 {/snippet}
             </ComplexChart>
-            <p class="text-muted text-xs">
-                Each port’s incident (a) and outgoing (b) wave over the reference signal’s spectrum,
-                referred to its reference impedance.
-            </p>
             <p class="text-muted text-xs">
                 {#each ports as port, index (index)}
                     <span class="mr-4">
@@ -2721,7 +2783,14 @@
                 )}
                 {@const width = (values: Float64Array) =>
                     values.map((value, k) => value / intensity[k] / units.length.scale)}
-                <h4 class="eyebrow">Cross sections</h4>
+                <div class="flex items-center gap-1.5">
+                    <h4 class="eyebrow">Cross sections</h4>
+                    <Help title="Cross sections">
+                        <p>
+                            Powers over the plane wave’s intensity: widths per unit length along y.
+                        </p>
+                    </Help>
+                </div>
                 <Plot
                     x={scaled(arrays.frequencies, units.frequency.scale)}
                     series={[
@@ -2739,9 +2808,6 @@
                     bands={frequencyBand
                         ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
                         : []} />
-                <p class="text-muted text-xs">
-                    Powers over the plane wave’s intensity: widths per unit length along y.
-                </p>
             {/if}
             {#if data.totals}
                 {@const totals = data.totals}
@@ -2755,14 +2821,19 @@
                     ['Residual', totals.residual]
                 ] as [string, number][]}
                 <div class="grid gap-1">
-                    <h4 class="eyebrow">Over the whole run</h4>
-                    {#if totals.modulation}
-                        <p class="text-muted text-xs">
-                            A time-varying material or element moves energy between frequencies, so
-                            the balance above does not hold frequency by frequency; these totals do,
-                            with what the modulation gave the field.
-                        </p>
-                    {/if}
+                    <div class="flex items-center gap-1.5">
+                        <h4 class="eyebrow">Over the whole run</h4>
+                        {#if totals.modulation}
+                            <Help title="Totals under modulation">
+                                <p>
+                                    A time-varying material or element moves energy between
+                                    frequencies, so the balance above does not hold frequency by
+                                    frequency.
+                                </p>
+                                <p>These totals do, with what the modulation gave the field.</p>
+                            </Help>
+                        {/if}
+                    </div>
                     <table class="w-fit text-xs tabular-nums">
                         <tbody>
                             {#each rows as [label, value] (label)}
@@ -2904,8 +2975,13 @@ the domain out along marked, what that means in their tooltip. -->
             timeScale={units.time.scale}
             timeUnit={units.time.name}
             xLabel="input f ({units.frequency.name})"
-            controls={picker} />
-        <p class="text-muted text-xs">What leaves at f + n·fm for each unit coming in at f.</p>
+            controls={picker}>
+            {#snippet help()}
+                <Help title="Conversion">
+                    <p>What leaves at f + n·fm for each unit coming in at f.</p>
+                </Help>
+            {/snippet}
+        </ComplexChart>
     </div>
 {/snippet}
 
@@ -3199,11 +3275,13 @@ the domain out along marked, what that means in their tooltip. -->
 
 {#snippet vectorDisplays()}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <p class="text-faint w-full">
-            {result.data.type === 'field_series'
-                ? 'The whole field at the frame shown, whatever Shows picks.'
-                : "The whole field at the player's instant, whatever Shows and Time pick."}
-        </p>
+        <Help title="Vectors">
+            <p>
+                {result.data.type === 'field_series'
+                    ? 'The whole field at the frame shown, whatever Shows picks.'
+                    : "The whole field at the player's instant, whatever Shows and Time pick."}
+            </p>
+        </Help>
         {@render arrowControls()}
         {#if shows3d}
             <!-- Lines along the field, at the instant shown, through the volume. -->
