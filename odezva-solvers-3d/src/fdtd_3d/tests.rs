@@ -6809,3 +6809,76 @@ fn a_binding_larger_than_the_gpu_takes_fails_the_run_with_its_name() {
         "{error}"
     );
 }
+
+/// The late growth of a coaxial line whose conductors run out through its
+/// open ends, driven by a radial current, over 100 ns on `solver`: the
+/// probe's peak over its last quarter against its second.
+fn open_coax(solver: &dyn Solver, id: &str) -> f64 {
+    let mut project = guide(("24", "24", "30"), ("2", "6"));
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    let cylinder = |radius: &str| Shape::Cylinder {
+        start: point("12", "12", "0"),
+        end: point("12", "12", "30"),
+        radius: radius.into(),
+        inner_radius: None,
+    };
+    project
+        .create_object(ObjectInput::new("air", VACUUM, cylinder("10")))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
+        .unwrap();
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "drive".into(),
+            signal: None,
+            kind: ExcitationKind::CurrentSource {
+                position: point("15", "12", "13"),
+                end: Some(point("22", "12", "13")),
+                polarization: Polarization { angle: "0".into() },
+                pitch: "1".into(),
+                current: "0.01".into(),
+            },
+        })
+        .unwrap();
+    probe(&mut project, Component::X, ("17", "12", "20"));
+    let setup = SolverSetup::new(id)
+        .with("cells_per_wavelength", "20")
+        .with("pml_cells", "12")
+        .with("frequency_points", "11")
+        .with_choice("stop", "energy_decay")
+        .with("level_db", "-300")
+        .with_choice("time_limit", "set")
+        .with("max_time", "100");
+    let results = run_on(&mut project, setup, solver).unwrap();
+    let (_, _, values) = signal(&results, 0);
+    let n = values.len();
+    let peak =
+        |range: std::ops::Range<usize>| values[range].iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    peak(3 * n / 4..n) / peak(n / 4..n / 2)
+}
+
+#[test]
+fn conformal_walls_into_the_pml_stay_stable() {
+    // An edge on the PML's face that a conductor cuts bounds faces on both
+    // sides: the conformal one outside weighed it by its open length, the
+    // staircase one inside whole, so the update was lopsided there and
+    // grew tenfold every 12 ns, 2·10⁴ times over the run's second half.
+    let growth = open_coax(&Fdtd3d, "fdtd_3d");
+    eprintln!("CPU growth: {growth:.3e}");
+    assert!(growth < 1.0, "grew {growth} times on the CPU");
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let growth = open_coax(&Fdtd3dGpu, "fdtd_3d_gpu");
+    eprintln!("GPU growth: {growth:.3e}");
+    assert!(growth < 1.0, "grew {growth} times on the GPU");
+}

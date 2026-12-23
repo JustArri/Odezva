@@ -32,7 +32,7 @@ const NORMAL_SAMPLES: usize = 6;
 /// The most a lossy wall's length grows by for its tilt to its face.
 const TILT_LIMIT: f64 = 2.0;
 /// How close to the stable limit a cut face's row may come.
-const MARGIN: f64 = 0.95;
+pub(super) const MARGIN: f64 = 0.95;
 /// The lowest frequency a lossy metal's impedance is fitted from, as a
 /// fraction of the highest.
 const SURFACE_BAND: f64 = 1e-4;
@@ -112,8 +112,12 @@ pub(super) struct Walls {
     surfaces: Vec<usize>,
     /// Each wall's index in `list`, by its H's place in the fields.
     places: HashMap<usize, usize>,
-    /// The open share of each E edge a conductor cuts, by its place.
+    /// The open share of each E edge a conductor cuts, by its place, as
+    /// the update steps it.
     shares: HashMap<usize, f64>,
+    /// The open share of each E edge on the PML's face that the update
+    /// steps whole, by its place.
+    cut_shares: HashMap<usize, f64>,
     /// The E edges thin wires hold at 0, by their place, with their
     /// table places before: an element's device on one takes it back.
     wire_edges: HashMap<usize, u32>,
@@ -136,10 +140,10 @@ impl Walls {
         let geometry = Geometry::new(materials);
         // On the staircase a lossy metal's faces still carry its
         // impedance, at their whole area.
-        let (mut list, shares) = if conformal {
+        let (mut list, shares, cut_shares) = if conformal {
             geometry.faces(space, MARGIN / (courant * courant))
         } else {
-            (geometry.staircase(space), HashMap::new())
+            (geometry.staircase(space), HashMap::new(), HashMap::new())
         };
         let wires = geometry.wires(space, joints)?;
         let size = space.layout.size();
@@ -315,6 +319,7 @@ impl Walls {
             surfaces,
             places,
             shares,
+            cut_shares,
             wire_edges: held,
             size,
         })
@@ -336,6 +341,16 @@ impl Walls {
     pub fn share(&self, component: Component, index: usize) -> f64 {
         let place = component.index() * self.size + index;
         self.shares.get(&place).copied().unwrap_or(1.0)
+    }
+
+    /// The open share of an E edge as the conductors cut it, which on the
+    /// PML's face its medium carries: ε over it.
+    pub fn cut_share(&self, component: Component, index: usize) -> f64 {
+        let place = component.index() * self.size + index;
+        self.cut_shares
+            .get(&place)
+            .copied()
+            .unwrap_or_else(|| self.share(component, index))
     }
 
     /// Whether the walls close the E edge at `index` whole.
@@ -862,7 +877,7 @@ impl<'a> Geometry<'a> {
     /// its area (so a guide's TEM mode keeps its speed, as those edges
     /// carry none of it), or counts as larger. Every edge takes one share
     /// in all its faces, which keeps the update's energy.
-    fn faces(&self, space: &Space, limit: f64) -> (Vec<Wall>, HashMap<usize, f64>) {
+    fn faces(&self, space: &Space, limit: f64) -> Faces {
         const REACH: f64 = 1.5;
         let size = space.layout.size();
         let layout = space.layout;
@@ -993,6 +1008,17 @@ impl<'a> Geometry<'a> {
                 }
             }
         }
+        // An edge on the PML's face also bounds faces in the PML, which
+        // step it whole, as Yee's grid does: here it is stepped whole too,
+        // its medium carrying its share (ε Δ/ℓ), and the PML goes on with
+        // the face's media (`Space::hold_closed_edges`). Weighed apart by
+        // its faces, the update would grow.
+        let on_pml = |edge: &Edge| {
+            faces_of(edge)
+                .iter()
+                .any(|&(component, q)| self.face_at(space, component, q).is_none())
+        };
+        let mut cut_shares = HashMap::new();
         let mut walls = Vec::new();
         let mut taken = HashMap::new();
         for cut in cuts {
@@ -1007,7 +1033,16 @@ impl<'a> Geometry<'a> {
                 let edge = &edges[k];
                 found[k].min(caps.get(&edge_place(edge)).map_or(1.0, |&(cap, _)| cap))
             });
-            for (edge, &share) in edges.iter().zip(&shares) {
+            let stepped: [f64; 4] = std::array::from_fn(|k| {
+                let edge = &edges[k];
+                if shares[k] > 0.0 && shares[k] < 1.0 && on_pml(edge) {
+                    cut_shares.insert(place(edge.component, edge.index), shares[k]);
+                    1.0
+                } else {
+                    shares[k]
+                }
+            });
+            for (edge, &share) in edges.iter().zip(&stepped) {
                 if share < 1.0 {
                     taken.insert(place(edge.component, edge.index), share);
                 }
@@ -1037,7 +1072,7 @@ impl<'a> Geometry<'a> {
             let open = area.max(cut / (limit * uncut)).min(1.0);
             let terms = edges
                 .iter()
-                .zip(shares)
+                .zip(stepped)
                 .map(|(edge, share)| (edge.component, edge.index, edge.weight * share / open))
                 .collect();
             // The wall closes the open part's boundary: its length is what
@@ -1061,7 +1096,7 @@ impl<'a> Geometry<'a> {
                 surface,
             });
         }
-        (walls, taken)
+        (walls, taken, cut_shares)
     }
 
     /// On the staircase: the H faces next to a lossy metal, whose held
@@ -1105,6 +1140,10 @@ impl<'a> Geometry<'a> {
         })
     }
 }
+
+/// The conformal walls, the open share of each E edge they cut as the
+/// update steps it, and as they cut it where the two differ, by its place.
+type Faces = (Vec<Wall>, HashMap<usize, f64>, HashMap<usize, f64>);
 
 /// An E edge of an H face.
 #[derive(Debug, Clone, Copy)]

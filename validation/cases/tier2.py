@@ -189,7 +189,7 @@ def c47():
     levels = [4, 8, 16]
     setups = {n: p.setup(f"{n} cells per radius", "fdtd_3d_gpu",
                          {"cells_per_radius": n, "cells_per_wavelength": 20, "frequency_points": 801,
-                          "stop": ("choice", "duration"), "duration": 10}) for n in levels}
+                          "level_db": -80}) for n in levels}
     p.save()
     fq = [A.C0 / (4 * 0.030), 3 * A.C0 / (4 * 0.030)]
     z1, z2 = A.coax_z0(a * 1e-3, b * 1e-3), A.coax_z0(mid * 1e-3, b * 1e-3)

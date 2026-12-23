@@ -409,17 +409,25 @@ impl Space {
             settings.max_frequency,
             &settings.joints,
         )?;
-        space.hold_closed_edges(input);
+        space.hold_closed_edges(input, super::walls::MARGIN / (courant * courant));
         Ok(space)
     }
 
-    /// Holds at 0 every E on an open face, or in the PML beyond it, whose
-    /// counterpart on the face the conformal walls close whole. The PML
-    /// continues the face's materials on the staircase, where an edge on a
-    /// conductor's surface may stay free; without this a guide whose walls
-    /// run into the PML widens there, and reflects. Beyond a tilted port's
-    /// face the counterpart lies back along its line.
-    fn hold_closed_edges(&mut self, input: &SolverInput) {
+    /// Continues the conformal walls into the PML, which steps Yee's update
+    /// on the staircase, as the media they are there (see `walls`): each E
+    /// on an open face, or in the PML beyond it, takes its counterpart's
+    /// medium on the face over the counterpart's open share (ε Δ/ℓ), or is
+    /// held at 0 where the walls close the counterpart whole; each H beyond
+    /// the face across it takes its counterpart's times its open area
+    /// (μ A/Δ²). Every edge so keeps one length in all its faces, and the
+    /// update its energy, and a guide enters the PML unchanged. An H along
+    /// a PML's axis keeps its own: there a small μ, which a cut face gives,
+    /// let the PML grow late (a PML's media must not be too anisotropic).
+    /// Beyond a tilted port's face the counterpart lies back along its
+    /// line, where an H's edges need not be its counterpart's: its area is
+    /// floored by its own edges' shares as the walls floor theirs (by
+    /// `limit`), so the step holds.
+    fn hold_closed_edges(&mut self, input: &SolverInput, limit: f64) {
         let extent: [[f64; 2]; 3] = std::array::from_fn(|axis| {
             let line = &self.lines[axis];
             [line.nodes[line.first], line.nodes[line.last]]
@@ -428,7 +436,11 @@ impl Space {
         let size = self.layout.size();
         let n: [usize; 3] = std::array::from_fn(|axis| self.lines[axis].len());
         let mut held = Vec::new();
-        for component in Component::E {
+        let mut media = Vec::new();
+        // Each E's share as its medium carries it, by its place.
+        let mut shares: HashMap<usize, f64> = HashMap::new();
+        for component in Component::E.into_iter().chain(Component::H) {
+            let electric = component.electric();
             let lattice = component.lattice();
             for pz in span(lattice[2], n[2]) {
                 for py in span(lattice[1], n[1]) {
@@ -436,6 +448,7 @@ impl Space {
                         let p = [px, py, pz];
                         let mut q = p;
                         let mut beyond = false;
+                        let mut axes = [false; 3];
                         for axis in 0..3 {
                             let line = &self.lines[axis];
                             let node = lattice[axis] == Lattice::Node;
@@ -445,19 +458,23 @@ impl Space {
                                 (line.first + 1, line.last)
                             };
                             let open = line.ends.map(|end| end == End::Open);
-                            if (open[0] && (p[axis] < low || (node && p[axis] == low)))
-                                || (open[1] && (p[axis] > high || (node && p[axis] == high)))
+                            let on_face = node && electric;
+                            if (open[0] && (p[axis] < low || (on_face && p[axis] == low)))
+                                || (open[1] && (p[axis] > high || (on_face && p[axis] == high)))
                             {
                                 beyond = true;
+                                axes[axis] = true;
                                 q[axis] = p[axis].clamp(low, high);
                             }
+                        }
+                        if !beyond {
+                            continue;
                         }
                         let x: [f64; 3] = std::array::from_fn(|axis| {
                             position(&self.lines[axis], lattice[axis], p[axis])
                         });
-                        if beyond
-                            && let Some(shift) = shears.iter().find_map(|shear| shear.offset(x))
-                        {
+                        let shift = shears.iter().find_map(|shear| shear.offset(x));
+                        if let Some(shift) = shift {
                             for axis in 0..3 {
                                 let line = &self.lines[axis];
                                 let at =
@@ -466,12 +483,66 @@ impl Space {
                                 q[axis] = if q[axis] == p[axis] { nearest } else { q[axis] };
                             }
                         }
-                        if beyond && self.walls.closed(component, self.layout.at(q)) {
-                            held.push(component.index() * size + self.layout.at(p));
+                        let (index, counterpart) = (self.layout.at(p), self.layout.at(q));
+                        if !electric {
+                            if axes[component.axis()] {
+                                continue;
+                            }
+                            let u = component.axis();
+                            let (v, w) = ((u + 1) % 3, (u + 2) % 3);
+                            let strides = self.layout.strides();
+                            let cell = Lattice::Cell.index();
+                            let (inv_v, inv_w) =
+                                (self.inverse[v][cell][p[v]], self.inverse[w][cell][p[w]]);
+                            let edge = |e: usize, at: usize| {
+                                let place = Component::along(true, e).index() * size + at;
+                                shares.get(&place).copied().unwrap_or(1.0)
+                            };
+                            let cut = inv_v * (edge(w, index) + edge(w, index + strides[v]))
+                                + inv_w * (edge(v, index) + edge(v, index + strides[w]));
+                            let floor = if shift.is_some() {
+                                cut / (limit * 2.0 * (inv_v + inv_w))
+                            } else {
+                                0.0
+                            };
+                            let open = self.walls.open(component, counterpart).max(floor).min(1.0);
+                            if open != 1.0 {
+                                let entry = self.entry(component, counterpart);
+                                media.push((
+                                    component,
+                                    index,
+                                    entry.value * open,
+                                    entry.sigma * open,
+                                ));
+                            }
+                            continue;
+                        }
+                        let place = component.index() * size + index;
+                        if self.walls.closed(component, counterpart) {
+                            held.push(place);
+                            shares.insert(place, 0.0);
+                            continue;
+                        }
+                        // An E on the face the walls step at its share has
+                        // its own medium already.
+                        let scale = self.walls.share(component, index)
+                            / self.walls.cut_share(component, counterpart);
+                        shares.insert(place, 1.0 / scale);
+                        if scale != 1.0 {
+                            let entry = self.entry(component, counterpart);
+                            media.push((
+                                component,
+                                index,
+                                entry.value * scale,
+                                entry.sigma * scale,
+                            ));
                         }
                     }
                 }
             }
+        }
+        for (component, index, value, sigma) in media {
+            self.set_entry(component, index, value, sigma);
         }
         for place in held {
             self.places[place] = 0;

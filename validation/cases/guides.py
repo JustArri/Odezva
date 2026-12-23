@@ -177,7 +177,7 @@ def c10():
         p, s_out, _, outs = coax(f"c10 coax {label}", eps=eps)
         setups = {n: p.setup(f"{n} cells per radius", "fdtd_3d_gpu",
                              {"cells_per_radius": n, "cells_per_wavelength": 20, "frequency_points": 201,
-                              "stop": ("choice", "duration"), "duration": 10}) for n in levels_r}
+                              "level_db": -80}) for n in levels_r}
         p.save()
         zs, s11 = [], []
         for n, st in setups.items():
@@ -211,7 +211,7 @@ def c10():
                                        f=(8, 12), tube=tube, L=length)
             setups = {n: p.setup(f"{n} cells per radius", "fdtd_3d_gpu",
                                  {"cells_per_radius": n, "cells_per_wavelength": 20, "frequency_points": 201,
-                                  "balance_points": 201, "stop": ("choice", "duration"), "duration": 10})
+                                  "balance_points": 201, "level_db": -80})
                       for n in levels_r}
             p.save()
             extra[f"loss {label}, {length:g} mm"] = p.id
@@ -235,8 +235,8 @@ def c10():
     lv = [{"n": n, "job": j, "wall_s": 0, "cells": 0} for n, j in zip(levels_r * 3, jobs)]
     return summarize("c10", metrics, lv[:3], p, "analytic: Z0 = η/(2π) ln(b/a); α = Rs (1/a + 1/b)/(4π Z0)",
                      notes="Z0 from the port's line impedance (voltage path and current loop, V/I) at 10 GHz; "
-                     "loss per meter from the energy balance's wall absorption, a 60 mm line's less a 30 mm line's; runs stop at 10 ns (fields ~10⁻⁶ of "
-                     "their peak) because conformal walls through the open faces' PML grow later (see the report); jobs: " + ", ".join(jobs),
+                     "loss per meter from the energy balance's wall absorption, a 60 mm line's less a 30 mm line's; runs stop at −80 dB of the energy's "
+                     "peak (they stopped at 10 ns until conformal walls through the open faces' PML stopped growing); jobs: " + ", ".join(jobs),
                      extra={"projects": extra})
 
 

@@ -855,8 +855,8 @@ impl PortPlane {
                             self.name
                         ));
                     }
-                    // Conductors' cuts too, which the walls' media follow;
-                    // the walls stop at the PML.
+                    // Conductors' cuts too, which the walls' media follow, as
+                    // the PML does but for an H along its axis.
                     let inside = |pn: usize| {
                         normal.pml_depth(position(normal, lattice[self.axes[0]], pn)) == 0.0
                     };
@@ -867,7 +867,17 @@ impl PortPlane {
                             space.walls.open(component, index)
                         }
                     };
-                    let reference_cut = cut(index(reference));
+                    // The medium the update steps, as the port's mode sees
+                    // it: an E's ε over its share, an H's μ times its open
+                    // area.
+                    let medium = |index: usize, value: f64| {
+                        if component.electric() {
+                            value / cut(index)
+                        } else {
+                            value * cut(index)
+                        }
+                    };
+                    let reference_medium = medium(index(reference), at.value);
                     // An E the walls close whole is held, as the PML's are.
                     let held = |index: usize, b: f64| {
                         (b == 0.0 && space.walls.at(component, index).is_none())
@@ -878,13 +888,17 @@ impl PortPlane {
                     let straight = self.tilt.is_none();
                     for pn in (lo..=hi).filter(|pn| straight && normal_span.contains(pn)) {
                         let entry = space.entry(component, index(pn));
-                        let (x, y) = (entry.value, at.value);
+                        let across = component.electric() || component.axis() != self.axes[0];
+                        let (x, y) = if across || inside(pn) {
+                            (medium(index(pn), entry.value), reference_medium)
+                        } else {
+                            (entry.value, at.value)
+                        };
                         let free = !held(index(pn), entry.b);
                         // A held E's coefficients are never used, so only a free
                         // one's must match.
                         if free == held(index(reference), at.b)
                             || (free && (x - y).abs() > 1e-6 * x.abs().max(y.abs()))
-                            || (free && inside(pn) && (cut(index(pn)) - reference_cut).abs() > 1e-6)
                         {
                             return Err(format!(
                                 "port '{}': the structure changes between the {} face and \

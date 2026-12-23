@@ -120,7 +120,7 @@ the solver's wall-clock seconds over all levels.
 | c07 | Rod εr 36, tan δ 10⁻⁴, in a PEC cylinder: TM010 and Q | file: 1.900919 GHz, Q 10258 | 1.90244 GHz; Q 10261 | +8.0·10⁻⁴ / 5·10⁻³ | – (errors below the fit's scatter) | 751 | PASS |
 | c08 | Straight WR-90, 50 mm: ports, phase, decay below cutoff | analytic | arg S21 at 10 GHz −453.37° vs −453.32°; S11 < −72 dB; decay at 5 GHz 38.54 dB (extrapolated 38.61) vs 38.61 dB from the fields | 0.12° / 1° | 2.0 | 10 | PASS |
 | c09 | WR-90 with a 6 mm εr 4 plug | analytic (mode match of a full plug) | 12 GHz \|S11\| 0.2137 vs 0.2147 (extrapolated 0.2148); with uniform cells 0.2134. Before the fix: 0.2011 graded | −0.0010 / 0.01 (was −0.0136) | 1.9 (graded), 1.7 (uniform) | 25 | PASS |
-| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss per meter, a 60 mm line's less a 30 mm line's, 0.3295 vs 0.3403 dB/m (0.3172, 0.3319, 0.3295 per level). Before: 0.265 over 30 mm alone, then 0.304 after the tilt fix | −3.2 % / 5 % (loss; was −22 %) | 2.7 (Z0) | – | PASS |
+| c10 | Coax 1.52 / 3.5 mm: Z0, match, copper loss | analytic | Z0 49.970 vs 50.009 Ω, 34.482 vs 34.509 Ω (εr 2.1); S11 < −70 dB; copper loss per meter, a 60 mm line's less a 30 mm line's, 0.3295 vs 0.3403 dB/m (0.3172, 0.3319, 0.3295 per level). Runs stop at −80 dB (were 10 ns, issue 1), the same values to 10⁻⁵. Before: 0.265 over 30 mm alone, then 0.304 after the tilt fix | −3.2 % / 5 % (loss; was −22 %) | 2.7 (Z0) | – | PASS |
 | c11 | Circular guide R 12 mm: cutoffs, TE11 pair | Bessel zeros | TE11 7.3028 vs 7.3208 GHz (both polarizations, orthogonal), TM01 9.5591 vs 9.5619 GHz | −2.5·10⁻³ / 5·10⁻³ | 2.0 | port solver only | PASS |
 | c12 | H-plane step and inductive iris in WR-90 | mode matching, not written | – | – | – | – | NO_REFERENCE |
 | c13 | Stripline w 2, b 3 mm, εr 2.2; microstrip w 3, h 1.6 mm, εr 4.4 | the lines in their boxes, quasi-static (see [Setup corrections](#setup-corrections)) | Richardson limits: stripline 57.456 vs 57.378 Ω; microstrip 50.046 vs 49.770 Ω, εeff 3.2726 vs 3.2543 (finest: 55.85, 49.27 Ω, 3.275). Before: finest against the open microstrip's 50.62 Ω, −2.6 % | +0.56 % / 2 % | 0.95 | 1790 | PASS |
@@ -157,7 +157,7 @@ the solver's wall-clock seconds over all levels.
 | c44 | MIM capacitor 20 × 20 µm, 0.2 µm, εr 7, fed by a discrete port | ε0 εr A / d = 124.0 fF, plus fringing | C from the port's reactance at 100 GHz 128.33 fF (135.25, 130.85, 128.33 at 4, 8, 16 cells across the gap); flat within 1.2 % over 60–140 GHz | +3.5 % / 5 % | 0.80 | 775 | PASS |
 | c45 | c01 lossless for 10⁶ steps | no drift | mean-square drift −4·10⁻⁶ (Ex), 4.3·10⁻⁴ (Ey), 2·10⁻⁶ (Ez) | 4.3·10⁻⁴ / 10⁻³ | – | 230 | PASS |
 | c46 | Overlapping solids: WR-90 cut out of copper vs four copper slabs | the clean construction | loss 0.10266 vs 0.10266 dB/m, \|S21\| = ½ at 6.55509 vs 6.55509 GHz, at subpixel 4 and 1. Before the fix: loss 0 (subpixel 4), 0.0909 and 6.2851 GHz (subpixel 1) | 0 / 0.5 % (was −100 %) | – (one level) | 197 | PASS |
-| c47 | Air coax 50–25–50 Ω, 30 mm middle | TEM sections from the radii | \|S11\| 0.6000, 0.5963 vs 0.6003 at 2.50, 7.49 GHz; passive, reciprocal | −0.004 / 0.02 | 2.7 | 1100 | PASS |
+| c47 | Air coax 50–25–50 Ω, 30 mm middle | TEM sections from the radii | \|S11\| 0.6000, 0.5963 vs 0.6003 at 2.50, 7.49 GHz; passive, reciprocal; runs stop at −80 dB (were 10 ns, issue 1), same S to 10⁻⁵ | −0.004 / 0.02 | 2.7 | 444 | PASS |
 | c48 | Multilayer via | cross-solver | – | – | – | – | NO_REFERENCE |
 | c49 | SMA edge launch | cross-solver | – | – | – | – | NO_REFERENCE |
 | c50 | Branch-line coupler and Wilkinson divider (100 Ω lumped resistor) in microstrip, εr 2.2, h 0.787 mm, designed for 5 GHz | ideal circuits from Hammerstad–Jensen widths and quarter waves | branch-line centered at 5.69 GHz (5.71, 5.70, 5.69), where it is a coupler: \|S21\| 0.704, \|S31\| 0.666, 89.4°, isolation −48 dB, match −25 dB. Wilkinson at 5 GHz: \|S21\| = \|S31\| 0.684, isolation −17.9 dB, match −17.8 dB; the resistor takes 0.442 of port 2's power, what the ports, the open faces and the ports' other modes leave within 0.0012 | +13.8 % / 5 % (center) | – | 846 | FAIL |
@@ -169,16 +169,8 @@ the solver's wall-clock seconds over all levels.
 These are described, not fixed: each needs a design decision or more than
 a local change.
 
-1. **Conformal PEC walls through an open face's PML grow late** (3D, CPU
-   and GPU). A coax whose conductors run out through open faces (ports,
-   or a plain current source) decays to about 10⁻⁴ of its peak. It then
-   grows tenfold every ~10 ns, and the GPU run diverges at 82–100 ns.
-   Staircased walls (`subpixel` 1), a square coax and a closed coax (no
-   PML) stay stable; a 40-cell PML grows as well. Projects *c10 diag PEC
-   conformal open ends no ports* and *c10 diag lossy coax divergence*
-   reproduce it. The likely place is where `walls.rs`'s conformal cut
-   coefficients meet the CPML update. c10 and c47 stop at 10 ns, when the
-   fields are some 10⁻⁶ of their peak.
+1. Fixed: **conformal PEC walls through an open face's PML grew late**
+   (c10, c47); see [Bugs found and fixed](#bugs-found-and-fixed).
 2. Fixed: **a surface cut into a conductor** (c46); see
    [Bugs found and fixed](#bugs-found-and-fixed).
 3. Resolved: **copper loss on curved walls about 11 % low** (c10). After
@@ -227,6 +219,23 @@ a local change.
 ## Bugs found and fixed
 
 Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
+
+- **Conformal walls that grew in the PML** (`odezva-solvers-3d`,
+  `fdtd_3d/walls.rs`, `space.rs`, `port.rs`). Faces in the PML were
+  staircased, so an E edge on the PML's face that a conductor cut entered
+  the conformal face outside at its share and the PML's face inside at
+  full length: the update was no longer symmetric, and a coax through an
+  open face decayed to 10⁻⁴ of its peak, then grew tenfold every ~12 ns
+  (2·10⁴ over the second half of a 100 ns run; the GPU diverged at
+  82–100 ns). Now such an edge steps whole in the conformal faces, its
+  medium carrying ε over its share, and the walls' media extend into the
+  PML: E beyond the face takes its counterpart's ε over its share (or is
+  held where the counterpart is closed), H across the PML's axis its
+  counterpart's μ times the open area. H along the axis keeps its own μ:
+  scaling it too made the CPML grow past 250 ns. The test coax decays
+  (0.42 on the CPU, 0.92 on the GPU, last quarter's peak over the second
+  quarter's) and stays near 10⁻⁷ of its peak over 400 ns. Found by c10
+  and c47, which now stop at −80 dB instead of 10 ns.
 
 - **Lossless modes the resonance fit left out** (`odezva-core`,
   `jobs/resonances.rs`). The fit took only roots inside the unit circle,
@@ -348,9 +357,9 @@ Where a first setup was wrong, here are its value and the corrected one:
   the plug, as a check on the default graded cells. Before the fix the
   graded run failed (|S11| 0.2011 against 0.2147) and the uniform one
   passed (0.2130); both pass now.
-- c10: runs stop at 10 ns instead of on energy decay. Conformal walls
-  through the open faces' PML grow late (issue 1 below), and the energy
-  criterion never fired.
+- c10 and c47: runs stopped at 10 ns instead of on energy decay while
+  conformal walls through the open faces' PML grew late (issue 1). With
+  the fix they stop at −80 dB of the energy's peak again.
 - c24: the first grid was not uniform, so the element's length was not
   the intended h (the factor on the cells per wavelength made cells
   slightly smaller than h). Corrected before any recorded run.
