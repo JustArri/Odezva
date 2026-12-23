@@ -12,6 +12,10 @@ pub struct ErrorBody {
     /// Why a setup cannot run, with `not_runnable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issues: Option<Vec<ModelIssue>>,
+    /// What uses the entity, with `in_use` and `used_by_fields`, as
+    /// `object 'board/patch'`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<String>>,
 }
 
 impl ErrorBody {
@@ -20,6 +24,7 @@ impl ErrorBody {
             code,
             message: message.into(),
             issues: None,
+            users: None,
         }
     }
 }
@@ -38,6 +43,9 @@ pub enum ErrorCode {
     MethodNotAllowed,
     /// 409: an entity still used by others cannot be deleted.
     InUse,
+    /// 409: a parameter that fields or other parameters use: deleting it
+    /// with `inline` puts its value in their place.
+    UsedByFields,
     /// 409: a built-in material or signal cannot be deleted, or a built-in
     /// material changed in kind.
     Builtin,
@@ -73,6 +81,7 @@ impl ErrorCode {
             ErrorCode::NotFound => 404,
             ErrorCode::MethodNotAllowed => 405,
             ErrorCode::InUse
+            | ErrorCode::UsedByFields
             | ErrorCode::Builtin
             | ErrorCode::ProjectOpen
             | ErrorCode::NotRunnable

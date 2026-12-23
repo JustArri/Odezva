@@ -782,6 +782,16 @@ impl Outputs {
         self.iter().flat_map(|(_, output)| field_ids(&output.kind))
     }
 
+    /// Each expression with the output that owns it: `output 'name'`.
+    pub(crate) fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        self.iter().flat_map(|(_, output)| {
+            let owner = format!("output '{}'", output.name);
+            field_ids(&output.kind)
+                .into_iter()
+                .map(move |id| (id, owner.clone()))
+        })
+    }
+
     /// Every field with its spec.
     pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
         self.iter()

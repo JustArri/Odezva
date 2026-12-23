@@ -418,6 +418,9 @@ pub enum EngineError {
     #[error("variable `${0}` must have a finite value")]
     NonFiniteVariable(VarKind),
 
+    #[error("parameter `{0}` has no value to put in its place")]
+    NoValueToInline(String),
+
     #[error(transparent)]
     Evaluation(#[from] EvaluationError),
 
@@ -921,6 +924,88 @@ impl Engine {
         self.resolve_all();
 
         Ok(changes)
+    }
+
+    /// The expressions that reference parameter `id`, parameters' included.
+    pub fn references_to(&self, id: ParameterId) -> Vec<ExpressionId> {
+        self.expressions
+            .iter()
+            .filter(|(_, expression)| {
+                expression.parsed.as_ref().is_ok_and(|parsed| {
+                    parsed
+                        .references
+                        .iter()
+                        .any(|reference| reference.target == Some(id))
+                })
+            })
+            .map(|(&expression_id, _)| expression_id)
+            .collect()
+    }
+
+    /// Puts parameter `id`'s value in place of every reference to it, then
+    /// deletes it: the expressions keep their values. A parameter is a
+    /// plain number, which each field reads in its own unit, so its value
+    /// in place means the same. One that varies with `$i` and the like puts
+    /// its expression in place instead, in parentheses. Returns each rewritten expression with its
+    /// source before and after.
+    #[allow(clippy::type_complexity)]
+    pub fn inline_parameter(
+        &mut self,
+        id: ParameterId,
+    ) -> Result<(ChangeSet, Vec<(ExpressionId, String, String)>), EngineError> {
+        let parameter = self
+            .parameters
+            .get(&id)
+            .ok_or(EngineError::InvalidParameterId)?;
+        let expression = self
+            .expressions
+            .get(&parameter.expression_id)
+            .ok_or(EngineError::InvalidExpressionId)?;
+        let text = match expression.status() {
+            // Shortest text that reads back as the same number; a negative
+            // one in parentheses, so `2*w` stays a product.
+            ExpressionStatus::Value(value) if value.is_finite() && value < 0.0 => {
+                format!("({value})")
+            }
+            ExpressionStatus::Value(value) if value.is_finite() => format!("{value}"),
+            // One value per copy: its expression keeps them.
+            ExpressionStatus::Varying { .. } => format!("({})", expression.source.trim()),
+            _ => return Err(EngineError::NoValueToInline(parameter.name.clone())),
+        };
+
+        let mut updated = Vec::new();
+        let mut rewritten = Vec::new();
+        for expression_id in self.references_to(id) {
+            let expression = self
+                .expressions
+                .get_mut(&expression_id)
+                .expect("a referencing expression exists");
+            let before = expression.source.clone();
+            let mut spans: Vec<Span> = expression
+                .parsed
+                .as_ref()
+                .expect("a referencing expression parses")
+                .references
+                .iter()
+                .filter_map(|reference| (reference.target == Some(id)).then_some(reference.span))
+                .collect();
+            spans.sort_by_key(|span| std::cmp::Reverse(span.start));
+            for span in spans {
+                expression.source.replace_range(span.start..span.end, &text);
+            }
+            expression.parsed = create_parsed_expr(&expression.source).map(Arc::new);
+            rewritten.push((expression_id, before, expression.source.clone()));
+            updated.push(expression_id);
+        }
+
+        self.resolve_all();
+        let rewrites = ChangeSet {
+            updated_expressions: updated.clone(),
+            ..ChangeSet::default()
+        };
+        let mut changes = self.finish_changes(rewrites, updated, []);
+        changes.merge(self.delete_parameter(id)?);
+        Ok((changes, rewritten))
     }
 
     pub fn set_parameter_name(

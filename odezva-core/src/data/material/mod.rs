@@ -894,6 +894,17 @@ impl Materials {
         })
     }
 
+    /// Each expression with the material that owns it: `material 'name'`.
+    pub(crate) fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        self.iter().flat_map(|(_, material)| {
+            let owner = format!("material '{}'", material.name);
+            field_ids(&material.kind)
+                .into_iter()
+                .chain(field_ids(&material.preview_color))
+                .map(move |id| (id, owner.clone()))
+        })
+    }
+
     /// Every field with its spec.
     pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
         self.iter().flat_map(|(_, material)| {

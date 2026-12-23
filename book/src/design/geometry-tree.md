@@ -451,9 +451,19 @@ simulated here, changed in KiCad, simulated again.
   by name, so they survive a re-import.
 - Import (`POST …/geometry/boards`) reads the file in-house (an
   s-expression parser, no package) and refuses what does not read.
-  Dielectric materials are named by the stackup (`FR4 εr 4.3 tanδ
-  0.02`, the loss tangent at 1 GHz, which KiCad does not give) and reused
-  by that name. Re-import is `PUT …/geometry/{node}/board`.
+  Dielectric materials are named by the stackup's material (`FR4`,
+  `FR4 2` for another FR4 of other values; the loss tangent at 1 GHz,
+  which KiCad does not give) and reused by that name and values; until
+  2026-12-23 the name also carried εr and tan δ, which went stale once
+  they were parameters. Re-import is `PUT …/geometry/{node}/board`.
+- Board parameters (2026-12-23): the import picks which of the file's
+  values become `pcb_` parameters (dielectric and copper thicknesses,
+  dielectric εr and tan δ); the thicknesses override the file's through
+  the node's `stackup`, applied to a copy of the stackup before anything
+  reads heights, so dielectrics, copper, holes and pad anchors agree. A
+  re-import updates the parameters still holding plain numbers and can
+  add or remove kinds; deleting a used parameter offers to put its value
+  in its place ([parameters](../project/parameters.md)).
 - The board sits as KiCad draws it seen from above, y turned up, its
   bottom copper at z = 0, in millimeters: a pad keeps KiCad's x and the
   negative of its y, and the node's transform moves the whole board.

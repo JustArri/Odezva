@@ -185,10 +185,19 @@ pub fn project_error(error: ProjectError) -> ApiError {
             EngineError::InvalidParameterId | EngineError::InvalidExpressionId,
         ) => ErrorCode::NotFound,
         ProjectError::InUse { .. } => ErrorCode::InUse,
+        ProjectError::ParameterUsed { .. } => ErrorCode::UsedByFields,
         ProjectError::Builtin { .. } => ErrorCode::Builtin,
         _ => ErrorCode::InvalidRequest,
     };
-    ApiError::new(code, error.to_string())
+    let users = match &error {
+        ProjectError::InUse { users, .. } | ProjectError::ParameterUsed { users, .. } => {
+            Some(users.clone())
+        }
+        _ => None,
+    };
+    let mut answer = ApiError::new(code, error.to_string());
+    answer.0.users = users;
+    answer
 }
 
 //--------------------------------------------------------------------------------------------------

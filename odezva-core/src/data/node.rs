@@ -247,6 +247,10 @@ pub enum NodeKind<F> {
         leave_out: LeaveOut,
         #[serde(default, skip_serializing_if = "Components::is_none")]
         components: Components,
+        /// Its stackup's layer thicknesses in place of the file's, by layer
+        /// name: a dielectric's height, a copper layer's thickness.
+        #[serde(default = "BTreeMap::new", skip_serializing_if = "BTreeMap::is_empty")]
+        stackup: BTreeMap<String, F>,
     },
     /// 3D: a closed triangle mesh of `material`, its triangles kept in the
     /// project's `meshes` under `source`, their hash
@@ -260,6 +264,9 @@ pub enum NodeKind<F> {
     },
 }
 
+/// A board layer's thickness in place of its file's.
+pub static LAYER_THICKNESS: FieldSpec =
+    FieldSpec::constant("thickness", Quantity::Length).positive();
 /// A mesh's length units per unit of its file.
 pub static SCALE: FieldSpec = FieldSpec::constant("scale", Quantity::Dimensionless)
     .positive()
@@ -277,7 +284,11 @@ impl<F> FieldSet<F> for NodeKind<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let origin = origin_fields;
         match self {
-            NodeKind::Group | NodeKind::Board { .. } => Vec::new(),
+            NodeKind::Group => Vec::new(),
+            NodeKind::Board { stackup, .. } => stackup
+                .iter()
+                .map(|(layer, value)| (format!("stackup[{layer}]"), &LAYER_THICKNESS, value))
+                .collect(),
             NodeKind::Boolean { bevels, .. } => bevels
                 .iter()
                 .enumerate()
@@ -422,12 +433,17 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 dielectrics,
                 leave_out,
                 components,
+                stackup,
             } => NodeKind::Board {
                 source,
                 copper,
                 dielectrics,
                 leave_out,
                 components,
+                stackup: stackup
+                    .into_iter()
+                    .map(|(layer, value)| (layer, f(&LAYER_THICKNESS, value)))
+                    .collect(),
             },
             NodeKind::Mesh {
                 source,
@@ -787,6 +803,9 @@ pub struct NodePatch {
     pub leave_out: Option<LeaveOut>,
     /// A board's.
     pub components: Option<Components>,
+    /// A board's layer thicknesses in place of the file's; replaces them
+    /// all.
+    pub stackup: Option<BTreeMap<String, String>>,
     /// A mesh's; `null` clears it.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
@@ -1654,6 +1673,7 @@ impl Nodes {
             (patch.dielectrics.is_some(), "dielectrics", &["board"]),
             (patch.leave_out.is_some(), "leave_out", &["board"]),
             (patch.components.is_some(), "components", &["board"]),
+            (patch.stackup.is_some(), "stackup", &["board"]),
             (
                 patch.origin.is_some(),
                 "origin",
@@ -1686,6 +1706,7 @@ impl Nodes {
         let copying = (node.kind.copies()
             || conductor && !matches!(node.kind, NodeKind::Board { .. })
             || matches!(node.kind, NodeKind::Mesh { .. })
+            || matches!(node.kind, NodeKind::Board { .. }) && patch.stackup.is_some()
             || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {
             let mut source: NodeKind<String> =
@@ -1792,6 +1813,11 @@ impl Nodes {
                     }
                     if let Some(new) = patch.scale.clone() {
                         *scale = new;
+                    }
+                }
+                NodeKind::Board { stackup, .. } => {
+                    if let Some(new) = patch.stackup.clone() {
+                        *stackup = new;
                     }
                 }
                 _ => {}
@@ -1904,6 +1930,16 @@ impl Nodes {
             let mut ids = field_ids(&node.transform);
             ids.extend(field_ids(&node.kind));
             ids
+        })
+    }
+
+    /// Each expression with the node that owns it: `object 'board/patch'`.
+    pub(crate) fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        self.iter().flat_map(|(id, node)| {
+            let owner = format!("{} '{}'", node.kind.name(), self.path(id));
+            let mut ids = field_ids(&node.transform);
+            ids.extend(field_ids(&node.kind));
+            ids.into_iter().map(move |id| (id, owner.clone()))
         })
     }
 

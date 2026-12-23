@@ -846,6 +846,16 @@ impl Setups {
         self.iter().flat_map(|(_, setup)| field_ids(&setup.setup))
     }
 
+    /// Each expression with the setup that owns it: `setup 'name'`.
+    pub(crate) fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        self.iter().flat_map(|(_, setup)| {
+            let owner = format!("setup '{}'", setup.name);
+            field_ids(&setup.setup)
+                .into_iter()
+                .map(move |id| (id, owner.clone()))
+        })
+    }
+
     /// Every field with its spec, its quantity and a label to name it by.
     /// A setting's quantity is `quantity(solver, key)`, since only its
     /// solver knows it; `None` when that does not either.

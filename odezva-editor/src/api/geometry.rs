@@ -27,8 +27,9 @@ use odezva_core::{
         },
         output::OutputId,
         placing::AnchorPoint,
-        project::{PointContent, Project, ProjectId},
+        project::{ParameterChanges, PointContent, Project, ProjectId},
     },
+    expressions::ParameterId,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -46,6 +47,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(content_at))
         .routes(routes!(anchor_points))
         .routes(routes!(import_board))
+        .routes(routes!(preview_board))
         .routes(routes!(board_view, reimport_board))
         .routes(routes!(import_mesh))
         .routes(routes!(mesh_view, reimport_mesh))
@@ -616,7 +618,30 @@ async fn anchor_points(
 //--------------------------------------------------------------------------------------------------
 
 /// After an import: the new materials and elements with the geometry.
-fn publish_board(state: &AppState, project_id: ProjectId, project: &Project, before: Before) {
+fn publish_board(
+    state: &AppState,
+    project_id: ProjectId,
+    project: &Project,
+    before: Before,
+    parameters: Vec<ParameterId>,
+) {
+    // Its `pcb_` parameters, created, updated or removed.
+    let now = project.parameters();
+    let deleted = parameters
+        .into_iter()
+        .filter(|id| now.iter().all(|parameter| parameter.id != *id))
+        .collect();
+    state.publish(
+        project_id,
+        project,
+        ProjectChangeKind::Parameters {
+            changes: ParameterChanges {
+                updated: now,
+                deleted,
+                inlined: Vec::new(),
+            },
+        },
+    );
     state.publish(
         project_id,
         project,
@@ -634,7 +659,8 @@ fn publish_board(state: &AppState, project_id: ProjectId, project: &Project, bef
     params(ProjectPath),
     request_body = BoardImport,
     description = "Imports a KiCad board (`.kicad_pcb`, KiCad 6 or later) as a board node: the project keeps the file's text. \
-        Its dielectric layers get materials of their stackup's name (`FR4 εr 4.3 tanδ 0.02`), new ones only where the project has none; \
+        Its dielectric layers get materials named by the stackup's material (`FR4`, `FR4 2` for another FR4), reusing a project \
+        material of that name and the same εr and tan δ; `parameters` picks which values become `pcb_` parameters; \
         its copper is PEC unless `copper` names a conductor. With `components: lumped`, two-pad resistors, inductors and \
         capacitors become elements between their pads. 3D projects only.",
     responses(
@@ -651,9 +677,43 @@ async fn import_board(
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     let snapshot = before(&project);
+    let parameters = project.parameters().into_iter().map(|p| p.id).collect();
     let imported = project.import_board(input).map_err(project_error)?;
-    publish_board(&state, project_id, &project, snapshot);
+    publish_board(&state, project_id, &project, snapshot, parameters);
     Ok((StatusCode::CREATED, Json(imported)))
+}
+
+/// A board file to read without importing it.
+#[derive(Deserialize, ToSchema)]
+struct BoardPreview {
+    file_name: String,
+    content: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/geometry/boards/preview",
+    params(ProjectPath),
+    request_body = BoardPreview,
+    description = "Reads a KiCad board file without importing it, to show what an import would bring: its stackup (each layer's \
+        thickness, material, εr and tan δ as the file names them), nets and footprints, in the project's units.",
+    responses(
+        (status = OK, body = BoardView, description = "The board as the file gives it"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The file does not read as a board"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn preview_board(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(BoardPreview { file_name, content }): Json<BoardPreview>,
+) -> ApiResult<Json<BoardView>> {
+    let project = get_project(&state, project_id).await?;
+    let project = project.read().await;
+    let view = project
+        .preview_board(file_name, content)
+        .map_err(project_error)?;
+    Ok(Json(view))
 }
 
 #[utoipa::path(
@@ -710,10 +770,11 @@ async fn reimport_board(
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     let snapshot = before(&project);
+    let parameters = project.parameters().into_iter().map(|p| p.id).collect();
     let imported = project
         .reimport_board(node_id, input)
         .map_err(project_error)?;
-    publish_board(&state, project_id, &project, snapshot);
+    publish_board(&state, project_id, &project, snapshot, parameters);
     Ok(Json(imported))
 }
 

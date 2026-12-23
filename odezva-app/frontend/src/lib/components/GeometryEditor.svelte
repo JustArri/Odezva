@@ -25,7 +25,7 @@
     import minus from '@iconify-icons/lucide/minus';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type { NodeInfo, NodePatch, Operation } from '$lib/generated/editor/models';
+    import type { BoardView, NodeInfo, NodePatch, Operation } from '$lib/generated/editor/models';
     import {
         appendConductor,
         appendGroup,
@@ -149,10 +149,69 @@
     /** What the last import or re-import left out, and why. */
     let boardNotes = $state<string[]>([]);
 
+    /**
+     * The board file picked, while the import asks what to make parameters
+     * of; with `board`, a re-import of that board.
+     */
+    let pickedBoard = $state<{
+        name: string;
+        content: string;
+        board: BoardInfo | null;
+        /** The file's stackup, as an overview. */
+        view: BoardView;
+    } | null>(null);
+    let boardChoice = $state({ thickness: true, copper: true, dielectric: true });
+    let boardDialog = $state<HTMLDialogElement>();
+
     const importBoard = () =>
         attempt(async () => {
             const file = await pickBoardFile();
             if (!file) return;
+            pickedBoard = { ...file, board: null, view: await previewOf(file) };
+            boardDialog?.showModal();
+        });
+
+    /** A board file read without importing it. */
+    const previewOf = async (file: { name: string; content: string }) =>
+        ok(
+            await api.previewBoard(store.id, {
+                file_name: file.name,
+                content: file.content
+            })
+        ).data;
+
+    /** Which kinds of `pcb_` parameters a board has now. */
+    function boardParameters(board: BoardInfo) {
+        const stackup = Object.values(board.stackup ?? {}).map((info) => info.expression.trim());
+        const dielectric = Object.values(board.dielectrics ?? {}).some((id) => {
+            const kind = materialOf(id)?.kind;
+            return (
+                kind?.type === 'normal' && kind.epsilon_r.expression.trim().startsWith('pcb_er_')
+            );
+        });
+        return {
+            thickness: stackup.some((source) => source.startsWith('pcb_h_')),
+            copper: stackup.some((source) => source.startsWith('pcb_t_')),
+            dielectric
+        };
+    }
+
+    const finishBoardImport = () =>
+        attempt(async () => {
+            const file = pickedBoard;
+            boardDialog?.close();
+            if (!file) return;
+            if (file.board) {
+                const imported = ok(
+                    await api.reimportBoard(store.id, file.board.id, {
+                        file_name: file.name,
+                        content: file.content,
+                        parameters: { ...boardChoice }
+                    })
+                ).data;
+                boardNotes = imported.notes;
+                return;
+            }
             const name = file.name.replace(/\.kicad_pcb$/, '').replaceAll('/', '_') || 'board';
             const taken = new Set(details.geometry.map((node) => node.name));
             let fresh = name;
@@ -162,7 +221,8 @@
                     name: fresh,
                     file_name: file.name,
                     content: file.content,
-                    parent
+                    parent,
+                    parameters: { ...boardChoice }
                 })
             ).data;
             boardNotes = imported.notes;
@@ -210,14 +270,18 @@
         attempt(async () => {
             const file = await pickBoardFile();
             if (!file) return;
-            const imported = ok(
-                await api.reimportBoard(store.id, board.id, {
-                    file_name: file.name,
-                    content: file.content
-                })
-            ).data;
-            boardNotes = imported.notes;
+            pickedBoard = { ...file, board, view: await previewOf(file) };
+            boardChoice = boardParameters(board);
+            boardDialog?.showModal();
         });
+
+    /** A board's stackup thicknesses, as sources, with one layer's set. */
+    function stackupWith(board: BoardInfo, layer: string, expression: string) {
+        const sources = Object.fromEntries(
+            Object.entries(board.stackup ?? {}).map(([name, info]) => [name, info.expression])
+        );
+        return { ...sources, [layer]: expression };
+    }
 
     /** A board's leave-out lists with one layer or net in or out. */
     function leaveOutWith(board: BoardInfo, list: 'layers' | 'nets', name: string, kept: boolean) {
@@ -883,6 +947,105 @@
                             class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
                     </span>
                 </button>
+                <dialog
+                    bind:this={boardDialog}
+                    aria-label="Import a KiCad board"
+                    class="bg-panel border-line text-fg m-auto w-[34rem] max-w-[calc(100vw-2rem)] rounded-lg border p-0 shadow-2xl backdrop:bg-black/40"
+                    onclose={() => (pickedBoard = null)}>
+                    <form
+                        method="dialog"
+                        class="grid gap-3 p-4"
+                        onsubmit={(event) => {
+                            event.preventDefault();
+                            finishBoardImport();
+                        }}>
+                        <h2 class="font-semibold">
+                            {pickedBoard?.board ? 'Re-import' : 'Import'}
+                            {pickedBoard?.name ?? 'board'}
+                        </h2>
+                        <p class="text-muted text-sm">
+                            {#if pickedBoard?.board}
+                                Which of the file's values should be parameters from now on? Checked
+                                kinds are added where missing; unchecked ones are removed, the board
+                                then taking the file's values.
+                            {:else}
+                                Which of the file's values should become parameters? You can change
+                                or sweep those; the others stay as the file gives them.
+                            {/if}
+                        </p>
+                        {#if pickedBoard}
+                            <div class="grid gap-1">
+                                <span class="label">The file's stackup, top first</span>
+                                <table class="text-xs tabular-nums">
+                                    <thead class="text-muted text-left">
+                                        <tr>
+                                            <th class="font-normal">Layer</th>
+                                            <th class="font-normal">Thickness ({unit})</th>
+                                            <th class="font-normal">Material</th>
+                                            <th class="font-normal">εr</th>
+                                            <th class="font-normal">tan δ</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {#each pickedBoard.view.layers as layer (layer.name)}
+                                            <tr>
+                                                <td>{layer.name}</td>
+                                                <td>
+                                                    {#if layer.copper}
+                                                        {layer.thickness == null
+                                                            ? '—'
+                                                            : formatNumber(layer.thickness)}
+                                                    {:else}
+                                                        {formatNumber(layer.top - layer.bottom)}
+                                                    {/if}
+                                                </td>
+                                                <td>{layer.copper ? 'copper' : layer.material}</td>
+                                                <td>{layer.epsilon_r ?? ''}</td>
+                                                <td>{layer.loss_tangent ?? ''}</td>
+                                            </tr>
+                                        {/each}
+                                    </tbody>
+                                </table>
+                            </div>
+                        {/if}
+                        <label class="flex items-start gap-2 text-sm">
+                            <input type="checkbox" bind:checked={boardChoice.thickness} />
+                            <span>
+                                Dielectric thicknesses
+                                <code class="text-muted text-xs">pcb_h_…</code>
+                            </span>
+                        </label>
+                        <label class="flex items-start gap-2 text-sm">
+                            <input type="checkbox" bind:checked={boardChoice.copper} />
+                            <span>
+                                Copper thicknesses
+                                <code class="text-muted text-xs">pcb_t_…</code>
+                            </span>
+                        </label>
+                        <label class="flex items-start gap-2 text-sm">
+                            <input type="checkbox" bind:checked={boardChoice.dielectric} />
+                            <span>
+                                Dielectric εr and tan δ
+                                <code class="text-muted text-xs">pcb_er_…, pcb_tand_…</code>
+                            </span>
+                        </label>
+                        <p class="text-muted text-xs">
+                            A re-import sets those still holding a plain number to the file's new
+                            values and keeps those you made expressions of.
+                        </p>
+                        <div class="flex justify-end gap-2">
+                            <button
+                                type="button"
+                                class="btn btn-sm"
+                                onclick={() => boardDialog?.close()}>
+                                Cancel
+                            </button>
+                            <button type="submit" class="btn btn-sm btn-primary">
+                                {pickedBoard?.board ? 'Re-import' : 'Import'}
+                            </button>
+                        </div>
+                    </form>
+                </dialog>
                 <button
                     type="button"
                     class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
@@ -1428,63 +1591,87 @@
                         {#if view}
                             <div class="grid gap-1">
                                 <span class="label">Stackup, top first</span>
-                                <div
-                                    class="text-muted grid grid-cols-[1.5rem_1fr_6rem_1fr] gap-2 text-xs">
-                                    <span></span>
-                                    <span>Layer</span>
-                                    <span>Height ({unit})</span>
-                                    <span>Material</span>
-                                </div>
                                 {#each view.layers as layer (layer.name)}
-                                    <label
-                                        class="grid grid-cols-[1.5rem_1fr_6rem_1fr] items-center gap-2 text-sm">
-                                        <input
-                                            type="checkbox"
-                                            checked={!leftLayers.has(layer.name)}
-                                            onchange={(event) =>
-                                                attempt(() =>
-                                                    patch(board.id, {
-                                                        leave_out: leaveOutWith(
-                                                            board,
-                                                            'layers',
-                                                            layer.name,
-                                                            event.currentTarget.checked
-                                                        )
-                                                    })
-                                                )} />
-                                        <span class:text-muted={leftLayers.has(layer.name)}>
-                                            {layer.name}
-                                        </span>
-                                        <span class="text-muted tabular-nums">
-                                            {layer.copper
-                                                ? formatNumber(layer.top)
-                                                : `${formatNumber(layer.bottom)} – ${formatNumber(layer.top)}`}
-                                        </span>
-                                        {#if layer.copper}
-                                            <span class="text-muted text-xs">copper</span>
-                                        {:else}
-                                            <select
-                                                class="control"
-                                                value={board.dielectrics?.[layer.name] ?? ''}
+                                    {@const left = leftLayers.has(layer.name)}
+                                    <div class="border-line grid gap-1.5 border-b pb-2 text-sm">
+                                        <label class="flex items-center gap-2">
+                                            <input
+                                                type="checkbox"
+                                                checked={!left}
                                                 onchange={(event) =>
                                                     attempt(() =>
                                                         patch(board.id, {
-                                                            dielectrics: {
-                                                                ...board.dielectrics,
-                                                                [layer.name]: Number(
-                                                                    event.currentTarget.value
-                                                                )
-                                                            }
+                                                            leave_out: leaveOutWith(
+                                                                board,
+                                                                'layers',
+                                                                layer.name,
+                                                                event.currentTarget.checked
+                                                            )
                                                         })
-                                                    )}>
-                                                {#each details.materials as material (material.id)}
-                                                    <option value={material.id}>
-                                                        {material.name}
-                                                    </option>
-                                                {/each}
-                                            </select>
+                                                    )} />
+                                            <span class:text-muted={left}>{layer.name}</span>
+                                            <span
+                                                class="text-muted ml-auto text-xs tabular-nums"
+                                                title="Height in the board, {unit}">
+                                                {layer.copper
+                                                    ? `at ${formatNumber(layer.top)}`
+                                                    : `${formatNumber(layer.bottom)} – ${formatNumber(layer.top)}`}
+                                                {unit}
+                                            </span>
+                                        </label>
+                                        {#if !left && (board.stackup?.[layer.name] || !layer.copper)}
+                                            <div class="grid grid-cols-2 gap-2 pl-6">
+                                                {#if board.stackup?.[layer.name]}
+                                                    <ExprInput
+                                                        label="Thickness"
+                                                        {unit}
+                                                        info={board.stackup[layer.name]}
+                                                        commit={(expression) =>
+                                                            patch(board.id, {
+                                                                stackup: stackupWith(
+                                                                    board,
+                                                                    layer.name,
+                                                                    expression
+                                                                )
+                                                            })} />
+                                                {:else}
+                                                    <span
+                                                        class="text-muted self-end pb-1.5 text-xs"
+                                                        title="Re-import to make it a parameter">
+                                                        Thickness from the file
+                                                    </span>
+                                                {/if}
+                                                {#if !layer.copper}
+                                                    <label class="flex min-w-0 flex-col gap-1">
+                                                        <span class="label">Material</span>
+                                                        <select
+                                                            class="control"
+                                                            value={board.dielectrics?.[
+                                                                layer.name
+                                                            ] ?? ''}
+                                                            onchange={(event) =>
+                                                                attempt(() =>
+                                                                    patch(board.id, {
+                                                                        dielectrics: {
+                                                                            ...board.dielectrics,
+                                                                            [layer.name]: Number(
+                                                                                event.currentTarget
+                                                                                    .value
+                                                                            )
+                                                                        }
+                                                                    })
+                                                                )}>
+                                                            {#each details.materials as material (material.id)}
+                                                                <option value={material.id}>
+                                                                    {material.name}
+                                                                </option>
+                                                            {/each}
+                                                        </select>
+                                                    </label>
+                                                {/if}
+                                            </div>
                                         {/if}
-                                    </label>
+                                    </div>
                                 {/each}
                             </div>
                             {#if view.nets.length}
