@@ -2,7 +2,7 @@
 
 Odezva is licensed under the
 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0):
-[`LICENSE.md`](https://github.com/SuperiorArri/Odezva/blob/main/LICENSE.md)
+[`LICENSE.md`](https://github.com/JustArri/Odezva/blob/main/LICENSE.md)
 holds its terms, under the licensor's required notice.
 
 - **Free for noncommercial purposes**: personal study, research and

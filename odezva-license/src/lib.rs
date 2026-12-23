@@ -13,7 +13,7 @@ pub const URL: &str = "https://polyformproject.org/licenses/noncommercial/1.0.0"
 
 /// The licensor's notice, which every copy must carry.
 pub const REQUIRED_NOTICE: &str =
-    "Required Notice: Copyright Samuel Trávníček (https://github.com/SuperiorArri/Odezva)";
+    "Required Notice: Copyright Samuel Trávníček (https://github.com/JustArri/Odezva)";
 
 /// The license file: the required notice, then the terms.
 pub const TEXT: &str = include_str!("../../LICENSE.md");
