@@ -334,7 +334,13 @@ a local change.
     building step 2: the free 150 mm wire along z, radius 0.5 mm, in an
     open box under a plane wave along y, diverged at 8.5 ns at 40 cells
     per wavelength, on the way to −60 dB. The same wire straight does
-    not. Not diagnosed yet.
+    not. **Fixed** (2026-12-23): a free end's edges across the wire held
+    half their ε, their faces their whole μ/w, so that cell was stiffer
+    than the time step allowed; the faces now take the halved weight
+    too. The wire runs to −60 dB and resonates at 0.9199 GHz in
+    backscatter (0.9202 GHz with the old ends at a 1/√1.2 shorter step;
+    straight, 0.9356 GHz)
+    ([pitfall](pitfalls.md#a-free-wire-end-that-was-stiffer-than-the-time-step)).
 15. **c50's ports still warn of power by their walls at the finer
     levels.** With regions ±7 mm around the Wilkinson's lines and up to
     the air's top, its outputs still have up to 3 % of their power in
