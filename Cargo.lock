@@ -1299,6 +1299,7 @@ dependencies = [
  "axum",
  "clap",
  "mime_guess",
+ "odezva-license",
  "rust-embed",
  "serde",
  "tokio",
@@ -1337,6 +1338,7 @@ dependencies = [
  "clap",
  "futures-util",
  "odezva-core",
+ "odezva-license",
  "serde",
  "serde_json",
  "thiserror",
@@ -1361,6 +1363,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "odezva-license"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "utoipa",
+]
+
+[[package]]
 name = "odezva-mcp"
 version = "0.1.0"
 dependencies = [
@@ -1372,6 +1382,7 @@ dependencies = [
  "hyper-util",
  "odezva-core",
  "odezva-editor",
+ "odezva-license",
  "odezva-runtime",
  "odezva-solver",
  "rmcp",
@@ -1409,6 +1420,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "odezva-core",
+ "odezva-license",
  "odezva-solver",
  "odezva-solvers-1d",
  "serde",
@@ -1431,6 +1443,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "odezva-core",
+ "odezva-license",
  "serde",
  "serde_json",
  "thiserror",

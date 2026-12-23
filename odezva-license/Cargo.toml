@@ -1,0 +1,12 @@
+[package]
+name = "odezva-license"
+version = "0.1.0"
+edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[features]
+openapi = ["dep:utoipa"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+utoipa = { version = "6", optional = true }

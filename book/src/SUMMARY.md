@@ -7,6 +7,7 @@
 - [Getting started](getting-started.md)
 - [Services and ports](services.md)
 - [The GUI](gui.md)
+- [License](license.md)
 
 # Projects
 

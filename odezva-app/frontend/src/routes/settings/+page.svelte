@@ -4,6 +4,7 @@
     import play from '@iconify-icons/lucide/play';
     import trash from '@iconify-icons/lucide/trash-2';
     import { errorMessage } from '$lib/api/fetch';
+    import { licenseInfo } from '$lib/state/license.svelte';
     import {
         addJobService,
         describeLoad,
@@ -282,6 +283,44 @@
                 </div>
                 {#if addError}<p class="text-danger text-xs">{addError}</p>{/if}
             </form>
+        </section>
+
+        <section class="grid gap-3" id="license">
+            <div>
+                <h2 class="eyebrow">License</h2>
+                <p class="text-muted mt-1 text-xs">
+                    What this copy of Odezva may be used for, as the project editor gives it.
+                </p>
+            </div>
+            {#if licenseInfo()}
+                {@const info = licenseInfo()!}
+                <p class="text-sm">
+                    Odezva is licensed under the
+                    <a
+                        href={info.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        class="text-accent hover:underline">
+                        {info.name}
+                    </a>
+                    : free for noncommercial purposes, such as personal study, research, hobby
+                    projects and use by schools, charities, public research and government. Any
+                    commercial use needs a separate license from the licensor.
+                </p>
+                <p class="text-muted text-xs">{info.notice}</p>
+                <p class="text-muted text-xs">
+                    This copy: version {info.version}, commit {info.commit}.
+                </p>
+                <details class="text-xs">
+                    <summary class="text-muted hover:text-fg cursor-pointer">
+                        The full terms
+                    </summary>
+                    <pre
+                        class="bg-panel border-line mt-2 max-h-96 overflow-auto rounded border p-3 whitespace-pre-wrap">{info.text}</pre>
+                </details>
+            {:else}
+                <p class="text-muted text-xs">Shown once the project editor is reachable.</p>
+            {/if}
         </section>
     </div>
 </div>

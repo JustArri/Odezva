@@ -116,6 +116,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
     let mut service = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(version))
+        .routes(routes!(license))
         .routes(routes!(status))
         .routes(routes!(events))
         .routes(routes!(solvers))
@@ -146,6 +147,17 @@ async fn health() -> &'static str {
 )]
 async fn version() -> axum::Json<&'static str> {
     axum::Json(VERSION)
+}
+
+#[utoipa::path(
+    get,
+    path = "/license",
+    description = "The license this copy of the service is made under: its terms, the \
+        licensor's required notice, and the version and commit the copy was built from.",
+    responses((status = OK, body = odezva_license::LicenseInfo, description = "The license")),
+)]
+async fn license() -> axum::Json<odezva_license::LicenseInfo> {
+    axum::Json(odezva_license::LicenseInfo::new(VERSION))
 }
 
 #[utoipa::path(

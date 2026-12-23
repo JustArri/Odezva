@@ -17,6 +17,10 @@ struct Cli<E: Args> {
     #[arg(long = "help", action = clap::ArgAction::HelpLong, help = "Print help")]
     help: Option<bool>,
 
+    /// Print the license this copy is made under, and exit.
+    #[arg(long)]
+    license: bool,
+
     /// How long `serve` waits for a job before it ends, seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 30.0)]
     idle: f64,
@@ -25,7 +29,7 @@ struct Cli<E: Args> {
     extra: E,
 
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -70,10 +74,23 @@ pub fn main_with<E: Args>(
     let command = <Cli<E> as clap::CommandFactory>::command()
         .name(name)
         .version(env!("APP_VERSION"))
+        .long_version(odezva_license::long_version(env!("APP_VERSION")))
         .about("An Odezva solver: runs job specs from stdin and writes JSON lines to stdout");
+    let mut help = command.clone();
     let args = match Cli::<E>::from_arg_matches(&command.get_matches()) {
         Ok(args) => args,
         Err(error) => error.exit(),
+    };
+    // Solvers warn of their license only when asked: their stderr is a job's
+    // log. Each still keeps the stamp whole.
+    odezva_license::stamp();
+    if args.license {
+        odezva_license::print(env!("APP_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let Some(command) = args.command else {
+        let _ = help.print_long_help();
+        return ExitCode::from(2);
     };
     // Logs go to stderr, which the job service passes on.
     tracing_subscriber::fmt()
@@ -85,7 +102,7 @@ pub fn main_with<E: Args>(
         .init();
     let solvers = solvers(&args.extra);
     let mut stdout = std::io::stdout().lock();
-    let written = match args.command {
+    let written = match command {
         Commands::Solvers => {
             let infos: Vec<_> = solvers.iter().map(|solver| solver.info()).collect();
             print_json(&mut stdout, &infos)

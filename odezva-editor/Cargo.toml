@@ -2,6 +2,7 @@
 name = "odezva-editor"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
@@ -25,6 +26,7 @@ thiserror = "2"
 clap = { version = "4.6.1", features = ["derive"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+odezva-license = { path = "../odezva-license", features = ["openapi"] }
 odezva-core = { path = "../odezva-core", features = ["openapi"] }
 
 [dev-dependencies]

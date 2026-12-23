@@ -2,6 +2,7 @@
 name = "odezva-solver"
 version = "0.1.0"
 edition = "2024"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -10,6 +11,7 @@ thiserror = "2"
 clap = { version = "4.6.1", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+odezva-license = { path = "../odezva-license" }
 odezva-core = { path = "../odezva-core" }
 
 [features]
