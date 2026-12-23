@@ -95,7 +95,8 @@ start, and what it is `waiting_for`: `worker`, `gpu`, `cores` or
 `memory`. Both change as the queue moves, each change a `job` event. The
 GUI shows them in the jobs list, "queued 2nd, waiting for CPU cores", and
 the job's priority in its details, where it can be changed while the job
-has not ended.
+has not ended. The **Run** menu sets the priority of the runs started
+from it.
 
 ## Managing jobs
 

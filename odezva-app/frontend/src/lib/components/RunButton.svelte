@@ -1,5 +1,6 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
+    import DragNumber from './DragNumber.svelte';
     import play from '@iconify-icons/lucide/play';
     import chevronDown from '@iconify-icons/lucide/chevron-down';
     import { goto } from '$app/navigation';
@@ -67,8 +68,8 @@
         choices.reduce((sum, service) => sum + (service.status?.workers ?? 1), 0)
     );
 
-    /** A menu, for a choice of services or for splitting between workers. */
-    const menu = $derived(services.length > 1 || workers > 1);
+    /** Where runs from here go in their service's queue: higher first. */
+    let priority = $state(0);
 
     async function run(service?: string, split?: SplitBy) {
         menuOpen = false;
@@ -80,9 +81,10 @@
                       store.id,
                       target,
                       choices.map((choice) => choice.url),
-                      split
+                      split,
+                      priority
                   )
-                : await runSetup(store.id, target, service);
+                : await runSetup(store.id, target, service, priority);
             ui.bottomTab = 'jobs';
             await goto(`/projects/${store.id}/jobs?id=${job.id}`, { noScroll: true });
         } catch (error) {
@@ -122,7 +124,7 @@
     <span class="inline-flex">
         <button
             type="button"
-            class={['btn', primary ? 'btn-primary' : 'btn-secondary', menu && 'rounded-r-none']}
+            class={['btn rounded-r-none', primary ? 'btn-primary' : 'btn-secondary']}
             disabled={busy || target == null}
             title={target == null
                 ? 'Add a setup to run'
@@ -130,26 +132,24 @@
                       pickMode() === 'auto' && automatic && services.length > 1
                           ? ` on ${serviceLabel(automatic.url)}, the least busy`
                           : ''
-                  }`}
+                  }${priority ? `, at priority ${priority}` : ''}`}
             onclick={runDefault}>
             <Icon icon={play} class="size-3.5" />
             {label}
         </button>
-        {#if menu}
-            <button
-                type="button"
-                class={[
-                    'btn rounded-l-none border-l-0 px-1.5',
-                    primary ? 'btn-primary' : 'btn-secondary'
-                ]}
-                disabled={busy || target == null}
-                aria-label="Choose where to run"
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                onclick={() => (menuOpen = !menuOpen)}>
-                <Icon icon={chevronDown} class="size-3.5" />
-            </button>
-        {/if}
+        <button
+            type="button"
+            class={[
+                'btn rounded-l-none border-l-0 px-1.5',
+                primary ? 'btn-primary' : 'btn-secondary'
+            ]}
+            disabled={busy || target == null}
+            aria-label="Choose where and how to run"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onclick={() => (menuOpen = !menuOpen)}>
+            <Icon icon={chevronDown} class="size-3.5" />
+        </button>
     </span>
     {#if menuOpen}
         <div
@@ -214,6 +214,19 @@
                     </span>
                 </button>
             {/each}
+            <div class="border-line my-0.5 border-t"></div>
+            <div
+                class="flex items-center justify-between gap-2 px-2 py-1"
+                title="Where runs from here go in their job service's queue: higher first, and among equal priorities in the order submitted. A queued job's priority can still change in its details.">
+                <span class="text-sm">Priority</span>
+                <DragNumber
+                    label="Priority of runs from here"
+                    min={-100}
+                    max={100}
+                    narrow
+                    value={priority}
+                    onchange={(next) => (priority = next)} />
+            </div>
         </div>
     {/if}
 </span>

@@ -231,12 +231,19 @@ function target(spec: JobSpec, chosen?: string): string {
 
 /**
  * Runs a setup: takes the project's spec from the editor and submits it to
- * `service`, or to the least busy job service that hosts its solver.
+ * `service`, or to the least busy job service that hosts its solver, at
+ * `priority` in its queue.
  * Throws `RunRefused` with the issues when it cannot run.
  */
-export async function runSetup(project: ProjectId, setup: SetupId, service?: string): Promise<Job> {
+export async function runSetup(
+    project: ProjectId,
+    setup: SetupId,
+    service?: string,
+    priority = 0
+): Promise<Job> {
     try {
         const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+        if (priority) spec.priority = priority;
         const url = target(spec, service);
         const job = ok(await api.submitJob(spec, on(url))).data;
         setJobHome(job.id, url);
@@ -381,10 +388,13 @@ export async function splitSetup(
     project: ProjectId,
     setup: SetupId,
     services: string[],
-    by: SplitBy = 'runs'
+    by: SplitBy = 'runs',
+    priority = 0
 ): Promise<Job> {
     try {
         const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+        // Its parts take it from the spec.
+        if (priority) spec.priority = priority;
         const home = pickJobService((url) => services.includes(url))?.url ?? services[0];
         if (!home) throw new Error('No connected job service runs the setup');
         const addresses = services.map((url) =>
