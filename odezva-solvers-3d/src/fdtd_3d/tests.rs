@@ -6531,6 +6531,61 @@ fn a_beveled_booleans_operand_faces_lie_on_mesh_lines() {
     assert!(z.iter().any(|z| (z - 11e-3).abs() < 1e-9), "{z:?}");
 }
 
+#[test]
+fn a_polygons_sides_along_the_axes_lie_on_mesh_lines() {
+    // A mitered bend of a strip 3 mm wide: its inner sides, at x = 23 and
+    // y = 13, lie inside its bounds, which alone gave mesh lines before,
+    // so the strip's width came out staircased.
+    use crate::data::{
+        geometry::Axis,
+        node::{NodeInput, NodeKind},
+        object::Vertex,
+    };
+    let mut project = project(("40", "40", "40"), Boundary::Open, Boundary::Open);
+    let vertex = |x: &str, y: &str, chamfer: Option<&str>| Vertex {
+        chamfer: chamfer.map(Into::into),
+        ..Vertex::from(Point::new(Some(x.into()), Some(y.into()), None))
+    };
+    project
+        .create_node(NodeInput::new(
+            "bend",
+            NodeKind::Sheet {
+                axis: Axis::Z,
+                at: "20".into(),
+                material: PEC,
+                profile: Shape::Polygon {
+                    points: vec![
+                        vertex("10", "10", None),
+                        vertex("26", "10", Some("3.2")),
+                        vertex("26", "30", None),
+                        vertex("23", "30", None),
+                        vertex("23", "13", None),
+                        vertex("10", "13", None),
+                    ],
+                    holes: Vec::new(),
+                },
+                thickness: None,
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let mesh = crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+    for (axis, at) in [("x", 23e-3), ("y", 13e-3)] {
+        let lines = real(&mesh.arrays[axis].array.data).to_vec();
+        assert!(
+            lines.iter().any(|v| (v - at).abs() < 1e-9),
+            "{axis} {at}: {lines:?}"
+        );
+    }
+}
+
 /// A dipole of two square conductors, 2 mm across and 36 mm long, fed
 /// across a 4 mm gap in the middle of an open box of 160 × 160 × 200 mm.
 fn fed_dipole() -> Project {

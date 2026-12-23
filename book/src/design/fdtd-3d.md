@@ -153,8 +153,11 @@ Built on 2026-12-17, to review. It differs from the plan above in these:
 - **Subpixel** sampling defaults to 4 per axis (64 samples a dual cell),
   not 8: a cell is first checked at its 27 corners, edge middles and
   middle, and only cells two materials share are sampled finely.
-- **Breakpoints** are only objects' bounding boxes, not extrusion
-  profiles' vertices.
+- **Breakpoints** are objects' bounding boxes and, for an untapered
+  extrusion of a polygon (a sheet's too), its straight sides that run
+  along an axis: past its bounds only they keep a strip's width or a
+  notch's depth. Slanted sides, arcs and other vertices add none, so a
+  polygon with many corners does not crowd the grid.
 - **Coefficient indices** are `u32`; the table also holds each entry's ε
   (or μ) and σ for the recording and the energy.
 - **A tangential E is held** where its own point lies in or on a

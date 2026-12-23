@@ -1568,3 +1568,41 @@ inside (charge and a current along the face change sign, a current
 across it keeps it), and the monopole rings with its dipole within
 0.01 %. Guarded by
 `straight_wires_scatter_as_a_moment_method_says_at_any_angle`.
+
+## A polygon strip whose sides inside its bounds got no mesh line
+
+**Symptom.** c50's Wilkinson, its bends mitered, drawn as one polygon
+sheet per bend instead of overlapping boxes, moved its center from
+4.78 GHz to 6.29, 6.18 and 6.03 GHz over three levels, still falling.
+Its 50 Ω outputs' inner sides, at y = 3.21 and 6.79 mm, had no mesh
+line.
+
+**Cause.** The mesher put lines through each object's bounding box
+only. A box strip is its own bounding box; a polygon bend's sides
+inside its bounds fell between lines, so its widths, and with them its
+impedances, were staircased by up to half a cell.
+
+**Fix.** An untapered extrusion of a polygon, a sheet's too, gives a
+line along each of its straight sides that runs along an axis. The
+mitered Wilkinson's center then converged (5.80, 5.78, 5.73 GHz).
+Guarded by `a_polygons_sides_along_the_axes_lie_on_mesh_lines`.
+
+## Microstrip port regions that cut into the line's mode
+
+**Symptom.** c50's ports warned that 1–2 % of the mode's power lay in
+the outer tenth of their planes. Their regions reached ±4 mm around
+each line, about 3.3 strip widths, and up to h + 5 mm under air to
+h + 8 mm.
+
+**Cause.** A region's edges inside the domain are walls of the port's
+own, which the line's fringing field still reaches; the mode the port
+launches and reads is the line's in a box that narrow.
+
+**Fix.** The Wilkinson's regions reach ±7 mm, the most its outputs
+16 mm apart allow, and every region reaches the air's top. The
+Wilkinson's isolation moved by 1.4 dB at the finest level and the
+branch-line's split from 0.48 to 0.51 dB: a port region is part of the
+model. The branch-line's ports, a quarter wave apart on each face, can
+reach ±5.2 mm only, and the warning stays at the finer levels on both
+(open issue 15).
+

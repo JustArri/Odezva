@@ -571,6 +571,12 @@ CASES["c30"] = c30
 
 C50_H, C50_ER, C50_F0, C50_FEED = 0.787, 2.2, 5e9, 12.0
 C50_LEVELS = ((0.4, 3), (0.3, 4), (0.2, 6))
+# The air over the board, and the ports' regions either side of their
+# lines, mm: the Wilkinson's outputs 16 mm apart take ±7 mm; the
+# branch-line's ports, a quarter wave apart on each face, half that less a
+# cell of the coarsest level, so that the regions stay apart.
+C50_AIR, C50_PORT_HALF = 8.0, 7.0
+C50_PORT_TOP = C50_AIR
 
 
 def c50_line(z):
@@ -601,26 +607,46 @@ def c50_branch_center(Ls, Lp, w35=None, w50=None):
     return fs[int(np.argmin([abs(s(f)[3, 0]) for f in fs]))] / 1e9
 
 
-def c50_board(name, rects, ports, box):
+def c50_board(name, rects, ports, box, half=C50_PORT_HALF):
+    """c50's board: the strips `rects` (xy corners) on the substrate over a
+    ground, in air to h + C50_AIR; waveguide ports on (face, y), each with
+    a region `half` across either side of its line and up to the air's top
+    (a narrower region cuts into the line's mode beside its walls)."""
     h, er = C50_H, C50_ER
     p = oz.Project(name, f=(3, 7))
     (x0, y0), (x1, y1) = box
-    p.box("air", (x0, y0, -1), (x1, y1, h + 8), 0)
+    p.box("air", (x0, y0, -1), (x1, y1, h + C50_AIR), 0)
     sub = p.box("substrate", (x0, y0, 0), (x1, y1, h), p.material("εr 2.2", epsilon_r=er))
     p.node({"name": "ground", "kind": "sheet", "axis": "z", "at": "0", "material": 1,
             "profile": {"type": "box", "min": oz.pt(x0, y0, axes="xy"), "max": oz.pt(x1, y1, axes="xy")}})
     strips = []
-    for k, (lo, hi) in enumerate(rects):
+    for k, shape in enumerate(rects):
+        if isinstance(shape, dict):
+            points = [dict(oz.pt(x, y, axes="xy"), **({"chamfer": oz.s(c)} if c else {}))
+                      for x, y, c in shape["polygon"]]
+            profile = {"type": "polygon", "points": points}
+        else:
+            (lo, hi) = shape
+            profile = {"type": "box", "min": oz.pt(*lo, axes="xy"), "max": oz.pt(*hi, axes="xy")}
         strips.append(p.node({"name": f"strip {k}", "kind": "sheet", "axis": "z", "at": oz.s(h), "material": 1,
-                              "profile": {"type": "box", "min": oz.pt(*lo, axes="xy"), "max": oz.pt(*hi, axes="xy")}}))
+                              "profile": profile}))
     for k, (face, y) in enumerate(ports):
         p.excitation(f"port {k + 1}", {"type": "waveguide_port", "face": face,
-                                       "region": {"min": {"y": oz.s(y - 4), "z": "-1"},
-                                                  "max": {"y": oz.s(y + 4), "z": oz.s(h + 5)}},
+                                       "region": {"min": {"y": oz.s(y - half), "z": "-1"},
+                                                  "max": {"y": oz.s(y + half), "z": oz.s(h + C50_PORT_TOP)}},
                                        "modes": [{"type": "eigenmode", "number": 1}]})
     p.domain(boundaries={"x_min": "open", "x_max": "open", "y_min": "open", "y_max": "open", "z_min": "electric",
                          "z_max": "open"})
     return p, sub, strips
+
+
+def c50_miter(w):
+    """How far along both edges a mitered 90° bend of a line w wide on
+    c50's board cuts its outer corner, mm: Douville and James's optimal
+    miter, M = 52 + 65 exp(−1.35 w/h) % of the corner's diagonal w√2
+    (for w/h ≥ 0.25, εr ≤ 25), so that the cut lies M·w√2 in from the
+    outer corner, 2·M·w along each edge."""
+    return 2 * (0.52 + 0.65 * np.exp(-1.35 * w / C50_H)) * w
 
 
 def c50_run(p, sub, strips, levels=C50_LEVELS):
@@ -641,11 +667,12 @@ def c50_run(p, sub, strips, levels=C50_LEVELS):
     return out
 
 
-def c50_wilkinson_s(f, span, radius):
+def c50_wilkinson_s(f, span, radius, f_resistor=None):
     """The ideal Wilkinson's S with its resistor a series 100 Ω and the
     partial inductance of a wire `span` long and `radius` thick (mm),
     μ0ℓ/2π (ln(2ℓ/r) − 1): the current the resistor carries crosses the
-    gap between the arms' ends."""
+    gap between the arms' ends. The arms at f; the inductance at
+    `f_resistor` (f when absent), where the layout runs."""
     h, er = C50_H, C50_ER
     w70, q70 = c50_line(50.0 * np.sqrt(2))
     z, e = A.microstrip_hj(w70 * 1e-3, h * 1e-3, er)
@@ -655,7 +682,7 @@ def c50_wilkinson_s(f, span, radius):
         Y[[0, j], [0, j]] += -1j / (z * np.tan(th))
         Y[[0, j], [j, 0]] += 1j / (z * np.sin(th))
     inductance = 2e-7 * span * 1e-3 * (np.log(2 * span / radius) - 1)
-    y = 1 / (100 + 2j * np.pi * f * inductance)
+    y = 1 / (100 + 2j * np.pi * (f_resistor or f) * inductance)
     Y[[1, 2], [1, 2]] += y
     Y[[1, 2], [2, 1]] -= y
     return (np.eye(3) - 50 * Y) @ np.linalg.inv(np.eye(3) + 50 * Y)
@@ -685,7 +712,7 @@ def c50(levels=C50_LEVELS):
              ((Ls, Lp - w50 / 2), (Ls + feed, Lp + w50 / 2)), ((-feed, Lp - w50 / 2), (0, Lp + w50 / 2))]
     p, sub, strips = board("c50 branch-line coupler", rects,
                            [("x_min", 0.0), ("x_max", 0.0), ("x_max", Lp), ("x_min", Lp)],
-                           ((-feed, -10), (Ls + feed, Lp + 10)))
+                           ((-feed, -10), (Ls + feed, Lp + 10)), half=Lp / 2 - 0.25)
     projects.append(p.id)
     for key, job, f, S, bal in run(p, sub, strips):
         # Its own center, where it isolates best: the T-junctions, which
@@ -702,17 +729,22 @@ def c50(levels=C50_LEVELS):
                                  "S31": abs(complex(S[k, 2, 0])), "S41": abs(complex(S[k, 3, 0]))}})
         print("c50", rows[-1])
     # Wilkinson: input to the junction (0, 0); arms up and down a, then
-    # along x to b, a quarter wave of 70.7 Ω; the resistor across their
-    # ends at x = b; 50 Ω outputs step out to y = ±8.
+    # along x to b, a quarter wave of 70.7 Ω along their centerlines; the
+    # resistor across their ends at x = b; 50 Ω outputs step out to y = ±8.
+    # Each bend is mitered (c50_miter); the T at the input is not.
     a_, c_, Y = 2.0, 3.0, 8.0
     b_ = q70 - a_
+    m70, m50 = c50_miter(w70), c50_miter(w50)
     rects = [((-feed, -w50 / 2), (0, w50 / 2))]
     for sgn in (1, -1):
-        rects += [((-w70 / 2, min(0, sgn * a_)), (w70 / 2, max(0, sgn * a_))),
-                  ((-w70 / 2, sgn * a_ - w70 / 2), (b_, sgn * a_ + w70 / 2)),
-                  ((b_, sgn * a_ - w50 / 2), (b_ + c_, sgn * a_ + w50 / 2)),
-                  ((b_ + c_ - w50 / 2, min(sgn * a_, sgn * Y)), (b_ + c_ + w50 / 2, max(sgn * a_, sgn * Y))),
-                  ((b_ + c_ - w50 / 2, sgn * Y - w50 / 2), (b_ + c_ + feed, sgn * Y + w50 / 2))]
+        u, v = w70 / 2, w50 / 2
+        rects += [{"polygon": [(x, sgn * y, c) for x, y, c in (
+                      (u, 0, None), (u, a_ - u, None), (b_, a_ - u, None), (b_, a_ + u, None),
+                      (-u, a_ + u, m70), (-u, 0, None))]},
+                  {"polygon": [(x, sgn * y, c) for x, y, c in (
+                      (b_, a_ - v, None), (b_ + c_ + v, a_ - v, m50), (b_ + c_ + v, Y - v, None),
+                      (b_ + c_ + feed, Y - v, None), (b_ + c_ + feed, Y + v, None), (b_ + c_ - v, Y + v, m50),
+                      (b_ + c_ - v, a_ + v, None), (b_, a_ + v, None))]}]
     p, sub, strips = board("c50 Wilkinson divider", rects, [("x_min", 0.0), ("x_max", Y), ("x_max", -Y)],
                            ((-feed, -Y - 10), (b_ + c_ + feed, Y + 10)))
     p.element("resistor", {"position": oz.pt(b_, a_ - w70 / 2, h), "end": oz.pt(b_, -a_ + w70 / 2, h),
@@ -741,16 +773,21 @@ def c50(levels=C50_LEVELS):
         print("c50", rows[-1])
     span = 2 * a_ - w70
 
-    def span_metric(vals):
-        """The circuit with the resistor's span as a wire of a quarter to
-        an eighth of the strips' cell in radius, each level its own cell."""
-        bands = [sorted(db(abs(c50_wilkinson_s(f0, span, step / k)[1, 2])) for k in (4, 8))
-                 for step, _ in levels]
-        err = [max(0.0, lo - v, v - hi) for v, (lo, hi) in zip(vals, bands)]
-        return {"value": vals[-1], "reference": float(np.mean(bands[-1])), "error": err[-1], "tolerance": 0.0,
+    def span_metric(vals, centers):
+        """The circuit at its center (its arms a quarter wave) with the
+        resistor's span as a wire of a quarter to an eighth of the strips'
+        cell in radius, each level its own cell, its reactance at the
+        layout's own center. That inductance only spoils the isolation; the
+        field across the gap the resistor spans, which the mitered bends
+        facing it change, is not in the circuit, so the layout is held to
+        no worse than it."""
+        bands = [sorted(db(abs(c50_wilkinson_s(f0, span, step / k, fc * 1e9)[1, 2])) for k in (4, 8))
+                 for (step, _), fc in zip(levels, centers)]
+        err = [max(0.0, v - hi) for v, (lo, hi) in zip(vals, bands)]
+        return {"value": vals[-1], "reference": float(bands[-1][1]), "error": err[-1], "tolerance": 0.0,
                 "per_level": vals, "bands_dB": bands, "per_level_error": err,
-                "criterion": "within the circuit's |S23| at 5 GHz with the resistor's partial inductance, for a "
-                             "radius of a quarter to an eighth of the strips' cell"}
+                "criterion": "at its center, no worse than the ideal circuit's |S23| with the resistor's partial "
+                             "inductance (radius a quarter to an eighth of the strips' cell) at that center"}
 
     bl = [r for r in rows if r["circuit"] == "branch-line"]
     wk = [r for r in rows if r["circuit"] == "Wilkinson"]
@@ -768,7 +805,7 @@ def c50(levels=C50_LEVELS):
         "branch-line isolation |S41| dB at its center": conv([db(r["S41"]) for r in bl], hh, -20.0, 0.0, criterion="below −20 dB"),
         "branch-line match |S11| dB at its center": conv([db(r["S11"]) for r in bl], hh, -20.0, 0.0, criterion="below −20 dB"),
         "Wilkinson split |S21|/|S31| dB at its center": conv([db(r["S21"] / r["S31"]) for r in wk], hh, 0.0, 0.5),
-        "Wilkinson isolation |S23| dB against its span": span_metric([db(r["S23"]) for r in wk]),
+        "Wilkinson isolation |S23| dB against its span": span_metric([db(r["S23"]) for r in wk], [r["center_GHz"] for r in wk]),
         "Wilkinson resistor + radiated − ports' shortfall": {
             "value": shortfall(wk[-1]), "reference": 0.0, "error": shortfall(wk[-1]),
             "tolerance": 0.01, "per_level": [r["resistor_share_port2"] for r in wk],
@@ -784,12 +821,16 @@ def c50(levels=C50_LEVELS):
     return finish("c50", metrics, rows, projects, "the branch-line: its ideal circuit at its own center (best "
                   "isolation), S21 = −j/√2, S31 = −1/√2, matched and isolated, the center between its ideal "
                   f"circuit's with the arms center to center (5 GHz) and edge to edge ({f_edges:.3f} GHz). The "
-                  "Wilkinson as drawn: its isolation against the ideal circuit with the resistor's 2.6 mm span as "
-                  "a wire's partial inductance; its split and energy balance; match and isolation reported "
+                  "Wilkinson as drawn, its bends mitered: its isolation at its own center no worse than the ideal "
+                  "circuit's with the resistor's 2.6 mm span as a wire's partial inductance there; its split and energy balance; match and isolation reported "
                   "(c50_compensated holds a compensated layout to the ideal circuit)",
                   f"Widths 50 Ω {w50:.3f}, 70.7 Ω {w70:.3f}, 35.4 Ω {w35:.3f} mm; quarter waves {q50:.3f}, {q70:.3f}, "
-                  f"{q35:.3f} mm (Hammerstad–Jensen, static). Zero-thickness PEC strips and ground; ports with regions "
-                  "8 mm wide around each line; the resistor a 100 Ω lumped element across the arms' ends.",
+                  f"{q35:.3f} mm (Hammerstad–Jensen, static). Zero-thickness PEC strips and ground; the "
+                  "branch-line's strips boxes meeting at T-junctions, the Wilkinson's polygons whose 90° bends are "
+                  f"mitered (Douville–James, {c50_miter(w70):.2f} mm on the 70.7 Ω arms, {c50_miter(w50):.2f} mm on the "
+                  "50 Ω outputs, along both edges from the outer corner); ports with regions "
+                  "from the ground to the air's top, ±7 mm around each of the Wilkinson's lines and ±5.2 mm around "
+                  "the branch-line's (a quarter wave apart on each face); the resistor a 100 Ω lumped element across the arms' ends.",
                   extra={"reported": reported})
 
 
@@ -822,7 +863,7 @@ def c50_compensated(levels=C50_LEVELS):
              ((Ls, Lp - w50 / 2), (Ls + feed, Lp + w50 / 2)), ((-feed, Lp - w50 / 2), (0, Lp + w50 / 2))]
     p, sub, strips = c50_board("c50 branch-line coupler, compensated", rects,
                                [("x_min", 0.0), ("x_max", 0.0), ("x_max", Lp), ("x_min", Lp)],
-                               ((-feed, -10), (Ls + feed, Lp + 10)))
+                               ((-feed, -10), (Ls + feed, Lp + 10)), half=Lp / 2 - 0.25)
     projects.append(p.id)
     for key, job, f, S, bal in c50_run(p, sub, strips, levels):
         i = int(np.argmin(abs(S[:, 3, 0])))

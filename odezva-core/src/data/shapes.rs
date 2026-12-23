@@ -1140,6 +1140,64 @@ fn join(
 }
 
 impl Outline {
+    /// The straight edges, as placed, of an extrusion of a polygon (with
+    /// or without arcs and bevels) that does not taper: each side's line
+    /// at both ends. None for other outlines.
+    pub fn straight_edges(&self) -> Vec<[[Real; 3]; 2]> {
+        let Outline::Solid {
+            solid:
+                Solid::Extrusion {
+                    axis,
+                    from,
+                    to,
+                    profile,
+                    taper,
+                },
+            map,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        if *taper != 0.0 {
+            return Vec::new();
+        }
+        let flat: Vec<[[Real; 2]; 2]> = match profile.as_ref() {
+            Outline::Polygon(points) => (0..points.len())
+                .map(|k| [points[k], points[(k + 1) % points.len()]])
+                .collect(),
+            Outline::Contour {
+                center,
+                axes,
+                loops,
+            } => {
+                let place = |q: [Real; 2]| -> [Real; 2] {
+                    std::array::from_fn(|i| center[i] + axes[i][0] * q[0] + axes[i][1] * q[1])
+                };
+                loops
+                    .iter()
+                    .flatten()
+                    .filter_map(|piece| match piece {
+                        Piece::Line { a, b } => Some([place(*a), place(*b)]),
+                        Piece::Arc { .. } => None,
+                    })
+                    .collect()
+            }
+            _ => return Vec::new(),
+        };
+        let (a, b, n) = across(*axis);
+        let lift = |q: [Real; 2], at: Real| {
+            let mut p = [0.0; 3];
+            p[a] = q[0];
+            p[b] = q[1];
+            p[n] = at;
+            map.apply(p)
+        };
+        flat.iter()
+            .flat_map(|&[p, q]| [*from, *to].map(|at| [lift(p, at), lift(q, at)]))
+            .collect()
+    }
+
     /// The outline and, for a boolean, every outline in it, depth first:
     /// what mesh lines and facets come from.
     pub fn leaves(&self) -> Vec<&Outline> {

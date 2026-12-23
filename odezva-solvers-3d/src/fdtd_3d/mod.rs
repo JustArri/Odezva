@@ -607,6 +607,21 @@ fn is_slab(outline: &crate::data::shapes::Outline) -> bool {
     )
 }
 
+/// Where `outline`'s straight sides that run along an axis lie along
+/// `axis`.
+fn axis_sides(outline: &crate::data::shapes::Outline, axis: usize) -> Vec<f64> {
+    outline
+        .straight_edges()
+        .into_iter()
+        .filter_map(|[p, q]| {
+            let length = (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt();
+            let level = |k: usize| (p[k] - q[k]).abs() <= 1e-9 * length.max(1e-12);
+            (length > 0.0 && level(axis) && (0..3).filter(|&k| level(k)).count() == 2)
+                .then_some(p[axis])
+        })
+        .collect()
+}
+
 fn shapes_within(outline: &crate::data::shapes::Outline) -> Vec<&crate::data::shapes::Outline> {
     use crate::data::shapes::Outline;
     match outline {
@@ -1472,6 +1487,11 @@ impl<'a> Problem<'a> {
                 } else {
                     breakpoints.push(bounds[axis]);
                     breakpoints.push(bounds[axis + 3]);
+                }
+                // A polygon's sides along the axes, too: past its bounds
+                // only they keep a strip's width or a notch's depth.
+                for leaf in shapes_within(outline) {
+                    breakpoints.extend(axis_sides(leaf, axis));
                 }
                 // A boolean's shapes' own faces, too, beveled or not.
                 let shapes = shapes_within(outline);
