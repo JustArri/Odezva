@@ -158,8 +158,10 @@ where the step holds, and stops the run saying where if not.
 ## Stopping
 
 As the [1D FDTD's](fdtd-1d.md#stopping): the energy decay ends at its
-level, at settled extrapolated spectra, or at its time limit; the
-duration at its time. A run that ends with more than −40 dB of its peak
+level, measured against the energy's peak or, with a plane wave, against
+what is left once the wave has crossed the domain; at settled
+extrapolated spectra; or at its time limit. The duration ends at its
+time. A run that ends with more than −40 dB of its peak
 energy left, not extrapolated, warns that its spectra are of a truncated
 signal, and the Results page shows the job's warnings above its results.
 

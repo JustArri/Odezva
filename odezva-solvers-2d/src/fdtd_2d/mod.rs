@@ -495,7 +495,10 @@ fn settings() -> Vec<SettingSpec> {
             .max(0.0, false)
             .when("stop", &["energy_decay"])
             .grouped("Stop")
-            .described("Stops once the energy in the domain is this far below its peak."),
+            .described(
+                "Stops once the energy in the domain is this far below its peak or, with a \
+                 plane wave, below what is left once the wave has crossed the domain.",
+            ),
         SettingSpec::choice(
             "extrapolate",
             "Extrapolate",
@@ -1786,8 +1789,9 @@ impl<'a> Problem<'a> {
         };
         // The 1D grids as the next batch starts.
         let mut lead = (incident.clone(), launched.clone());
-        let mut peak_energy: f64 = 0.0;
-        let mut energy_db = f64::NEG_INFINITY;
+        // A plane wave has crossed the domain a transit after its drive.
+        let waves = !incident.is_empty();
+        let mut tracked = stop::Energy::new(signal_end, waves.then_some(signal_end + transit));
         let mut decayed = false;
         let mut taken = steps;
         // The spectra are first checked a few periods of the highest frequency
@@ -1947,16 +1951,12 @@ impl<'a> Problem<'a> {
                         time / time_scale
                     )));
                 }
-                peak_energy = peak_energy.max(energy);
-                if peak_energy > 0.0 {
-                    energy_db = 10.0 * (energy / peak_energy).log10();
-                }
+                tracked.record(time, energy);
                 if let Some(series) = &mut energy_series {
                     series.record(time, energy);
                 }
                 if let Some(level) = decay
-                    && time > signal_end
-                    && (peak_energy == 0.0 || energy <= level * peak_energy)
+                    && tracked.decayed(time, level)
                 {
                     decayed = true;
                     taken = n + 1;
@@ -1982,7 +1982,7 @@ impl<'a> Problem<'a> {
                 let fraction = match self.stop {
                     StopCriterion::Duration { .. } => Some(time / end_time),
                     StopCriterion::EnergyDecay { level_db, .. } if time > signal_end => {
-                        Some((energy_db / level_db).clamp(0.0, 1.0))
+                        Some((tracked.db() / level_db).clamp(0.0, 1.0))
                     }
                     StopCriterion::EnergyDecay { .. } => None,
                 };
@@ -1994,10 +1994,10 @@ impl<'a> Problem<'a> {
                     fraction: fraction.map(|fraction| fraction.min(1.0)),
                     terminal,
                     message: match decay {
-                        Some(_) if peak_energy == 0.0 => {
+                        Some(_) if !tracked.started() => {
                             format!("t = {}, no field yet", shown(time))
                         }
-                        Some(_) => format!("t = {}, energy {energy_db:.1} dB", shown(time)),
+                        Some(_) => format!("t = {}, energy {:.1} dB", shown(time), tracked.db()),
                         None => format!("t = {} of {}", shown(time), shown(end_time)),
                     },
                 });
@@ -2009,7 +2009,7 @@ impl<'a> Problem<'a> {
                 Some(_) => stop::Ended::TimeLimit,
                 None => stop::Ended::Duration,
             };
-            if let Some(warning) = stop::leftover(energy_db, ended) {
+            if let Some(warning) = stop::leftover(tracked.db(), ended, tracked.reference()) {
                 warnings.push(format!("{run_name}: {warning}"));
             }
         }

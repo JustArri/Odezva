@@ -142,7 +142,7 @@ the solver's wall-clock seconds over all levels.
 | c29 | Pyramidal horn | Tier 3 | – | – | – | – | not run |
 | c30 | Axial helix: C = λ at 10 GHz, pitch 13°, 10 turns, thin wire r 0.05 mm over a 30 mm ground, 140 Ω feed | axial ratio < 1.5 dB on axis; sense of the winding | an axial helix: its largest lobe on the axis, 11.2, 11.2, 12.6 dBi at 15, 20, 30 cells per wavelength, and the sense follows the winding and flips for the mirror. Axial ratio at 10 GHz 3.92, 3.91, 2.85 dB: the wire runs along x, then y, from point to point, so a turn is a staircase of perimeter 8r, 1.27 λ at 10 GHz; at 7.85 GHz, where 8r = λ, 0.64, 0.66, 0.95 dB. Before the thin-wire fix (open issue 12): 4.0–7.0 dB, 2 dBi on axis, the fields growing | 2.9 / 1.5 dB | – | 30 | FAIL |
 | c31 | Vivaldi or spiral | published data | – | – | – | – | NO_REFERENCE |
-| c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. Before, stopping at −40 dB: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 524 | PASS |
+| c32 | PEC and εr 4 spheres, ka 0.5–3, two incidences | Mie series | all backscatter within 0.16 dB, shrinking with the cells (worst εr 4 ka 2: −0.83, −0.33, −0.16 dB; PEC ka 1: +0.020, +0.005, −0.001 dB); Qsca at ka 1 2.034 vs 2.036 (PEC), 0.801 vs 0.797. at the default −40 dB, now measured against what the plane wave leaves, as at −60 dB against its peak. Before, stopping at −40 dB of the peak: PEC ka 1 −0.04, −0.06, −0.08 dB, Qsca 1.998 | −0.16 / 0.3 dB | 1.3 | 153 | PASS |
 | c33 | PEC plate 5λ × 5λ, broadside | physical optics | 38.928 vs 38.951 dB re λ² | −0.023 / 0.5 dB | – | 591 | PASS |
 | c34 | Trihedral, edge 5λ | high-frequency limit | 35.72 vs 34.18 dB re λ² (35.73, 35.74, 35.72 per level); over 3λ–15λ the backscatter ripples ±1.6 dB about the limit, +0.13 dB on average (see [Setup corrections](#setup-corrections)) | +1.54 / 1.5 dB | – (flat) | 971 | FAIL (reference) |
 | c35 | NASA almond, ogive | EMCC data | – | – | – | – | NO_REFERENCE |
@@ -275,6 +275,17 @@ Each is recorded in [Quirks and pitfalls](pitfalls.md), with a test:
   charge as though it went on, so each free end added half a cell. Found
   by c26: 0.941, 0.959, 0.976 GHz at 20, 40, 80 cells per wavelength
   before (moment method 0.9964), 1.0108, 0.9907, 0.9905 now.
+- **An energy-decay stop that cut a plane wave's scattering short**
+  (`odezva-fdtd`, `stop.rs`; the 1D, 2D and 3D FDTD). The decay was
+  measured against the energy's peak, which with a plane wave is the
+  incident pulse's: it crosses the domain whatever the structure
+  scatters, so a weak scatterer's ringing was cut at −40 dB of it. Found
+  by c32, which needed −60 dB. A run with a plane wave now waits one
+  transit after its drive ends and measures against the energy left
+  then, at least −20 dB of the peak: c32's spheres stop at −40 dB where
+  they stopped at −60 dB (PEC 2.42 ns, εr 4 6.25 ns, against 2.04 and
+  4.06 ns before). Ports and sources still measure against the peak, as
+  CST does.
 - **A waveguide port beside a magnetic wall that took it for an
   electric one** (`odezva-solvers-3d`, `fdtd_3d/modes.rs`). The port
   mode solver's divergence left out normal E at a magnetic end, as though
@@ -372,13 +383,16 @@ Where a first setup was wrong, here are its value and the corrected one:
   inside each port's face, so the line before that plane loses nothing
   of it, and the energy balance's loss covers 30 mm less those cells:
   0.304 dB/m before, 0.3295 now, against 0.3403.
-- c32: the runs stop 60 dB below the energy's peak; they stopped at the
-  default −40 dB. The peak is the incident pulse's, which passes the
-  sphere whatever it scatters, so a weak scatterer's ringing was cut
-  short: at 30 cells per wavelength the PEC sphere's backscatter read
-  −0.36 dB at ka 0.5 and −0.064 at ka 1 (−0.068 and +0.005 at −60 dB),
-  and with a larger air box, which the pulse leaves sooner, +1.07 and
-  −0.37 dB. The errors had grown as the cells shrank; now they shrink.
+- c32: the runs stop at the default −40 dB. Against the energy's peak,
+  the incident pulse's, which passes the sphere whatever it scatters, a
+  weak scatterer's ringing was cut short: at 30 cells per wavelength the
+  PEC sphere's backscatter read −0.36 dB at ka 0.5 and −0.064 at ka 1
+  (−0.068 and +0.005 at −60 dB), and with a larger air box, which the
+  pulse leaves sooner, +1.07 and −0.37 dB; the errors grew as the cells
+  shrank. c32 ran at −60 dB until the energy decay of a run with a plane
+  wave was measured against what is left once the wave has crossed the
+  domain (see [Bugs found and fixed](#bugs-found-and-fixed)); −40 dB now
+  stops where −60 dB did, and the results are the same to the bit.
 - c34: fails by the reference, not the solver. 4πa⁴/(3λ²) is the
   trihedral's high-frequency limit; at a finite edge its plates' and
   edges' terms, of order λ/a, beat with it. The solver's value at 5λ is

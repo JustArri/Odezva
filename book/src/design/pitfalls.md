@@ -1427,3 +1427,34 @@ CST's multipin ports do; a `tem` mode without a path is refused there,
 with the advice to add one or list eigenmodes. Guarded by
 `tem_modes_in_a_closed_box_are_picked_by_their_voltage_paths`.
 
+## An energy-decay stop that cut a plane wave's scattering short
+
+**Symptom.** The validation's Mie spheres (`c32`) at the default −40 dB
+read the PEC sphere's backscatter −0.36 dB low at ka 0.5 and −0.064 dB at
+ka 1 at 30 cells per wavelength, and worse with a larger air box (+1.07
+and −0.37 dB); the errors grew as the cells shrank. At −60 dB they were
+−0.068 and +0.005 dB.
+
+**Cause.** The energy-decay stop measured the energy in the domain
+against its peak, and with a plane wave the peak is the incident
+pulse's, which crosses the total-field region whatever the structure
+scatters. A weak scatterer keeps a small share of it, so its ringing was
+cut once the pulse had left: the stop measured the pulse, not the
+scattering. The larger box held the pulse longer, which raised the peak
+against what was left.
+
+**Fix.** A run with a plane wave (1D, 2D, 3D, Bloch too) waits for the
+wave to cross the domain, a transit after its drive ends, and measures
+the decay against the energy left then: the scattered field's. What
+scatters less than −20 dB of the peak is measured against that, so an
+empty or nearly empty domain stops at most 20 dB further down than its
+level; tying that floor to the level instead let a −60 dB run go to
+−120 dB, where single and double precision crossed it hundreds of steps
+apart. Ports and sources keep the peak, as CST does: their drive is the
+problem's own energy. The default stays −40 dB: c32 at −40 dB now stops
+where it stopped at −60 dB before (2.42 against 2.04 ns for the PEC
+sphere, 6.25 against 4.06 ns for εr 4), with the same results to the
+bit. Guarded by `a_plane_waves_decay_is_measured_once_it_has_passed`;
+`bloch_periodic_runs_on_the_gpu_as_on_the_cpu` now lets the two stop a
+check or two apart.
+

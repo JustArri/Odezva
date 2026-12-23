@@ -277,6 +277,14 @@ slabs match their reflection, transmission and absorption within 1 % at
   gives up, with a warning in the results, at its time limit: 100 ×
   (signal length + one transit of the domain), or `max_time`. No run
   exceeds 20 million steps.
+- With a plane wave the peak is the incident pulse's, which crosses the
+  domain whatever the structure scatters: measured against it, a weak
+  scatterer's ringing was cut short (c32's spheres needed −60 dB). Such a
+  run waits for the wave to cross the domain, one transit after its
+  drive ends, and measures the decay against the energy left then, the
+  scattered field's; what scatters less than −20 dB of the peak is
+  measured against that, so the run goes at most 20 dB further below the
+  peak than `level_db`. The 2D and 3D FDTD stop alike.
 - A run that ends with the field still holding more than −40 dB of its
   peak energy, at its duration or its time limit and not extrapolated,
   warns that its spectra are of a truncated signal: above −20 dB they are

@@ -5798,6 +5798,14 @@ fn bloch_periodic_runs_on_the_gpu_as_on_the_cpu() {
             if a.is_empty() {
                 continue;
             }
+            // The decay, measured against what the wave leaves, may end a
+            // check or two apart in single and double precision.
+            assert!(
+                a.len().abs_diff(b.len()) <= 2 * super::ENERGY_INTERVAL,
+                "ψ {psi}, output {index}: {} samples against {}",
+                a.len(),
+                b.len()
+            );
             let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
             let worst = a
                 .iter()
@@ -5808,7 +5816,6 @@ fn bloch_periodic_runs_on_the_gpu_as_on_the_cpu() {
                 "ψ {psi}, output {index}: off by {:.2e} of {peak:.3e}",
                 worst / peak
             );
-            assert_eq!(a.len(), b.len());
             assert!(
                 worst < 1e-4 * peak,
                 "ψ {psi}, output {index}: off by {}",
