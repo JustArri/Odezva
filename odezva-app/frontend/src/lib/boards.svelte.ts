@@ -1,6 +1,7 @@
 /**
  * KiCad boards as the GUI shows them: each board node's view, fetched once
- * per file and kept by project, node and file hash.
+ * per file and stackup and kept by project, node, file hash and stackup
+ * values.
  */
 
 import * as api from '$lib/generated/editor/api';
@@ -12,7 +13,11 @@ import { useBoardAnchors } from '$lib/anchors';
 
 const views = $state<Record<string, BoardView | 'loading' | { error: string }>>({});
 
-const key = (projectId: string, node: BoardInfo) => `${projectId}/${node.id}/${node.source}`;
+// The stackup's values move its layers, so they are part of the key.
+const key = (projectId: string, node: BoardInfo) =>
+    `${projectId}/${node.id}/${node.source}/${JSON.stringify(
+        Object.entries(node.stackup ?? {}).map(([layer, info]) => [layer, info.value])
+    )}`;
 
 /** Fetches the views of the project's boards not fetched yet. Call from an effect. */
 export function loadBoards(details: ProjectDetails) {

@@ -16,7 +16,7 @@ import { edgeBevels, type EdgeBevel } from '$lib/bevels';
 
 const TAU = 2 * Math.PI;
 import { drawnBodies, leafWorld3, type Body } from '$lib/tree';
-import { shownConductors } from '$lib/conductors';
+import { boardOutlines, shownConductors } from '$lib/conductors';
 import { meshBoxes } from '$lib/meshes';
 
 export type Vec3 = [number, number, number];
@@ -486,7 +486,10 @@ export function extent3d(details: ProjectDetails): { box: Box3; outer: Box3 } | 
     if (found.some((box) => !box)) return null;
     const boxes = found as Box3[];
     // Sheets and wires bound the domain too.
-    for (const points of shownConductors(details).flatMap((entry) => entry.pieces))
+    for (const points of [
+        ...shownConductors(details).flatMap((entry) => entry.pieces),
+        ...boardOutlines(details)
+    ])
         boxes.push({
             min: [0, 1, 2].map((i) => Math.min(...points.map((p) => p[i]))) as Vec3,
             max: [0, 1, 2].map((i) => Math.max(...points.map((p) => p[i]))) as Vec3

@@ -2,12 +2,14 @@ use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use odezva_core::{
     api_error::ErrorBody,
-    data::project::{ParameterChanges, ParameterInfo, ParameterUpdate, ProjectId},
+    data::project::{
+        InlinedExpression, ParameterChanges, ParameterInfo, ParameterUpdate, ProjectId,
+    },
     expressions::ParameterId,
 };
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,16 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_parameters, create_parameter))
         .routes(routes!(parameter, update_parameter, delete_parameter))
+}
+
+/// How to delete a parameter that fields use.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+struct DeleteQuery {
+    /// Put the parameter's value in place of every use, so the fields and
+    /// parameters that use it keep their values; without it, deleting a
+    /// used parameter is refused with `used_by_fields`.
+    #[serde(default)]
+    inline: bool,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -32,6 +44,10 @@ struct CreateParameter {
     #[serde(default)]
     description: String,
     expression: String,
+    /// The `inlined` list its deletion returned: the expressions that held
+    /// its value get its name back, so the deletion is undone.
+    #[serde(default)]
+    restore: Vec<InlinedExpression>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -81,9 +97,15 @@ async fn create_parameter(
 ) -> ApiResult<(StatusCode, Json<ParameterCreated>)> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    let (id, changes) = project
+    let (id, mut changes) = project
         .create_parameter(request.name, request.description, request.expression)
         .map_err(project_error)?;
+    if !request.restore.is_empty() {
+        let restored = project
+            .restore_inlined(&request.restore)
+            .map_err(project_error)?;
+        changes.updated.extend(restored.updated);
+    }
     let parameter = project
         .parameter_info(id)
         .expect("created parameter exists");
@@ -221,10 +243,11 @@ async fn update_parameter(
 #[utoipa::path(
     delete,
     path = "/{project_id}/parameters/{parameter_id}",
-    params(ParameterPath),
-    description = "Deletes the parameter. Expressions that referenced it report it as unresolved.",
+    params(ParameterPath, DeleteQuery),
+    description = "Deletes the parameter. One that fields or other parameters use is deleted only with `inline`, which puts its value in their place; one a sweep or optimization uses is not deleted.",
     responses(
         (status = OK, body = ParameterChanges, description = "The deleted parameter and the parameters that depended on it"),
+        (status = CONFLICT, body = ErrorBody, description = "`used_by_fields`: fields or parameters use it, listed in the message; `in_use`: a sweep or optimization uses it"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or parameter not found"),
     ),
 )]
@@ -234,11 +257,12 @@ async fn delete_parameter(
         project_id,
         parameter_id,
     }): Path<ParameterPath>,
+    Query(DeleteQuery { inline }): Query<DeleteQuery>,
 ) -> ApiResult<Json<ParameterChanges>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     let changes = project
-        .delete_parameter(parameter_id)
+        .delete_parameter(parameter_id, inline)
         .map_err(project_error)?;
 
     state.publish(

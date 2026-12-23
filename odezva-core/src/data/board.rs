@@ -211,6 +211,25 @@ pub struct BoardImport {
     pub copper: Option<crate::data::material::MaterialId>,
     #[serde(default, skip_serializing_if = "Components::is_none")]
     pub components: Components,
+    /// Which of the file's values become `pcb_` parameters; absent, none.
+    #[serde(default)]
+    pub parameters: BoardParameters,
+}
+
+/// Which of a board file's values an import makes parameters of, so they
+/// can be changed or swept. A re-import updates those that still hold a
+/// plain number to the file's values and keeps those made expressions of.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardParameters {
+    /// Each dielectric layer's thickness: `pcb_h_<layer>`.
+    pub thickness: bool,
+    /// Each copper layer's thickness: `pcb_t_<layer>`.
+    pub copper: bool,
+    /// Each new dielectric material's εr and tan δ: `pcb_er_<material>`,
+    /// `pcb_tand_<material>`.
+    pub dielectric: bool,
 }
 
 /// A board node's new file, its settings kept.
@@ -219,6 +238,12 @@ pub struct BoardImport {
 pub struct BoardReimport {
     pub file_name: String,
     pub content: String,
+    /// Which kinds of `pcb_` parameters the board has from now on: those
+    /// asked for are added where missing, the others removed, the board
+    /// then of the file's values. Absent, those there stay and follow the
+    /// file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<BoardParameters>,
 }
 
 /// What an import or re-import did.
@@ -535,16 +560,6 @@ pub fn components(board: &kicad::Board) -> (Vec<Component>, Vec<String>) {
     (found, notes)
 }
 
-/// A dielectric layer's material, as the stackup gives it: `FR4 εr 4.3
-/// tanδ 0.02`.
-pub fn dielectric_name(material: &str, epsilon_r: f64, loss_tangent: f64) -> String {
-    if loss_tangent > 0.0 {
-        format!("{material} εr {epsilon_r} tanδ {loss_tangent}")
-    } else {
-        format!("{material} εr {epsilon_r}")
-    }
-}
-
 /// A board's layer as the GUI shows it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -560,6 +575,13 @@ pub struct LayerView {
     pub epsilon_r: Option<Real>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loss_tangent: Option<Real>,
+    /// A dielectric's material as the stackup names it: `FR4`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// A copper layer's thickness, project units, when the stackup gives
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<Real>,
 }
 
 /// A piece of copper as the GUI draws it: a loop of (x, y), project units.
@@ -732,13 +754,15 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                 top: heights[name].0 / length,
                 epsilon_r: None,
                 loss_tangent: None,
+                material: None,
+                thickness: heights[name].1.map(|t| t / length),
             }),
             Layer::Dielectric {
                 name,
                 thickness,
                 epsilon_r,
                 loss_tangent,
-                ..
+                material,
             } => {
                 let bottom = top - thickness * MM;
                 layers.push(LayerView {
@@ -748,6 +772,8 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                     top: top / length,
                     epsilon_r: Some(*epsilon_r),
                     loss_tangent: Some(*loss_tangent),
+                    material: Some(material.clone()),
+                    thickness: None,
                 });
                 top = bottom;
             }

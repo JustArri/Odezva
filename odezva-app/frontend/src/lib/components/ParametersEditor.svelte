@@ -4,7 +4,7 @@
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
     import search from '@iconify-icons/lucide/search';
-    import { errorMessage } from '$lib/api/fetch';
+    import { ApiError, errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import ExprInput from './ExprInput.svelte';
@@ -61,7 +61,47 @@
         try {
             await edits.parameters.remove(store, id);
         } catch (failure) {
-            await ask('Could not delete', errorMessage(failure), []);
+            if (!(failure instanceof ApiError && failure.code === 'used_by_fields')) {
+                await ask('Could not delete', errorMessage(failure), []);
+                return;
+            }
+            // Used by fields: offer to put its value in their place.
+            const parameter = parameters.find((entry) => entry.id === id);
+            const users =
+                (Reflect.get(failure.body as object, 'users') as string[] | undefined) ?? [];
+            // What takes its place, as the server writes it: its value, or
+            // its expression when it varies per copy.
+            const value = !parameter
+                ? null
+                : parameter.value.kind === 'value'
+                  ? parameter.value.value < 0
+                      ? `(${parameter.value.value})`
+                      : `${parameter.value.value}`
+                  : parameter.value.kind === 'varying'
+                    ? `(${parameter.expression.trim()})`
+                    : null;
+            const answer = await ask(
+                `Delete parameter ‘${parameter?.name ?? id}’?`,
+                `It is used by ${users.join(', ')}.` +
+                    (value === null
+                        ? ' It has no value to put in their place, so it cannot be deleted.'
+                        : ` ${value} can take its place in each, so they keep their values; undo puts it back.`),
+                value === null
+                    ? []
+                    : [
+                          {
+                              label: `Replace with ${value} and delete`,
+                              value: 'inline',
+                              tone: 'danger'
+                          }
+                      ]
+            );
+            if (answer !== 'inline') return;
+            try {
+                await edits.parameters.remove(store, id, true);
+            } catch (again) {
+                await ask('Could not delete', errorMessage(again), []);
+            }
         }
     }
 

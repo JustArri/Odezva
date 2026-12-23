@@ -483,7 +483,7 @@ export const optimizations = collection<
     remove: (project, id) => api.deleteOptimization(project, id)
 });
 
-export const parameters = collection<
+const parameterOps = collection<
     ProjectDetails['parameters'][number],
     CreateParameter,
     ParameterUpdate
@@ -500,6 +500,41 @@ export const parameters = collection<
     update: (project, id, patch) => api.updateParameter(project, id, patch),
     remove: (project, id) => api.deleteParameter(project, id)
 });
+
+export const parameters = {
+    ...parameterOps,
+
+    /**
+     * Deletes a parameter. With `inline`, one that fields use is deleted
+     * too, its value put in their place; undo puts its name back.
+     */
+    async remove(target: Target, id: number, inline = false) {
+        if (!inline) return parameterOps.remove(target, id);
+        const project = target.id;
+        const info = target.details?.parameters.find((entry) => entry.id === id);
+        const remove = async (current: number) =>
+            ok(await api.deleteParameter(project, current, { inline: true })).data.inlined ?? [];
+        let inlined = await remove(id);
+        if (!info) return;
+        const input = {
+            name: info.name,
+            expression: info.expression,
+            description: info.description
+        };
+        record(project, {
+            label: `delete parameter ‘${info.name}’`,
+            undo: async () => {
+                const created = ok(
+                    await api.createParameter(project, { ...input, restore: inlined })
+                );
+                rebind(project, 'parameters', id, created.data.parameter.id);
+            },
+            redo: async () => {
+                inlined = await remove(resolve(project, 'parameters', id));
+            }
+        });
+    }
+};
 
 export const masks = collection<ProjectDetails['masks'][number], Mask, MaskPatch>('masks', {
     noun: 'mask',

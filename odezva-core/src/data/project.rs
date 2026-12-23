@@ -130,6 +130,14 @@ pub enum ProjectError {
     #[error("{entity} is used by {}", .users.join(", "))]
     InUse { entity: String, users: Vec<String> },
 
+    /// Deleting a parameter that fields or other parameters use, without
+    /// putting its value in their place.
+    #[error(
+        "parameter '{name}' is used by {}; delete it with inline to put its value in their place",
+        .users.join(", ")
+    )]
+    ParameterUsed { name: String, users: Vec<String> },
+
     #[error("{entity} is built in and cannot be {action}")]
     Builtin {
         entity: String,
@@ -223,6 +231,19 @@ pub struct ParameterUpdate {
 pub struct ParameterChanges {
     pub updated: Vec<ParameterInfo>,
     pub deleted: Vec<ParameterId>,
+    /// The expressions a deletion put the parameter's value in: creating
+    /// the parameter again with them as `restore` puts it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inlined: Vec<InlinedExpression>,
+}
+
+/// An expression a parameter's value was put in, as it was and is.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlinedExpression {
+    pub expression: ExpressionId,
+    pub before: String,
+    pub after: String,
 }
 
 /// An open project: its saved definition plus editing state.
@@ -617,7 +638,10 @@ impl ProjectDefinition {
             .geometry
             .get(id)
             .ok_or_else(|| format!("there is no node {id}"))?;
-        let NodeKind::Board { source, .. } = node.kind() else {
+        let NodeKind::Board {
+            source, stackup, ..
+        } = node.kind()
+        else {
             return Err(format!(
                 "'{}' is a {}, not a board",
                 self.geometry.path(id),
@@ -628,7 +652,193 @@ impl ProjectDefinition {
             .boards
             .get(source)
             .ok_or_else(|| format!("board '{}' has lost its file", self.geometry.path(id)))?;
-        board::read(file).map_err(|error| format!("board '{}': {error}", self.geometry.path(id)))
+        let board = board::read(file)
+            .map_err(|error| format!("board '{}': {error}", self.geometry.path(id)))?;
+        if stackup.is_empty() {
+            return Ok(board);
+        }
+        // The stackup's thicknesses, mm, where its fields give them; a
+        // field without a value keeps the file's, and the model reports it.
+        let mm = self.units.si_factor(Quantity::Length) / 1e-3;
+        let thickness = |layer: &str| {
+            let field = stackup.get(layer)?;
+            match field
+                .info(&crate::data::node::LAYER_THICKNESS, &self.expressions)
+                .value
+            {
+                ExpressionValue::Value { value } if value.is_finite() && value > 0.0 => {
+                    Some(value * mm)
+                }
+                _ => None,
+            }
+        };
+        let mut board = (*board).clone();
+        for layer in &mut board.stack {
+            match layer {
+                crate::data::kicad::Layer::Copper { name, thickness: t } => {
+                    if let Some(value) = thickness(name) {
+                        *t = Some(value);
+                    }
+                }
+                crate::data::kicad::Layer::Dielectric {
+                    name, thickness: t, ..
+                } => {
+                    if let Some(value) = thickness(name) {
+                        *t = value;
+                    }
+                }
+            }
+        }
+        Ok(std::sync::Arc::new(board))
+    }
+
+    /// Sets board parameter `name` to `value`, in project units: creates
+    /// it, or updates one that still holds a plain number; one made an
+    /// expression of is kept, with a note. Answers its name.
+    fn board_parameter(
+        &mut self,
+        name: &str,
+        value: Real,
+        description: &str,
+        notes: &mut Vec<String>,
+    ) -> Result<String, ProjectError> {
+        let text = tidy(value);
+        match self.expressions.parameter_id(name) {
+            None => {
+                self.expressions
+                    .create_parameter(name.to_owned(), description.to_owned(), text)?;
+            }
+            Some(id) => {
+                let expression_id = self
+                    .expressions
+                    .parameter(id)
+                    .expect("found")
+                    .expression_id();
+                let source = self
+                    .expressions
+                    .expression(expression_id)
+                    .expect("a parameter's expression")
+                    .source()
+                    .trim()
+                    .to_owned();
+                match source.parse::<Real>() {
+                    Ok(old) if tidy(old) != text => {
+                        self.expressions.set_expression(expression_id, text)?;
+                    }
+                    Ok(_) => {}
+                    Err(_) => notes.push(format!(
+                        "parameter '{name}' is an expression, so it kept it rather than the board's {text}"
+                    )),
+                }
+            }
+        }
+        Ok(name.to_owned())
+    }
+
+    /// The board parameter a field names, when its whole expression is a
+    /// parameter's name that starts with `prefix`, such as `pcb_h_`.
+    fn own_parameter(&self, source: &str, prefix: &str) -> Option<String> {
+        let source = source.trim();
+        (source.starts_with(prefix) && self.expressions.parameter_id(source).is_some())
+            .then(|| source.to_owned())
+    }
+
+    /// `base`, or `base_2` and on when a parameter has that name: a second
+    /// board's parameters are its own.
+    fn fresh_parameter(&self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut n = 1;
+        while self.expressions.parameter_id(&name).is_some() {
+            n += 1;
+            name = format!("{base}_{n}");
+        }
+        name
+    }
+
+    /// Deletes the board parameters a re-import stopped using; one that
+    /// something else uses stays, noted.
+    fn drop_board_parameters(
+        &mut self,
+        names: Vec<String>,
+        notes: &mut Vec<String>,
+    ) -> Result<(), ProjectError> {
+        for name in names {
+            let Some(id) = self.expressions.parameter_id(&name) else {
+                continue;
+            };
+            if self.expressions.references_to(id).is_empty() {
+                self.expressions.delete_parameter(id)?;
+            } else {
+                notes.push(format!("parameter '{name}' is used elsewhere, so it stays"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The board's stackup with parameters: each layer's thickness as
+    /// `pcb_h_<layer>` for a dielectric and `pcb_t_<layer>` for copper.
+    /// `keep` is the stackup before, by layer. Parameters of the kinds
+    /// `choice` asks for are added where missing; of those it leaves out,
+    /// removed, their names put in `removed`, the layer then of the file's
+    /// thickness; without a choice, those there follow the file. A layer
+    /// of the user's own expression keeps it.
+    fn stackup_parameters(
+        &mut self,
+        board: &crate::data::kicad::Board,
+        keep: &BTreeMap<String, String>,
+        choice: Option<board::BoardParameters>,
+        notes: &mut Vec<String>,
+        removed: &mut Vec<String>,
+    ) -> Result<BTreeMap<String, String>, ProjectError> {
+        use crate::data::kicad::Layer;
+        let per_mm = 1e-3 / self.units.si_factor(Quantity::Length);
+        let mut stackup = BTreeMap::new();
+        for layer in &board.stack {
+            let (name, prefix, thickness, what, wanted) = match layer {
+                Layer::Copper {
+                    name,
+                    thickness: Some(thickness),
+                } => (
+                    name,
+                    "pcb_t_",
+                    *thickness,
+                    "copper thickness",
+                    choice.map(|c| c.copper),
+                ),
+                Layer::Copper { .. } => continue,
+                Layer::Dielectric {
+                    name, thickness, ..
+                } => (
+                    name,
+                    "pcb_h_",
+                    *thickness,
+                    "thickness",
+                    choice.map(|c| c.thickness),
+                ),
+            };
+            let value = thickness * per_mm;
+            let parameter = match keep.get(name) {
+                Some(source) => match self.own_parameter(source, prefix) {
+                    Some(parameter) if wanted == Some(false) => {
+                        removed.push(parameter);
+                        continue;
+                    }
+                    Some(parameter) => parameter,
+                    None => {
+                        stackup.insert(name.clone(), source.clone());
+                        continue;
+                    }
+                },
+                None if wanted == Some(true) => {
+                    self.fresh_parameter(&format!("{prefix}{}", slug(name)))
+                }
+                None => continue,
+            };
+            let description = format!("Board layer {name}: {what}, from the board file");
+            let parameter = self.board_parameter(&parameter, value, &description, notes)?;
+            stackup.insert(name.clone(), parameter);
+        }
+        Ok(stackup)
     }
 
     /// Keeps a board file, read; refused when it does not read.
@@ -649,15 +859,26 @@ impl ProjectDefinition {
     }
 
     /// Each dielectric layer's material: `keep`'s where it names one that
-    /// exists, else the project's material of the stackup's name, else a
-    /// new one.
+    /// exists, else a project material of the stackup's material name and
+    /// values, else a new one.
+    ///
+    /// With `choice`, a new material takes εr and tan δ from parameters
+    /// `pcb_er_<material>` and `pcb_tand_<material>`, and a kept one gains
+    /// them; without, a kept one's are removed, their names put in
+    /// `removed`, the material then of the file's values. With no choice,
+    /// a kept one's follow the file.
     fn dielectric_materials(
         &mut self,
         board: &crate::data::kicad::Board,
         keep: &BTreeMap<String, MaterialId>,
+        choice: Option<bool>,
+        notes: &mut Vec<String>,
+        removed: &mut Vec<String>,
     ) -> Result<BTreeMap<String, MaterialId>, ProjectError> {
         use crate::data::material::{MaterialKind, NormalMaterial, loss_tangent::LossTangent};
         let mut chosen = BTreeMap::new();
+        // The materials this import made, by name and values.
+        let mut made: BTreeMap<(String, String, String), MaterialId> = BTreeMap::new();
         for layer in &board.stack {
             let crate::data::kicad::Layer::Dielectric {
                 name,
@@ -669,35 +890,92 @@ impl ProjectDefinition {
             else {
                 continue;
             };
+            let descriptions = [
+                format!("Board dielectric {material}: εr, from the board file"),
+                format!("Board dielectric {material}: tan δ at 1 GHz, from the board file"),
+            ];
             if let Some(&id) = keep.get(name)
                 && self.materials.contains(id)
             {
+                let MaterialKind::Normal(normal) = self.materials.get(id).expect("kept").kind()
+                else {
+                    chosen.insert(name.clone(), id);
+                    continue;
+                };
+                let fields = [
+                    Some((normal.epsilon_r, "pcb_er_", *epsilon_r)),
+                    normal
+                        .loss_tangent
+                        .as_ref()
+                        .map(|tangent| (tangent.tan_delta, "pcb_tand_", *loss_tangent)),
+                ];
+                for ((field, prefix, value), description) in
+                    fields.into_iter().flatten().zip(&descriptions)
+                {
+                    let source = field.source(&self.expressions).to_owned();
+                    match (self.own_parameter(&source, prefix), choice) {
+                        (Some(parameter), Some(false)) => {
+                            self.expressions
+                                .set_expression(field.expression_id(), tidy(value))?;
+                            removed.push(parameter);
+                        }
+                        (Some(parameter), _) => {
+                            self.board_parameter(&parameter, value, description, notes)?;
+                        }
+                        // A number from the file, not the user's expression.
+                        (None, Some(true)) if source.trim().parse::<Real>().is_ok() => {
+                            let parameter =
+                                self.fresh_parameter(&format!("{prefix}{}", slug(material)));
+                            self.board_parameter(&parameter, value, description, notes)?;
+                            self.expressions
+                                .set_expression(field.expression_id(), parameter)?;
+                        }
+                        (None, _) => {}
+                    }
+                }
                 chosen.insert(name.clone(), id);
                 continue;
             }
-            let wanted = board::dielectric_name(material, *epsilon_r, *loss_tangent);
-            let found = self
-                .materials
-                .iter()
-                .find(|(_, existing)| existing.name() == wanted)
-                .map(|(id, _)| id);
+            // Named by the stackup's material alone, `FR4`, so the name
+            // stays true when its parameters change; `FR4 2` for another
+            // FR4 of other values.
+            let base = match material.trim() {
+                "" => "Dielectric",
+                material => material,
+            };
+            let key = (base.to_owned(), tidy(*epsilon_r), tidy(*loss_tangent));
+            let found = made
+                .get(&key)
+                .copied()
+                .or_else(|| self.matching_dielectric(base, *epsilon_r, *loss_tangent));
             let id = match found {
                 Some(id) => id,
                 None => {
                     // KiCad gives no frequency for its loss tangents: 1 GHz.
                     let ghz = 1e9 / self.units.si_factor(Quantity::Frequency);
+                    let (epsilon_r, tan_delta) = if choice == Some(true) {
+                        let er = self.fresh_parameter(&format!("pcb_er_{}", slug(material)));
+                        let er = self.board_parameter(&er, *epsilon_r, &descriptions[0], notes)?;
+                        let tand = self.fresh_parameter(&format!("pcb_tand_{}", slug(material)));
+                        let tand =
+                            self.board_parameter(&tand, *loss_tangent, &descriptions[1], notes)?;
+                        (er, Some(tand))
+                    } else {
+                        let tan_delta = (*loss_tangent > 0.0).then(|| tidy(*loss_tangent));
+                        (tidy(*epsilon_r), tan_delta)
+                    };
                     let input = MaterialInput {
-                        name: wanted,
+                        name: self.fresh_material_name(base),
                         preview_color: None,
                         kind: MaterialKind::Normal(NormalMaterial {
-                            epsilon_r: epsilon_r.to_string(),
+                            epsilon_r,
                             mu_r: "1".into(),
                             sigma: "0".into(),
                             sigma_m: "0".into(),
                             electric_dispersion: Vec::new(),
                             magnetic_dispersion: Vec::new(),
-                            loss_tangent: (*loss_tangent > 0.0).then(|| LossTangent {
-                                tan_delta: loss_tangent.to_string(),
+                            loss_tangent: tan_delta.map(|tan_delta| LossTangent {
+                                tan_delta,
                                 frequency: ghz.to_string(),
                             }),
                             magnetic_loss_tangent: None,
@@ -708,12 +986,63 @@ impl ProjectDefinition {
                             ferrite: None,
                         }),
                     };
-                    self.materials.create(input, &mut self.expressions)?.0
+                    let id = self.materials.create(input, &mut self.expressions)?.0;
+                    made.insert(key, id);
+                    id
                 }
             };
             chosen.insert(name.clone(), id);
         }
         Ok(chosen)
+    }
+
+    /// A project material named `base` or `base 2` and on that has a
+    /// dielectric's values: εr and tan δ, none when it is 0.
+    fn matching_dielectric(
+        &self,
+        base: &str,
+        epsilon_r: Real,
+        loss_tangent: Real,
+    ) -> Option<MaterialId> {
+        use crate::data::material::MaterialKind;
+        let value = |field: crate::data::field::ExprField| {
+            self.expressions
+                .expression(field.expression_id())
+                .and_then(|expression| expression.evaluation())
+                .and_then(Result::ok)
+        };
+        let close = |a: Option<Real>, b: Real| a.is_some_and(|a| (a - b).abs() <= 1e-9 * b.abs());
+        self.materials
+            .iter()
+            .find(|(_, existing)| {
+                let named = existing.name() == base
+                    || existing
+                        .name()
+                        .strip_prefix(base)
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .is_some_and(|n| n.parse::<u32>().is_ok());
+                let MaterialKind::Normal(normal) = existing.kind() else {
+                    return false;
+                };
+                let tangent = match &normal.loss_tangent {
+                    Some(tangent) => close(value(tangent.tan_delta), loss_tangent),
+                    None => loss_tangent == 0.0,
+                };
+                named && close(value(normal.epsilon_r), epsilon_r) && tangent
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// `base`, or `base 2` and on when a material has that name.
+    fn fresh_material_name(&self, base: &str) -> String {
+        let taken = |name: &str| self.materials.iter().any(|(_, m)| m.name() == name);
+        let mut name = base.to_owned();
+        let mut n = 1;
+        while taken(&name) {
+            n += 1;
+            name = format!("{base} {n}");
+        }
+        name
     }
 
     /// Replaces the lumped elements board node `id` made from `old`'s
@@ -817,7 +1146,23 @@ impl ProjectDefinition {
     /// Imports a KiCad board as a new board node.
     fn import_board(&mut self, input: BoardImport) -> Result<BoardImported, ProjectError> {
         let (source, board) = self.store_board(&input.file_name, input.content)?;
-        let dielectrics = self.dielectric_materials(&board, &BTreeMap::new())?;
+        let mut notes = board.notes.clone();
+        let choice = input.parameters;
+        let mut removed = Vec::new();
+        let dielectrics = self.dielectric_materials(
+            &board,
+            &BTreeMap::new(),
+            Some(choice.dielectric),
+            &mut notes,
+            &mut removed,
+        )?;
+        let stackup = self.stackup_parameters(
+            &board,
+            &BTreeMap::new(),
+            Some(choice),
+            &mut notes,
+            &mut removed,
+        )?;
         let copper = match input.copper {
             Some(copper) => copper,
             None => self
@@ -833,11 +1178,11 @@ impl ProjectDefinition {
                 dielectrics,
                 leave_out: Default::default(),
                 components: input.components,
+                stackup,
             },
         );
         node.parent = input.parent;
         let id = self.create_node(node, None)?;
-        let mut notes = board.notes.clone();
         notes.extend(self.board_elements(id, None, &board)?);
         Ok(BoardImported { node: id, notes })
     }
@@ -850,6 +1195,17 @@ impl ProjectDefinition {
         input: BoardReimport,
     ) -> Result<BoardImported, ProjectError> {
         let old = self.board_of(id).ok();
+        let stackup_before: BTreeMap<String, String> = match self
+            .geometry
+            .get(id)
+            .map(|node| crate::data::field::field_infos(node.kind(), &self.expressions))
+        {
+            Some(NodeKind::Board { stackup, .. }) => stackup
+                .into_iter()
+                .map(|(layer, info)| (layer, info.expression))
+                .collect(),
+            _ => BTreeMap::new(),
+        };
         let Some(NodeKind::Board {
             dielectrics,
             leave_out,
@@ -862,8 +1218,18 @@ impl ProjectDefinition {
             )));
         };
         let (source, board) = self.store_board(&input.file_name, input.content)?;
-        let dielectrics = self.dielectric_materials(&board, &dielectrics)?;
         let mut notes = board.notes.clone();
+        let choice = input.parameters;
+        let mut removed = Vec::new();
+        let dielectrics = self.dielectric_materials(
+            &board,
+            &dielectrics,
+            choice.map(|choice| choice.dielectric),
+            &mut notes,
+            &mut removed,
+        )?;
+        let stackup =
+            self.stackup_parameters(&board, &stackup_before, choice, &mut notes, &mut removed)?;
         let layers: Vec<&str> = board
             .stack
             .iter()
@@ -896,6 +1262,18 @@ impl ProjectDefinition {
             *own_source = source;
             *own = dielectrics;
         }
+        let patch = NodePatch {
+            stackup: Some(stackup),
+            ..Default::default()
+        };
+        self.geometry.update(
+            id,
+            patch,
+            None,
+            self.domain.dimension(),
+            &mut self.expressions,
+        )?;
+        self.drop_board_parameters(removed, &mut notes)?;
         notes.extend(self.board_elements(id, old.as_deref(), &board)?);
         Ok(BoardImported { node: id, notes })
     }
@@ -1108,6 +1486,34 @@ impl ProjectDefinition {
             )
             .chain(self.outputs.expression_ids().map(|id| (id, "outputs")))
             .chain(self.setups.expression_ids().map(|id| (id, "setups")))
+    }
+
+    /// Each field's expression with what owns it, as `object 'patch'`.
+    fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        [
+            self.frequencies_of_interest.start,
+            self.frequencies_of_interest.end,
+        ]
+        .map(|field| {
+            (
+                field.expression_id(),
+                "the frequencies of interest".to_owned(),
+            )
+        })
+        .into_iter()
+        .chain(self.materials.expression_owners())
+        .chain(
+            self.domain
+                .expression_ids()
+                .into_iter()
+                .map(|id| (id, "the domain".to_owned())),
+        )
+        .chain(self.geometry.expression_owners())
+        .chain(self.elements.expression_owners())
+        .chain(self.signals.expression_owners())
+        .chain(self.excitations.expression_owners())
+        .chain(self.outputs.expression_owners())
+        .chain(self.setups.expression_owners())
     }
 
     /// Drops the expressions no field and no parameter owns: those of a
@@ -1697,7 +2103,42 @@ impl Project {
         Ok(())
     }
 
-    pub fn delete_parameter(&mut self, id: ParameterId) -> Result<ParameterChanges, ProjectError> {
+    /// What uses parameter `id` through expressions, each once: the fields'
+    /// owners, as `object 'patch'`, and the parameters that name it.
+    pub fn parameter_users(&self, id: ParameterId) -> Vec<String> {
+        let referencing: HashSet<_> = self
+            .definition
+            .expressions
+            .references_to(id)
+            .into_iter()
+            .collect();
+        let mut users: Vec<String> = Vec::new();
+        let mut add = |user: String| {
+            if !users.contains(&user) {
+                users.push(user);
+            }
+        };
+        for (_, parameter) in self.definition.expressions.parameters() {
+            if referencing.contains(&parameter.expression_id()) {
+                add(format!("parameter '{}'", parameter.name()));
+            }
+        }
+        for (expression_id, owner) in self.definition.expression_owners() {
+            if referencing.contains(&expression_id) {
+                add(owner);
+            }
+        }
+        users
+    }
+
+    /// Deletes parameter `id`. Sweeps and optimizations that use it refuse;
+    /// expressions that use it refuse unless `inline`, which puts its value
+    /// in their place so they keep their values.
+    pub fn delete_parameter(
+        &mut self,
+        id: ParameterId,
+        inline: bool,
+    ) -> Result<ParameterChanges, ProjectError> {
         if let Some(parameter) = self.definition.expressions.parameter(id) {
             let mut users = self.definition.sweeps.using_parameter(parameter.name());
             users.extend(
@@ -1712,14 +2153,62 @@ impl Project {
                 });
             }
         }
-        let changes =
-            self.definition
+        let users = self.parameter_users(id);
+        if !users.is_empty() && !inline {
+            let name = self
+                .definition
                 .expressions
+                .parameter(id)
+                .map(|parameter| parameter.name().to_owned())
+                .unwrap_or_default();
+            return Err(ProjectError::ParameterUsed { name, users });
+        }
+        let expressions = &mut self.definition.expressions;
+        let deleted = if users.is_empty() {
+            expressions
                 .delete_parameter(id)
-                .map_err(|error| match error {
-                    EngineError::InvalidParameterId => ProjectError::ParameterNotFound(id),
-                    error => error.into(),
-                })?;
+                .map(|changes| (changes, Vec::new()))
+        } else {
+            expressions.inline_parameter(id)
+        };
+        let (changes, rewritten) = deleted.map_err(|error| match error {
+            EngineError::InvalidParameterId => ProjectError::ParameterNotFound(id),
+            error => error.into(),
+        })?;
+        let mut changes = self.finish_parameter_edit(changes);
+        changes.inlined = rewritten
+            .into_iter()
+            .map(|(expression, before, after)| InlinedExpression {
+                expression,
+                before,
+                after,
+            })
+            .collect();
+        Ok(changes)
+    }
+
+    /// Puts back the expressions an inlining deletion rewrote, once the
+    /// parameter is there again: each that still reads as the deletion
+    /// left it; one edited since stays as it is.
+    pub fn restore_inlined(
+        &mut self,
+        restore: &[InlinedExpression],
+    ) -> Result<ParameterChanges, ProjectError> {
+        let mut changes = ChangeSet::default();
+        for item in restore {
+            let unchanged = self
+                .definition
+                .expressions
+                .expression(item.expression)
+                .is_some_and(|expression| expression.source() == item.after);
+            if unchanged {
+                changes.merge(
+                    self.definition
+                        .expressions
+                        .set_expression(item.expression, item.before.clone())?,
+                );
+            }
+        }
         Ok(self.finish_parameter_edit(changes))
     }
 
@@ -1925,6 +2414,27 @@ impl Project {
             return Err(ProjectError::NodeNotFound(id));
         }
         self.atomically(|definition| definition.reimport_board(id, input))
+    }
+
+    /// A board file as the GUI shows it, in project units, without
+    /// importing it: what an import would bring.
+    pub fn preview_board(
+        &self,
+        file_name: String,
+        content: String,
+    ) -> Result<board::BoardView, ProjectError> {
+        let file = BoardFile {
+            name: file_name,
+            content: BoardText(content.into()),
+        };
+        let board = board::read(&file).map_err(|error| {
+            ProjectError::InvalidNode(format!("board file '{}': {error}", file.name))
+        })?;
+        Ok(board::view(
+            &file,
+            &board,
+            self.definition.units.si_factor(Quantity::Length),
+        ))
     }
 
     /// A board node's board as the GUI shows it, in project units.
@@ -2882,6 +3392,7 @@ impl Project {
                 .filter_map(|id| self.parameter_info(id))
                 .collect(),
             deleted: changes.deleted_parameters().to_vec(),
+            inlined: Vec::new(),
         }
     }
 }
@@ -2945,6 +3456,32 @@ fn resolved(definition: &ProjectDefinition, (offset, anchor): End) -> End {
         anchor
     });
     (offset, anchor)
+}
+
+/// A value as a board parameter's text: twelve digits, so a unit change
+/// gives no 0.035000000000000003.
+fn tidy(value: Real) -> String {
+    let value: Real = format!("{value:.11e}").parse().expect("a number");
+    format!("{value}")
+}
+
+/// A board layer's or material's name as part of a parameter name:
+/// `In1.Cu` → `in1_cu`, `dielectric 1` → `dielectric_1`.
+fn slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('_') {
+            slug.push('_');
+        }
+    }
+    let slug = slug.trim_end_matches('_');
+    if slug.is_empty() {
+        "layer".into()
+    } else {
+        slug.into()
+    }
 }
 
 #[cfg(test)]
@@ -3048,6 +3585,69 @@ mod tests {
             }
             _ => a == b,
         }
+    }
+
+    #[test]
+    fn a_parameter_in_use_is_deleted_only_with_its_value_in_place() {
+        let mut project = project();
+        let w = project
+            .create_parameter("w".into(), String::new(), "-0.5".into())
+            .unwrap()
+            .0;
+        project
+            .create_parameter("h".into(), String::new(), "2 * w".into())
+            .unwrap();
+        let object = add(&mut project, "w", "w + 4");
+        let name = project
+            .geometry()
+            .into_iter()
+            .find(|n| n.id == object)
+            .unwrap()
+            .name;
+
+        let Err(ProjectError::ParameterUsed { users, .. }) = project.delete_parameter(w, false)
+        else {
+            panic!("a used parameter was deleted");
+        };
+        assert_eq!(
+            users,
+            ["parameter 'h'".to_owned(), format!("object '{name}'")]
+        );
+
+        let deleted = project.delete_parameter(w, true).unwrap();
+        assert_eq!(deleted.inlined.len(), 3);
+        let sources = serde_json::to_string(&project.geometry()).unwrap();
+        assert!(sources.contains("\"(-0.5) + 4\""), "{sources}");
+        let h = project
+            .parameters()
+            .into_iter()
+            .find(|p| p.name == "h")
+            .unwrap();
+        assert_eq!(h.expression, "2 * (-0.5)");
+        assert_eq!(h.value, ExpressionValue::Value { value: -1.0 });
+        assert!(project.update_model().issues.is_empty());
+
+        // Undone: the parameter again, and its name where its value went.
+        project
+            .create_parameter("w".into(), String::new(), "-0.5".into())
+            .unwrap();
+        project.restore_inlined(&deleted.inlined).unwrap();
+        let sources = serde_json::to_string(&project.geometry()).unwrap();
+        assert!(sources.contains("\"w + 4\""), "{sources}");
+        let h = project
+            .parameters()
+            .into_iter()
+            .find(|p| p.name == "h")
+            .unwrap();
+        assert_eq!(h.expression, "2 * w");
+    }
+
+    #[test]
+    fn every_owned_expression_has_its_owner_named() {
+        let definition = &project().definition;
+        let owned: HashSet<_> = definition.owned_expressions().map(|(id, _)| id).collect();
+        let named: HashSet<_> = definition.expression_owners().map(|(id, _)| id).collect();
+        assert_eq!(owned, named);
     }
 
     #[test]
@@ -3292,7 +3892,7 @@ mod tests {
         let info = project.optimization(id).unwrap();
         assert_eq!(info.optimization.parameters[0].parameter, "width");
         assert!(matches!(
-            project.delete_parameter(width),
+            project.delete_parameter(width, true),
             Err(ProjectError::InUse { .. })
         ));
         assert!(matches!(
@@ -3413,7 +4013,7 @@ mod tests {
             "width"
         );
         assert!(matches!(
-            project.delete_parameter(width),
+            project.delete_parameter(width, true),
             Err(ProjectError::InUse { .. })
         ));
         assert!(matches!(
@@ -7316,9 +7916,12 @@ mod tests {
                 parent: None,
                 copper: None,
                 components: Components::Lumped,
+                parameters: Default::default(),
             })
             .unwrap()
             .node;
+        // None asked for: the file's values, no parameters.
+        assert!(project.parameters().is_empty());
         let tags = project.geometry_tags();
         for tag in ["layer:B.Cu", "layer:F.Cu", "net:GND", "net:/RF"] {
             let info = tags.iter().find(|info| info.tag == tag).expect(tag);
@@ -7407,6 +8010,11 @@ mod tests {
                 parent: None,
                 copper: None,
                 components: Components::Lumped,
+                parameters: crate::data::board::BoardParameters {
+                    thickness: true,
+                    copper: true,
+                    dielectric: true,
+                },
             })
             .unwrap();
         let board = imported.node;
@@ -7423,7 +8031,7 @@ mod tests {
                 .definition
                 .materials
                 .iter()
-                .any(|(_, material)| material.name() == "FR4 εr 4.3 tanδ 0.02")
+                .any(|(_, material)| material.name() == "FR4")
         );
 
         let model = project.update_model().clone();
@@ -7452,6 +8060,39 @@ mod tests {
             .and_then(ExpressionValue::constant)
             .unwrap();
         assert!((x - 0.120).abs() < 1e-12 && (z - 1.6e-3).abs() < 1e-12);
+
+        // The stackup as parameters: a thinner core moves C1 down.
+        let parameter = |project: &Project, name: &str| {
+            project
+                .parameters()
+                .into_iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("no parameter {name}"))
+        };
+        assert_eq!(parameter(&project, "pcb_h_dielectric_1").expression, "1.6");
+        assert_eq!(parameter(&project, "pcb_t_f_cu").expression, "0.035");
+        assert_eq!(parameter(&project, "pcb_er_fr4").expression, "4.3");
+        assert_eq!(parameter(&project, "pcb_tand_fr4").expression, "0.02");
+        let set = |project: &mut Project, name: &str, expression: &str| {
+            let id = parameter(project, name).id;
+            project
+                .update_parameter(
+                    id,
+                    ParameterUpdate {
+                        expression: Some(expression.into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        set(&mut project, "pcb_h_dielectric_1", "1");
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let c1 = model.elements.iter().find(|e| e.name == "C1").unwrap();
+        let z = c1.position.z.as_ref().and_then(ExpressionValue::constant);
+        assert!((z.unwrap() - 1e-3).abs() < 1e-12);
+        set(&mut project, "pcb_h_dielectric_1", "1.6");
+        set(&mut project, "pcb_er_fr4", "4 + 0.3");
 
         // Leaving out the ground net and moving the board.
         project
@@ -7496,11 +8137,53 @@ mod tests {
                 board,
                 BoardReimport {
                     file_name: "sample.kicad_pcb".into(),
-                    content: changed,
+                    content: changed.clone(),
+                    parameters: None,
                 },
             )
             .unwrap();
         assert_eq!(again.node, board);
+        // A plain number follows the file; an expression stays, noted.
+        assert_eq!(parameter(&project, "pcb_h_dielectric_1").expression, "0.8");
+        assert_eq!(parameter(&project, "pcb_er_fr4").expression, "4 + 0.3");
+        assert!(
+            again.notes.iter().any(|note| note.contains("pcb_er_fr4")),
+            "{:?}",
+            again.notes
+        );
+        // Copper and dielectric parameters removed: the file's values.
+        let has =
+            |project: &Project, name: &str| project.parameters().iter().any(|p| p.name == name);
+        let reimport = |project: &mut Project, thickness, copper, dielectric| {
+            project
+                .reimport_board(
+                    board,
+                    BoardReimport {
+                        file_name: "sample.kicad_pcb".into(),
+                        content: changed.clone(),
+                        parameters: Some(crate::data::board::BoardParameters {
+                            thickness,
+                            copper,
+                            dielectric,
+                        }),
+                    },
+                )
+                .unwrap()
+        };
+        reimport(&mut project, true, false, false);
+        assert!(has(&project, "pcb_h_dielectric_1"));
+        for gone in ["pcb_t_f_cu", "pcb_t_b_cu", "pcb_er_fr4", "pcb_tand_fr4"] {
+            assert!(!has(&project, gone), "{gone}");
+        }
+        assert!(project.update_model().is_valid());
+        // And added back.
+        reimport(&mut project, true, true, true);
+        for back in ["pcb_t_f_cu", "pcb_er_fr4", "pcb_tand_fr4"] {
+            assert!(has(&project, back), "{back}");
+        }
+        assert_eq!(parameter(&project, "pcb_er_fr4").expression, "4.3");
+        assert!(project.update_model().is_valid());
+
         let saved = |project: &Project| serde_json::to_value(project).unwrap()["boards"].clone();
         assert_eq!(
             saved(&project).as_object().map(|boards| boards.len()),
@@ -7562,6 +8245,7 @@ mod tests {
                 parent: None,
                 copper: None,
                 components: Components::None,
+                parameters: Default::default(),
             })
             .is_err()
         );

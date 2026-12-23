@@ -1529,6 +1529,16 @@ impl Excitations {
             .flat_map(|(_, excitation)| field_ids(&excitation.kind))
     }
 
+    /// Each expression with the excitation that owns it: `excitation 'name'`.
+    pub(crate) fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        self.iter().flat_map(|(_, excitation)| {
+            let owner = format!("excitation '{}'", excitation.name);
+            field_ids(&excitation.kind)
+                .into_iter()
+                .map(move |id| (id, owner.clone()))
+        })
+    }
+
     /// Every field with its spec.
     pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
         self.iter()

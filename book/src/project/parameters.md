@@ -21,8 +21,18 @@ is how you study variations of a design.
   [application variables](expressions.md#application-variables)).
 - Editing a parameter re-evaluates every field that uses it. The editor's
   `Parameters` event carries the parameters; clients refetch the rest.
-- Deleting a parameter that fields use leaves those fields with an
-  "unknown parameter" error.
+- Deleting a parameter that fields or other parameters use is refused
+  with `used_by_fields` (409), its `users` listing them
+  (`object 'board/patch'`, `parameter 'h'`). Deleting it with
+  `?inline=true` puts its value in their place, so they keep their
+  values: `2 * w` becomes `2 * 0.5`, a negative value in parentheses,
+  and a parameter that varies with `$i` and the like puts its
+  expression, in parentheses. The answer's `inlined` lists the
+  rewritten expressions; creating the parameter again with them as
+  `restore` puts its name back, which is how the GUI undoes it. The GUI
+  asks first, offering *Replace with 0.5 and delete*.
+- A parameter a [sweep or optimization](sweeps-optimizations.md) uses
+  cannot be deleted (`in_use`), inline or not.
 
 ## Masks
 

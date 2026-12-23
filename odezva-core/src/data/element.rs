@@ -769,6 +769,16 @@ impl Elements {
             .flat_map(|(_, element)| field_ids(&element.parts()))
     }
 
+    /// Each expression with the element that owns it: `element 'name'`.
+    pub(crate) fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        self.iter().flat_map(|(_, element)| {
+            let owner = format!("element '{}'", element.name);
+            field_ids(&element.parts())
+                .into_iter()
+                .map(move |id| (id, owner.clone()))
+        })
+    }
+
     /// Every field with its spec.
     pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
         self.iter()

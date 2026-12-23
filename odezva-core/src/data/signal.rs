@@ -312,6 +312,16 @@ impl Signals {
         self.iter().flat_map(|(_, signal)| field_ids(&signal.kind))
     }
 
+    /// Each expression with the signal that owns it: `signal 'name'`.
+    pub(crate) fn expression_owners(&self) -> impl Iterator<Item = (ExpressionId, String)> + '_ {
+        self.iter().flat_map(|(_, signal)| {
+            let owner = format!("signal '{}'", signal.name);
+            field_ids(&signal.kind)
+                .into_iter()
+                .map(move |id| (id, owner.clone()))
+        })
+    }
+
     /// Every field with its spec.
     pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
         self.iter()

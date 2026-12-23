@@ -19,7 +19,7 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 ├── symmetric { group, axis?, origin? }          a point group's copies of one part
 ├── sheet   { axis, at, profile, material, thickness? }   a conductor of no thickness
 ├── wire    { path, radius, material, straight } a thin wire, 3D
-├── board   { source, copper, dielectrics?, components?, leave_out? }   a KiCad board
+├── board   { source, copper, dielectrics?, components?, leave_out?, stackup? }   a KiCad board
 └── mesh    { source, material, scale? }         a triangle mesh, such as an STL file
 
 shape
@@ -428,14 +428,17 @@ anywhere:
 ```
 POST /api/projects/{id}/geometry/boards
 { "name": "rf", "file_name": "rf.kicad_pcb", "content": "(kicad_pcb …)",
-  "components": "lumped" }
+  "components": "lumped",
+  "parameters": { "thickness": true, "copper": true, "dielectric": true } }
 ```
 
 ```json
 { "kind": "board", "name": "rf", "source": "6f1c…", "copper": 2,
   "dielectrics": { "dielectric 1": 7 },
   "leave_out": { "layers": ["In2.Cu"], "nets": ["USB_D+", "USB_D-"] },
-  "components": "lumped" }
+  "components": "lumped",
+  "stackup": { "dielectric 1": { "expression": "pcb_h_dielectric_1", … },
+               "F.Cu": { "expression": "pcb_t_f_cu", … } } }
 ```
 
 - The board sits as KiCad draws it seen from above: x as KiCad's, y
@@ -446,12 +449,32 @@ POST /api/projects/{id}/geometry/boards
   extruded through each, less cutouts and holes without plating. Each
   takes the material `dielectrics` names; an import makes them from the
   stackup's εr and loss tangent (taken at 1 GHz, as KiCad gives no
-  frequency) and reuses a project material of the same name. A board
+  frequency), named by the stackup's material alone (`FR4`, `FR4 2` for
+  another FR4 of other values), so the name stays true when its
+  parameters change, and reuses a project material of that name and
+  the same values. The import dialog shows the file's stackup as KiCad
+  names it, with each layer's thickness, εr and tan δ. A board
   without a stackup is FR4 (εr 4.5) as thick as KiCad says.
 - Its **copper** (tracks and arcs, filled zones, pads, vias' pads and
   drawn copper) is [sheets](#sheets-and-wires) of `copper`, PEC unless
   given, each at its layer's height with the stackup's copper thickness.
   Plated holes are copper rods between their layers.
+- **Board parameters**: `parameters` picks which of the file's values
+  become [parameters](parameters.md), so they can be changed, swept or
+  optimized like any other; the GUI asks with a box for each. Absent,
+  none do.
+  - `thickness`: each dielectric layer's thickness, `pcb_h_<layer>`
+    (`pcb_h_dielectric_1`);
+  - `copper`: each copper layer's thickness, `pcb_t_<layer>`
+    (`pcb_t_f_cu`);
+  - `dielectric`: each new dielectric material's εr and tan δ,
+    `pcb_er_<material>` and `pcb_tand_<material>` (`pcb_er_fr4`).
+
+  A name taken already gets `_2` and on, so a second board's parameters
+  are its own. The thicknesses go in the node's `stackup`, one
+  expression per layer in place of the file's thickness; the GUI shows
+  them in the stackup's *Thickness* column, and any expression may go
+  there.
 - `leave_out` takes layers (copper or dielectric) and nets out of the
   model. The GUI shows the stackup and the nets with a box each. Its
   content's [tags](#tags), `layer:…` and `net:…`, reach the same lists
@@ -470,6 +493,15 @@ POST /api/projects/{id}/geometry/boards
   `content`, reads the new file and keeps the node's settings: layers
   still there keep their materials, and the components are made again.
   Both answer with notes on what the file had and the board left out.
+  - A board parameter that still holds a plain number takes the new
+    file's value; one you made an expression of keeps it, with a note.
+    A layer whose thickness you gave an expression of your own keeps it.
+  - With `parameters`, the board has those kinds from now on: those
+    asked for are added where missing, the others removed, the board
+    then taking the file's values. A removed parameter that something
+    else uses stays, with a note. The GUI asks, its boxes checked as the
+    board has them now; without `parameters`, nothing is added or
+    removed.
 - `GET …/geometry/{node}/board` gives the board as the GUI draws it:
   layers with their heights, nets, footprints with their pads' anchor
   names, and the copper and outline as loops.

@@ -142,6 +142,13 @@ Left from the [conversion results](conversion.md):
 - **Touchstone blocks**: done for one-ports ([design](touchstone-blocks.md)),
   sharing the vector fitting of dispersion tables. Multiport blocks come
   with ports on element terminals and with 2D.
+  - **A result as a block** (asked 2026-12-23): a job's S-parameters
+    exported so that another project imports them as a multiport lumped
+    element in one step: the Touchstone data with each port's reference
+    impedance, name and order, the frequencies it is valid over, and
+    whether it is passive and causal enough to fit. Needs multiport
+    blocks first; the design picks between a Touchstone file with
+    our own comments and a small file format of our own around it.
 - **Circuits**: done for one pin ([design](circuits.md)): a netlist of
   our own solved by modified nodal analysis inside the field's step, from
   its DC operating point. Multipin circuits, with ports on element
@@ -359,6 +366,15 @@ Left from the [conversion results](conversion.md):
   image's resolution and format, which takes a picture of that view.
   Anyone who opens the project can run one, or all of them in one go,
   from the GUI or through the API, for reports and for agents.
+- **Reusable geometry components** (asked 2026-12-23): a piece of
+  geometry defined once, with parameters of its own, and placed many
+  times in a project or across projects, each placement giving its own
+  values; editing the definition updates every placement.
+- **HF PCB editor** (asked 2026-12-23): a geometry editor for the RF
+  part of a board: transmission lines, lumped elements on footprints to
+  choose from, and copper areas with KiCad's fill modes, simulated here
+  and exported to KiCad as a component. Open: whether it makes a PCB
+  node of its own, drawn in a 3D editor built into the GUI.
 - **GPU acceleration** for 2D and 3D: done. Proposed as one solver program per
   kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
   ([design](acceleration.md)); `fdtd_2d_gpu` is built

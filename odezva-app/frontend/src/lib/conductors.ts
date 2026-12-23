@@ -15,7 +15,7 @@ import { formatNumber } from '$lib/units';
 import { outline, outlineLoops, type Outline } from '$lib/shapes';
 import { oriented, signedArea } from '$lib/contours';
 import type { XZ } from '$lib/transform';
-import { boardCopper, boardSummary, type BoardInfo } from '$lib/boards';
+import { boardCopper, boardSummary, isBoard, type BoardInfo } from '$lib/boards';
 import type { BoardView } from '$lib/generated/editor/models';
 
 type BoardViews = (details: ProjectDetails, node: BoardInfo) => BoardView | null;
@@ -238,6 +238,28 @@ export function conductorFaces(details: ProjectDetails, node: ConductorInfo): Sh
             holes: face.holes.map(placed(map))
         }))
     );
+}
+
+/**
+ * The enabled boards' outlines at their bottom and top, where their copies
+ * are: what a board takes up even without copper.
+ */
+export function boardOutlines(details: ProjectDetails): Vec3[][] {
+    return details.geometry
+        .filter(isBoard)
+        .filter((node) => node.enabled && groupEnabled(details, node.parent))
+        .flatMap((node) => {
+            const view = boardView(details, node);
+            if (!view?.layers.length) return [];
+            const bottom = Math.min(...view.layers.map((layer) => layer.bottom));
+            const top = Math.max(...view.layers.map((layer) => layer.top));
+            const loops = view.outline.flatMap((loop) =>
+                [bottom, top].map((z) => loop.map(([x, y]) => [x, y, z] as Vec3))
+            );
+            return nodeMaps(details, node).flatMap((map) =>
+                loops.map((loop) => loop.map((p) => apply3(map, p)))
+            );
+        });
 }
 
 /**
