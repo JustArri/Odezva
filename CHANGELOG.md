@@ -202,6 +202,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Time monitors with a region are checked for ending before they start
 
 ## [0.0.1] - 2026-12-23
+### Changed
+ - licensed under the PolyForm Noncommercial License 1.0.0: free for noncommercial use only
+
 
 [Unreleased]: https://github.com/SuperiorArri/Odezva/compare/main...dev
 [0.0.1]: https://github.com/SuperiorArri/Odezva/compare/v0.0.0...v0.0.1
