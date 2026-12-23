@@ -194,6 +194,20 @@ less than the whole domain (the objects' box and the padding) gives the
 domain's span in its tooltip. List summaries give points as `z = 3` in 1D and
 `(x, z)` or `(x, y, z)` otherwise.
 
+In the 3D view, every element and every discrete port, voltage source and
+current source shows as a small part on the edge its device takes, the
+middle of its path, along the path's direction; the path itself is a thin
+line. A resistor is a banded body, an inductor a coil, a capacitor two
+plates; a series RLC stacks its parts along the path and a parallel one
+puts them side by side. A diode is a dark body with a band at its cathode,
+a Touchstone block or circuit a box. A voltage source is a red ball with a
+plus on the end it drives, a current source a blue ball with an arrow, a
+discrete port an orange body and arrow. A part is drawn to its path's
+scale but never shorter than about 20 pixels on screen, so a resistor
+across a narrow gap still shows from afar. Clicking a part selects its
+element or excitation, in any section; the selected one turns the accent
+color.
+
 ## The 2D workspace
 
 2D projects edit on a canvas instead of the strip: the section's list
