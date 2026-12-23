@@ -194,19 +194,35 @@ less than the whole domain (the objects' box and the padding) gives the
 domain's span in its tooltip. List summaries give points as `z = 3` in 1D and
 `(x, z)` or `(x, y, z)` otherwise.
 
-In the 3D view, every element and every discrete port, voltage source and
-current source shows as a small part on the edge its device takes, the
-middle of its path, along the path's direction; the path itself is a thin
-line. A resistor is a banded body, an inductor a coil, a capacitor two
-plates; a series RLC stacks its parts along the path and a parallel one
-puts them side by side. A diode is a dark body with a band at its cathode,
-a Touchstone block or circuit a box. A voltage source is a red ball with a
-plus on the end it drives, a current source a blue ball with an arrow, a
-discrete port an orange body and arrow. A part is drawn to its path's
-scale but never shorter than about 20 pixels on screen, so a resistor
-across a narrow gap still shows from afar. Clicking a part selects its
-element or excitation, in any section; the selected one turns the accent
-color.
+Both views draw every element and every discrete port, voltage source
+and current source as its schematic glyph, what it does rather than a
+package it might come in, in any section:
+
+- **Glyphs**: a resistor is a zigzag, an inductor humps, a capacitor two
+  plates; a series RLC strings its parts along the path, a parallel one
+  sets them between two rails. A diode is a triangle and bar, a Touchstone
+  block or circuit a box. A voltage source is a red circle with + and −, a
+  current source a blue circle with an arrow, a discrete port an orange
+  box with an arrow.
+- **Directions**: where a device has one, the glyph shows it: a diode's
+  triangle points the way forward current flows, to the bar at its
+  cathode; a voltage source's + is on the end it drives toward; a current
+  source's and a port's arrows point the way they drive; a circuit's box
+  has a dot at its pin, node 1, its ground at the other end. RLC parts and
+  Touchstone one-ports work the same either way round.
+- **Terminals**: a dot at `position` and one at `end`, where the path
+  starts and ends; the path between them is a thin line, the glyph sits
+  on its middle edge, where the solver puts the device, along the run
+  that holds it.
+- **In 3D** the glyph turns about its path to face the camera, and the
+  terminals stay in front of the geometry, a fixed size on screen.
+- **In 2D** a device across the plane, along y (no `end`), is a ring at
+  its point: ⊗ when it points along +y, into the screen, ⊙ along −y,
+  empty when it has no direction, with its glyph as a tag above.
+- A glyph is drawn to its path's scale but never shorter than about 36
+  pixels, so a resistor across a narrow gap still shows from afar.
+  Clicking a glyph or a terminal selects its element or excitation; the
+  selected one turns the accent color.
 
 ## The 2D workspace
 

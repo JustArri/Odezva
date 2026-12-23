@@ -15,7 +15,7 @@ test('the device sits halfway along the path, on the run that holds it', () => {
 
 test('a straight path keeps its direction and has the whole run for room', () => {
     const place = devicePlace(v(1, 1, 10), v(1, 1, 0));
-    expect(place.points).toHaveLength(2);
+    expect(place.points.length).toBe(2);
     expect(place.direction.toArray()).toEqual([0, 0, -1]);
     expect(place.middle.toArray()).toEqual([1, 1, 5]);
     expect(place.room).toBeCloseTo(10);

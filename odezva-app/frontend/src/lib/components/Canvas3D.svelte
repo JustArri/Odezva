@@ -23,13 +23,7 @@
     import ViewCube from './ViewCube.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
-    import type {
-        Boundary,
-        ExprInfo,
-        Face,
-        ModeExprInfo,
-        PointExprInfo
-    } from '$lib/generated/editor/models';
+    import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { constant } from '$lib/geometry';
     import {
@@ -68,16 +62,15 @@
     import { portLines } from '$lib/excitations';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
     import {
-        circuitSymbol,
         devicePlace,
         keepVisible,
+        loadsOf,
         loadSymbol,
-        reversed,
-        tint,
-        type SymbolKind
+        symbolColor,
+        terminal,
+        tint
     } from '$lib/loadSymbols';
-    import { copiersOf, holderWorld3, worldCopies } from '$lib/copies';
-    import { apply3, compose3, IDENTITY3, type Affine3 } from '$lib/solids';
+    import { apply3 } from '$lib/solids';
     import MeshPicker from './MeshPicker.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -798,75 +791,19 @@
         }
     }
 
-    /** A port mode's polarization angle, where it has one: a TEM mode's. */
-    const portAngle = (mode: ModeExprInfo | undefined) =>
-        mode && 'polarization' in mode ? mode.polarization.angle : null;
-
-    /** Where the copy nodes holding `parent` put what sits in it: one map each copy. */
-    function copyMaps(parent: unknown, excitation: boolean): Affine3[] {
-        let maps: Affine3[] = [IDENTITY3];
-        for (const copier of copiersOf(details, parent as number | null, excitation)) {
-            const copies = worldCopies(copier, holderWorld3(details, copier.id));
-            if (!copies) continue;
-            maps = maps.flatMap((outer) => copies.map(({ map }) => compose3(outer, map)));
-        }
-        return maps;
-    }
-
     /**
-     * Every lumped element and discrete source as a part at its device's
-     * edge, its path as a thin wire, in each copy; the selected one in the
-     * accent color.
+     * Every lumped element and discrete source as its glyph at its device's
+     * edge, its path as a thin wire and its terminals as dots, in each copy;
+     * the selected one in the accent color.
      */
     function addLoads(accent: THREE.Color) {
         const wire = themeColor('--color-muted');
-        const loads: {
-            section: 'elements' | 'excitations';
-            id: number;
-            parent: unknown;
-            position: PointExprInfo;
-            end?: PointExprInfo | null;
-            kind: SymbolKind;
-        }[] = [];
-        for (const element of details.elements)
-            loads.push({
-                section: 'elements',
-                id: element.id,
-                parent: element.parent,
-                position: element.position,
-                end: element.end,
-                kind: circuitSymbol(element.circuit)
-            });
-        for (const excitation of details.excitations) {
-            const kind = excitation.kind;
-            if (kind.type === 'discrete_port')
-                loads.push({
-                    section: 'excitations',
-                    id: excitation.id,
-                    parent: excitation.parent,
-                    position: kind.position,
-                    end: kind.end,
-                    kind: { type: 'port', reverse: reversed(portAngle(kind.modes[0])) }
-                });
-            else if (kind.type === 'voltage_source' || kind.type === 'current_source')
-                loads.push({
-                    section: 'excitations',
-                    id: excitation.id,
-                    parent: excitation.parent,
-                    position: kind.position,
-                    end: kind.end,
-                    kind: {
-                        type: kind.type === 'voltage_source' ? 'voltage' : 'current',
-                        reverse: reversed(kind.polarization.angle)
-                    }
-                });
-        }
-        for (const load of loads) {
+        for (const load of loadsOf(details)) {
             const start = pointOf(load.position);
             const last = load.end ? pointOf(load.end) : null;
             if (!start || !last) continue;
             const chosen = section === load.section && selected === load.id;
-            for (const map of copyMaps(load.parent, load.section === 'excitations')) {
+            for (const map of load.copies) {
                 const [a, b] = [start, last].map(
                     (point) => new THREE.Vector3(...apply3(map, point.toArray() as Vec3))
                 );
@@ -878,6 +815,12 @@
                 });
                 content.add(symbol);
                 loadPickable.push(symbol);
+                for (const end of [a, b]) {
+                    const dot = terminal(end, chosen ? accent : symbolColor(load.kind));
+                    dot.userData.load = { section: load.section, id: load.id };
+                    content.add(dot);
+                    loadPickable.push(dot);
+                }
                 content.add(
                     new THREE.Line(
                         new THREE.BufferGeometry().setFromPoints(devicePlace(a, b).points),

@@ -1,37 +1,39 @@
-// Lumped elements and discrete sources as small parts in 3D: what each
-// device is, at the edge the solver puts it on, along its path's direction.
+// Lumped elements and discrete sources in 3D: each device's schematic glyph
+// at the edge the solver puts it on, along its path's direction.
 import * as THREE from 'three';
-import type { CircuitExprInfo, ExprInfo } from '$lib/generated/editor/models';
+import type {
+    CircuitExprInfo,
+    ExprInfo,
+    ModeExprInfo,
+    PointExprInfo,
+    ProjectDetails
+} from '$lib/generated/editor/models';
+import { copiersOf, holderWorld3, worldCopies } from '$lib/copies';
+import { compose3, IDENTITY3, type Affine3 } from '$lib/solids';
 import { constant } from '$lib/geometry';
+import { glyph, type GlyphPoint } from '$lib/schematic';
 
 /** Whether an angle of 0° or 180° is 180°: pointing from `end` to `position`. */
 export const reversed = (angle: ExprInfo | null | undefined) =>
     angle != null && Math.abs((constant(angle.value) ?? 0) - 180) < 1;
 
-/** What a device is, for its symbol. `reverse`: it points from `end` to `position`. */
+/**
+ * What a device is, for its glyph. `reverse`: it points from `end` to
+ * `position`. A circuit block's pin, node 1, is at `position`, or at `end`
+ * when reversed; a Touchstone block, a one-port, has no direction.
+ */
 export type SymbolKind =
     | { type: 'rlc'; parts: ('r' | 'l' | 'c')[]; parallel: boolean }
     | { type: 'diode'; reverse: boolean }
-    | { type: 'block' }
+    | { type: 'block'; reverse?: boolean }
     | { type: 'voltage'; reverse: boolean }
     | { type: 'current'; reverse: boolean }
     | { type: 'port'; reverse: boolean };
 
-const COLORS = {
-    lead: 0x9aa3ad,
-    resistor: 0xd8c39a,
-    band: 0x7a4b2a,
-    inductor: 0xc8793a,
-    capacitor: 0x8ea6c0,
-    diode: 0x2b2b2e,
-    cathode: 0xd5d8dc,
-    block: 0x4b5563,
-    voltage: 0xd9534f,
-    current: 0x3d8fd6,
-    port: 0xe8743b
-};
+/** Elements' color in 3D; sources and ports take their glyph's. */
+const ELEMENT_COLOR = 0xe6c35c;
 
-/** An element's circuit as a symbol. */
+/** An element's circuit as a glyph. */
 export function circuitSymbol(circuit: CircuitExprInfo): SymbolKind {
     if (circuit.type === 'rlc') {
         const parts = (['r', 'l', 'c'] as const).filter(
@@ -45,10 +47,74 @@ export function circuitSymbol(circuit: CircuitExprInfo): SymbolKind {
             parallel: circuit.topology === 'parallel'
         };
     }
-    if (circuit.type === 'diode') {
-        return { type: 'diode', reverse: reversed(circuit.angle) };
-    }
+    if (circuit.type === 'diode') return { type: 'diode', reverse: reversed(circuit.angle) };
+    if (circuit.type === 'netlist') return { type: 'block', reverse: reversed(circuit.angle) };
     return { type: 'block' };
+}
+
+/** A port mode's polarization angle, where it has one: a TEM mode's. */
+const portAngle = (mode: ModeExprInfo | undefined) =>
+    mode && 'polarization' in mode ? mode.polarization.angle : null;
+
+/** A lumped element or discrete source, as the views draw it. */
+export type Load = {
+    section: 'elements' | 'excitations';
+    id: number;
+    name: string;
+    position: PointExprInfo;
+    end?: PointExprInfo | null;
+    kind: SymbolKind;
+    /** Where each copy of it is: one map a copy, the first the identity. */
+    copies: Affine3[];
+};
+
+/** Where the copy nodes holding `parent` put what sits in it: one map each copy. */
+function copyMaps(details: ProjectDetails, parent: unknown, excitation: boolean): Affine3[] {
+    let maps: Affine3[] = [IDENTITY3];
+    for (const copier of copiersOf(details, parent as number | null, excitation)) {
+        const copies = worldCopies(copier, holderWorld3(details, copier.id));
+        if (!copies) continue;
+        maps = maps.flatMap((outer) => copies.map(({ map }) => compose3(outer, map)));
+    }
+    return maps;
+}
+
+/** Every lumped element and discrete port, voltage source and current source. */
+export function loadsOf(details: ProjectDetails): Load[] {
+    const loads: Load[] = details.elements.map((element) => ({
+        section: 'elements',
+        id: element.id,
+        name: element.name,
+        position: element.position,
+        end: element.end,
+        kind: circuitSymbol(element.circuit),
+        copies: copyMaps(details, element.parent, false)
+    }));
+    for (const excitation of details.excitations) {
+        const kind = excitation.kind;
+        if (
+            kind.type !== 'discrete_port' &&
+            kind.type !== 'voltage_source' &&
+            kind.type !== 'current_source'
+        )
+            continue;
+        loads.push({
+            section: 'excitations',
+            id: excitation.id,
+            name: excitation.name,
+            position: kind.position,
+            end: kind.end,
+            kind:
+                kind.type === 'discrete_port'
+                    ? { type: 'port', reverse: reversed(portAngle(kind.modes[0])) }
+                    : {
+                          type: kind.type === 'voltage_source' ? 'voltage' : 'current',
+                          reverse: reversed(kind.polarization.angle)
+                      },
+            copies: copyMaps(details, excitation.parent, true)
+        });
+    }
+    return loads;
 }
 
 /**
@@ -78,169 +144,51 @@ export function devicePlace(start: THREE.Vector3, end: THREE.Vector3) {
     return { points, middle: start.clone(), direction: new THREE.Vector3(0, 0, 1), total, room: 0 };
 }
 
-const material = (color: number) =>
-    new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.1 });
+/** The color a device's glyph and terminals take. */
+export const symbolColor = (kind: SymbolKind): THREE.ColorRepresentation =>
+    glyph(kind).color ?? ELEMENT_COLOR;
 
-/** A cylinder along y from `from` to `to`, of radius `r`. */
-function rod(r: number, from: number, to: number, color: number, segments = 16) {
-    const mesh = new THREE.Mesh(
-        new THREE.CylinderGeometry(r, r, Math.max(to - from, 1e-9), segments),
-        material(color)
-    );
-    mesh.position.y = (from + to) / 2;
-    return mesh;
-}
+const material = (color: THREE.ColorRepresentation) =>
+    new THREE.MeshStandardMaterial({
+        color,
+        roughness: 0.6,
+        metalness: 0.05,
+        side: THREE.DoubleSide
+    });
 
-/** A coil along y from `from` to `to`, of radius `r`, its wire `wire` thick. */
-function coil(r: number, from: number, to: number, wire: number, color: number) {
-    const turns = 5;
-    const steps = turns * 24;
-    const curve = new THREE.CatmullRomCurve3(
-        Array.from({ length: steps + 1 }, (_, k) => {
-            const a = (2 * Math.PI * turns * k) / steps;
-            return new THREE.Vector3(
-                r * Math.cos(a),
-                from + ((to - from) * k) / steps,
-                r * Math.sin(a)
-            );
-        })
-    );
-    return new THREE.Mesh(new THREE.TubeGeometry(curve, steps, wire, 8, false), material(color));
-}
-
-/** One part, along y from −h to h, of radius `r`. */
-function part(kind: 'r' | 'l' | 'c', h: number, r: number): THREE.Group {
+/**
+ * The glyph of `kind` in the group's x–y plane, along y (its x across),
+ * `length` long: strokes as tubes, fills as thin plates.
+ */
+function shape(kind: SymbolKind, length: number): THREE.Group {
+    const drawn = glyph(kind);
+    const color = symbolColor(kind);
+    const r = length * 0.025;
+    const at = ([x, y]: GlyphPoint) => new THREE.Vector3(y * length, x * length, 0);
     const group = new THREE.Group();
-    const lead = r * 0.14;
-    if (kind === 'r') {
-        group.add(rod(lead, -h, h, COLORS.lead, 8));
-        group.add(rod(r, -0.7 * h, 0.7 * h, COLORS.resistor));
-        for (const at of [-0.4, -0.1, 0.2]) {
-            group.add(rod(r * 1.04, at * h, (at + 0.12) * h, COLORS.band));
+    for (const line of drawn.lines) {
+        const path = new THREE.CurvePath<THREE.Vector3>();
+        for (let k = 1; k < line.length; k++) {
+            path.add(new THREE.LineCurve3(at(line[k - 1]), at(line[k])));
         }
-    } else if (kind === 'l') {
-        group.add(rod(lead, -h, -0.75 * h, COLORS.lead, 8));
-        group.add(rod(lead, 0.75 * h, h, COLORS.lead, 8));
-        group.add(coil(r * 0.85, -0.75 * h, 0.75 * h, r * 0.18, COLORS.inductor));
-    } else {
-        const gap = 0.12 * h;
-        group.add(rod(lead, -h, -gap, COLORS.lead, 8));
-        group.add(rod(lead, gap, h, COLORS.lead, 8));
-        group.add(rod(r * 1.4, -gap - 0.1 * h, -gap, COLORS.capacitor, 24));
-        group.add(rod(r * 1.4, gap, gap + 0.1 * h, COLORS.capacitor, 24));
+        // Corners stay sharp with a few samples a segment; arcs come sampled.
+        const segments = (line.length - 1) * (line.length > 12 ? 1 : 6);
+        group.add(
+            new THREE.Mesh(new THREE.TubeGeometry(path, segments, r, 6, false), material(color))
+        );
+        for (const corner of line.slice(1, -1)) {
+            const joint = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), material(color));
+            joint.position.copy(at(corner));
+            group.add(joint);
+        }
     }
-    return group;
-}
-
-/** A cone along y with its tip at `tip`, pointing up (or down with `down`). */
-function cone(r: number, length: number, tip: number, color: number, down = false) {
-    const mesh = new THREE.Mesh(new THREE.ConeGeometry(r, length, 20), material(color));
-    mesh.position.y = tip - (down ? -1 : 1) * (length / 2);
-    if (down) mesh.rotation.z = Math.PI;
-    return mesh;
-}
-
-/** The symbol along y, centered, `length` long and `r` thick. */
-function shape(kind: SymbolKind, length: number, r: number): THREE.Group {
-    const h = length / 2;
-    const group = new THREE.Group();
-    const lead = r * 0.14;
-    switch (kind.type) {
-        case 'rlc': {
-            const n = kind.parts.length;
-            if (!kind.parallel || n === 1) {
-                kind.parts.forEach((each, k) => {
-                    const one = part(each, h / n, r);
-                    one.position.y = -h + (2 * k + 1) * (h / n);
-                    group.add(one);
-                });
-            } else {
-                // Side by side, joined at both ends.
-                const pitch = r * 2.8;
-                const inner = h * 0.8;
-                kind.parts.forEach((each, k) => {
-                    const one = part(each, inner, r);
-                    one.position.x = (k - (n - 1) / 2) * pitch;
-                    group.add(one);
-                });
-                for (const y of [-inner, inner]) {
-                    const rung = rod(
-                        lead,
-                        -((n - 1) / 2) * pitch,
-                        ((n - 1) / 2) * pitch,
-                        COLORS.lead,
-                        8
-                    );
-                    rung.rotation.z = Math.PI / 2;
-                    rung.position.set(0, y, 0);
-                    group.add(rung);
-                }
-                group.add(rod(lead, -h, -inner, COLORS.lead, 8));
-                group.add(rod(lead, inner, h, COLORS.lead, 8));
-            }
-            break;
-        }
-        case 'diode': {
-            // Current flows toward the band: the cathode.
-            const s = kind.reverse ? -1 : 1;
-            group.add(rod(lead, -h, h, COLORS.lead, 8));
-            group.add(rod(r, -0.6 * h, 0.6 * h, COLORS.diode));
-            const band = rod(r * 1.04, 0.32 * h, 0.48 * h, COLORS.cathode);
-            band.position.y *= s;
-            group.add(band);
-            break;
-        }
-        case 'block': {
-            group.add(rod(lead, -h, h, COLORS.lead, 8));
-            const box = new THREE.Mesh(
-                new THREE.BoxGeometry(r * 2.2, 1.2 * h, r * 2.2),
-                material(COLORS.block)
-            );
-            group.add(box);
-            break;
-        }
-        case 'voltage':
-        case 'current': {
-            const color = kind.type === 'voltage' ? COLORS.voltage : COLORS.current;
-            const s = kind.reverse ? -1 : 1;
-            const ball = Math.min(r * 1.7, 0.45 * h);
-            group.add(rod(lead, -h, h, COLORS.lead, 8));
-            group.add(new THREE.Mesh(new THREE.SphereGeometry(ball, 24, 16), material(color)));
-            if (kind.type === 'voltage') {
-                // A plus on the end it drives toward.
-                const arm = ball * 0.7;
-                const thick = ball * 0.16;
-                const at = s * (ball + arm * 0.9);
-                const across = new THREE.Mesh(
-                    new THREE.BoxGeometry(arm * 1.6, thick, thick),
-                    material(color)
-                );
-                across.position.y = at;
-                const along = new THREE.Mesh(
-                    new THREE.BoxGeometry(thick, arm * 1.6, thick),
-                    material(color)
-                );
-                along.position.y = at;
-                const deep = new THREE.Mesh(
-                    new THREE.BoxGeometry(thick, thick, arm * 1.6),
-                    material(color)
-                );
-                deep.position.y = at;
-                group.add(across, along, deep);
-            } else {
-                group.add(cone(ball * 0.45, ball * 0.9, s * (ball + ball * 0.95), color, s < 0));
-            }
-            break;
-        }
-        case 'port': {
-            // A body for its impedance and an arrow the way it drives.
-            const s = kind.reverse ? -1 : 1;
-            group.add(rod(lead, -h, h, COLORS.lead, 8));
-            group.add(rod(r, -0.55 * h, 0.15 * h, COLORS.port));
-            group.add(cone(r * 1.5, 0.45 * h, 0.75 * h, COLORS.port));
-            if (s < 0) group.rotation.z = Math.PI;
-            break;
-        }
+    for (const fill of drawn.fills) {
+        const outline = new THREE.Shape(
+            fill.map((point) => new THREE.Vector2(at(point).x, at(point).y))
+        );
+        const plate = new THREE.ExtrudeGeometry(outline, { depth: 2 * r, bevelEnabled: false });
+        plate.translate(0, 0, -r);
+        group.add(new THREE.Mesh(plate, material(color)));
     }
     return group;
 }
@@ -248,7 +196,7 @@ function shape(kind: SymbolKind, length: number, r: number): THREE.Group {
 /**
  * A device's symbol at the middle of its path from `start` to `end`,
  * along the run that holds it: as long as half the path where the run
- * has room, its thickness in proportion.
+ * has room. It turns about the run to face the camera ([`keepVisible`]).
  */
 export function loadSymbol(
     kind: SymbolKind,
@@ -259,25 +207,44 @@ export function loadSymbol(
     if (!(place.total > 0)) return null;
     let length = Math.min(place.total * 0.5, place.room * 0.9);
     if (length < place.total * 0.2) length = place.total * 0.3;
-    const symbol = shape(kind, length, length * 0.16);
+    const symbol = shape(kind, length);
     symbol.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), place.direction);
     symbol.position.copy(place.middle);
     symbol.userData.length = length;
+    symbol.userData.axis = place.direction.clone();
     return symbol;
 }
 
 /** The fewest pixels a symbol is long on screen: a small device grows to it. */
-const SHOWN = 22;
+const SHOWN = 36;
+
+/** Pixels across a terminal's dot. */
+const TERMINAL = 7;
 
 /**
- * Grows `symbols` that would be shorter on screen than `SHOWN` pixels,
- * `height` the view's in pixels; the rest keep their true size.
+ * A terminal, where a device's path starts or ends: a dot of a fixed size
+ * on screen, in front of everything ([`keepVisible`]).
+ */
+export function terminal(at: THREE.Vector3, color: THREE.ColorRepresentation): THREE.Mesh {
+    const dot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.5, 16, 12),
+        new THREE.MeshBasicMaterial({ color, depthTest: false })
+    );
+    dot.position.copy(at);
+    dot.renderOrder = 2;
+    dot.userData.pixels = TERMINAL;
+    return dot;
+}
+
+/**
+ * Sizes and turns `symbols` for `camera`, `height` the view's in pixels:
+ * a glyph turns about its axis to face the camera, and grows where it would
+ * be shorter on screen than `SHOWN` pixels; a terminal keeps its pixels.
  */
 export function keepVisible(symbols: THREE.Object3D[], camera: THREE.Camera, height: number) {
     if (!(height > 0)) return;
+    const toCamera = new THREE.Vector3();
     for (const symbol of symbols) {
-        const length = symbol.userData.length as number | undefined;
-        if (!length) continue;
         // World units a pixel spans where the symbol is.
         const perPixel =
             camera instanceof THREE.OrthographicCamera
@@ -288,7 +255,26 @@ export function keepVisible(symbols: THREE.Object3D[], camera: THREE.Camera, hei
                         Math.tan((camera.fov * Math.PI) / 360)) /
                     height
                   : 0;
+        const pixels = symbol.userData.pixels as number | undefined;
+        if (pixels) {
+            symbol.scale.setScalar(pixels * perPixel || 1);
+            continue;
+        }
+        const length = symbol.userData.length as number | undefined;
+        if (!length) continue;
         symbol.scale.setScalar(Math.max(1, (SHOWN * perPixel) / length));
+        const axis = symbol.userData.axis as THREE.Vector3 | undefined;
+        if (!axis) continue;
+        if (camera instanceof THREE.OrthographicCamera) camera.getWorldDirection(toCamera).negate();
+        else toCamera.copy(camera.position).sub(symbol.position);
+        // The glyph's plane holds the axis and faces the camera as far as it can.
+        const normal = toCamera.addScaledVector(axis, -toCamera.dot(axis));
+        if (normal.lengthSq() < 1e-12) continue;
+        normal.normalize();
+        const across = new THREE.Vector3().crossVectors(axis, normal);
+        symbol.quaternion.setFromRotationMatrix(
+            new THREE.Matrix4().makeBasis(across, axis, normal)
+        );
     }
 }
 

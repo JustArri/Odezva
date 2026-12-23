@@ -76,6 +76,10 @@
         type XZ
     } from '$lib/transform';
     import { planeMap } from '$lib/copies';
+    import { devicePlace, loadsOf, type Load } from '$lib/loadSymbols';
+    import { glyph, glyphPaths } from '$lib/schematic';
+    import { apply3 } from '$lib/solids';
+    import * as THREE from 'three';
     import {
         bodyCopies,
         leafWorld as savedLeafWorld,
@@ -1087,6 +1091,107 @@
         });
     });
 
+    /** The fewest pixels a glyph is long: a small device grows to it. */
+    const GLYPH = 36;
+
+    /**
+     * A lumped element or discrete source on screen, in one copy. In the plane
+     * (with an end): its path, its glyph at the device's middle edge along the
+     * path, and its terminals. Along y (no end): a ring at its point, ⊗ for a
+     * device pointing along +y, into the screen, ⊙ for −y, empty for one with
+     * no direction, and its glyph as a tag above.
+     */
+    type LoadMark = {
+        load: Load;
+        key: string;
+        chosen: boolean;
+        color: string | null;
+        stroke: string;
+        fill: string;
+        terminals: [number, number][];
+    } & (
+        | {
+              across: false;
+              path: [number, number][];
+              x: number;
+              y: number;
+              angle: number;
+              length: number;
+          }
+        | { across: true; x: number; y: number; way: 1 | -1 | 0 }
+    );
+
+    const loadMarks = $derived.by((): LoadMark[] => {
+        const marks: LoadMark[] = [];
+        const at = (p: Load['position'], map: Load['copies'][number]): Vec3 | null => {
+            const x = p.x ? constant(p.x.value) : null;
+            const z = p.z ? constant(p.z.value) : null;
+            return x == null || z == null ? null : apply3(map, [x, 0, z]);
+        };
+        for (const load of loadsOf(details)) {
+            const chosen = section === load.section && selectedId() === load.id;
+            const shape = glyph(load.kind);
+            load.copies.forEach((map, copy) => {
+                const start = at(load.position, map);
+                if (!start) return;
+                const key = `${load.section}-${load.id}-${copy}`;
+                const screen = (point: THREE.Vector3): [number, number] => [
+                    px(point.x),
+                    pz(point.z)
+                ];
+                const end = load.end ? at(load.end, map) : null;
+                if (!end) {
+                    // The tag says what it is; the ring which way it points.
+                    const tag =
+                        'reverse' in load.kind ? glyph({ ...load.kind, reverse: false }) : shape;
+                    const paths = glyphPaths(tag, GLYPH * 0.8);
+                    const way =
+                        'reverse' in load.kind && load.kind.reverse != null
+                            ? load.kind.reverse
+                                ? -1
+                                : 1
+                            : 0;
+                    const [x, y] = [px(start[0]), pz(start[2])];
+                    marks.push({
+                        load,
+                        key,
+                        chosen,
+                        color: shape.color,
+                        ...paths,
+                        terminals: [],
+                        across: true,
+                        x,
+                        y,
+                        way
+                    });
+                    return;
+                }
+                const place = devicePlace(new THREE.Vector3(...start), new THREE.Vector3(...end));
+                if (!(place.total > 0)) return;
+                let world = Math.min(place.total * 0.5, place.room * 0.9);
+                if (world < place.total * 0.2) world = place.total * 0.3;
+                const length = Math.max(GLYPH, world * v.scale);
+                const [x, y] = screen(place.middle);
+                marks.push({
+                    load,
+                    key,
+                    chosen,
+                    color: shape.color,
+                    ...glyphPaths(shape, length),
+                    terminals: [screen(place.points[0]), screen(place.points.at(-1)!)],
+                    across: false,
+                    path: place.points.map(screen),
+                    x,
+                    y,
+                    // Screen y grows downward, z upward.
+                    angle: (Math.atan2(-place.direction.z, place.direction.x) * 180) / Math.PI,
+                    length
+                });
+            });
+        }
+        return marks;
+    });
+
     // ---- The grid: lines at round values across what is in view.
 
     /** One step for both axes, so the grid has square cells: round values about 90 px apart. */
@@ -1544,6 +1649,87 @@
                     </text>
                 {/if}
                 <title>{source.name}</title>
+            </g>
+        {/each}
+
+        {#each loadMarks as mark (mark.key)}
+            {@const color = mark.chosen ? undefined : (mark.color ?? undefined)}
+            {@const tone = mark.chosen ? 'stroke-accent' : mark.color ? '' : 'stroke-fg'}
+            {@const toneFill = mark.chosen ? 'fill-accent' : mark.color ? '' : 'fill-fg'}
+            <g
+                role="button"
+                tabindex="-1"
+                aria-label="{mark.load.section === 'elements' ? 'Element' : 'Excitation'} {mark.load
+                    .name}"
+                class="cursor-pointer outline-none"
+                onpointerdown={(event) => {
+                    if (event.button !== 0) return;
+                    event.stopPropagation();
+                    select(store.id, mark.load.section, mark.load.id);
+                }}>
+                <title>{mark.load.name}{mark.across ? ' (along y)' : ''}</title>
+                {#if mark.across}
+                    <g transform="translate({mark.x},{mark.y - 22})">
+                        <rect
+                            x={-GLYPH * 0.5}
+                            y={-9}
+                            width={GLYPH}
+                            height={18}
+                            rx="4"
+                            class="fill-panel/80" />
+                        <path
+                            d={mark.stroke}
+                            fill="none"
+                            stroke={color}
+                            class={tone}
+                            stroke-width="1.5"
+                            stroke-linejoin="round" />
+                        <path d={mark.fill} fill={color} class={toneFill} />
+                    </g>
+                    <circle
+                        cx={mark.x}
+                        cy={mark.y}
+                        r="7"
+                        fill="transparent"
+                        stroke={color}
+                        class={tone}
+                        stroke-width="1.5" />
+                    {#if mark.way === 1}
+                        <path
+                            d="M{mark.x - 4.5},{mark.y - 4.5} L{mark.x + 4.5},{mark.y +
+                                4.5} M{mark.x + 4.5},{mark.y - 4.5} L{mark.x - 4.5},{mark.y + 4.5}"
+                            stroke={color}
+                            class={tone}
+                            stroke-width="1.5" />
+                    {:else if mark.way === -1}
+                        <circle cx={mark.x} cy={mark.y} r="2" fill={color} class={toneFill} />
+                    {/if}
+                {:else}
+                    <polyline
+                        points={mark.path.map(([x, y]) => `${x},${y}`).join(' ')}
+                        fill="none"
+                        class={mark.chosen ? 'stroke-accent' : 'stroke-muted'}
+                        stroke-width="1.5" />
+                    <g transform="translate({mark.x},{mark.y}) rotate({mark.angle})">
+                        <rect
+                            x={-mark.length / 2}
+                            y={-mark.length * 0.22}
+                            width={mark.length}
+                            height={mark.length * 0.44}
+                            fill="transparent" />
+                        <path
+                            d={mark.stroke}
+                            fill="none"
+                            stroke={color}
+                            class={tone}
+                            stroke-width="2"
+                            stroke-linejoin="round" />
+                        <path d={mark.fill} fill={color} class={toneFill} />
+                    </g>
+                    {#each mark.terminals as [x, y], k (k)}
+                        <circle cx={x} cy={y} r="3.5" fill={color} class={toneFill} />
+                    {/each}
+                {/if}
             </g>
         {/each}
 
