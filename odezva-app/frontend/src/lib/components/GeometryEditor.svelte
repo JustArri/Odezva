@@ -53,7 +53,7 @@
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { loadsIn } from '$lib/anchors';
     import { cssColor } from '$lib/materials';
-    import { shapeSummary } from '$lib/shapes';
+    import { shapeSource, shapeSummary } from '$lib/shapes';
     import {
         children,
         groupContentBounds,
@@ -67,6 +67,7 @@
     import PaneResizer from './PaneResizer.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import ShapeFields from './ShapeFields.svelte';
+    import { intoXZ, inverse, renameAxes } from '$lib/planeFrame';
     import { solidSummary } from '$lib/solids';
     import BooleanBevels from './BooleanBevels.svelte';
     import TransformFields from './TransformFields.svelte';
@@ -388,6 +389,12 @@
         const shape = sheet.profile;
         const [u, v] = profileAxes[sheet.axis];
         const [nu, nv] = profileAxes[axis];
+        // 3D: any profile keeps its shape, its plane's axes renamed.
+        if (space)
+            return renameAxes(
+                renameAxes(shapeSource(shape), intoXZ([u, v])),
+                inverse(intoXZ([nu, nv]))
+            );
         if (shape.type !== 'box') return { type: 'box', min: {}, max: {} };
         if (!space) {
             // 2D: the segment runs along the plane's other axis.
@@ -1515,7 +1522,18 @@
                                 {/snippet}
                             </OptionalExpr>
                         </div>
-                        {#if sheet.profile.type === 'box'}
+                        {#if space}
+                            {@const [u, v] = profileAxes[sheet.axis]}
+                            {@const frame = intoXZ([u, v])}
+                            <ShapeFields
+                                shape={renameAxes(sheet.profile, frame)}
+                                {unit}
+                                axes={{ x: u, z: v }}
+                                commit={(shape) =>
+                                    patch(sheet.id, {
+                                        profile: renameAxes(shape, inverse(frame))
+                                    })} />
+                        {:else if sheet.profile.type === 'box'}
                             {@const box = sheet.profile}
                             <div class="grid grid-cols-2 gap-3">
                                 {#each plane as Axis[] as axis (axis)}

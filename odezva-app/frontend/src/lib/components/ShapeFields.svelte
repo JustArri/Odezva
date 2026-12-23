@@ -35,6 +35,7 @@
         shape,
         unit,
         space = false,
+        axes = { x: 'x', z: 'z' },
         commit
     }: {
         /** A shape as the server last reported it. */
@@ -43,6 +44,11 @@
         unit: string;
         /** 3D, where boxes are solids and keep their type. */
         space?: boolean;
+        /**
+         * The names shown for a plane shape's x and z: a sheet's profile,
+         * given in x–z, shows its own plane's axes.
+         */
+        axes?: { x: string; z: string };
         /** Sends the whole new shape; throws with the server's message. */
         commit: (shape: ShapeString) => Promise<unknown>;
     } = $props();
@@ -303,8 +309,8 @@
 {#snippet pointList(infos: VertexExprInfo[], path: string, closed: boolean)}
     <div class="text-muted grid grid-cols-[2rem_1fr_1fr_2rem_2rem] gap-2 text-xs">
         <span>#</span>
-        <span>x ({unit})</span>
-        <span>z ({unit})</span>
+        <span>{axes.x} ({unit})</span>
+        <span>{axes.z} ({unit})</span>
         <span></span>
         <span></span>
     </div>
@@ -352,12 +358,12 @@
                 {/if}
                 {#if point.through}
                     <ExprInput
-                        label="Through x"
+                        label="Through {axes.x}"
                         {unit}
                         info={point.through.x}
                         commit={set(`${at}.through.x`)} />
                     <ExprInput
-                        label="Through z"
+                        label="Through {axes.z}"
                         {unit}
                         info={point.through.z}
                         commit={set(`${at}.through.z`)} />
@@ -437,14 +443,14 @@
 
     {#if shape.type === 'box'}
         <div class="grid grid-cols-2 gap-3">
-            <ExprInput label="x min" {unit} info={shape.min.x!} commit={set('min.x')} />
-            <ExprInput label="x max" {unit} info={shape.max.x!} commit={set('max.x')} />
+            <ExprInput label="{axes.x} min" {unit} info={shape.min.x!} commit={set('min.x')} />
+            <ExprInput label="{axes.x} max" {unit} info={shape.max.x!} commit={set('max.x')} />
             {#if shape.min.y && shape.max.y}
                 <ExprInput label="y min" {unit} info={shape.min.y} commit={set('min.y')} />
                 <ExprInput label="y max" {unit} info={shape.max.y} commit={set('max.y')} />
             {/if}
-            <ExprInput label="z min" {unit} info={shape.min.z!} commit={set('min.z')} />
-            <ExprInput label="z max" {unit} info={shape.max.z!} commit={set('max.z')} />
+            <ExprInput label="{axes.z} min" {unit} info={shape.min.z!} commit={set('min.z')} />
+            <ExprInput label="{axes.z} max" {unit} info={shape.max.z!} commit={set('max.z')} />
         </div>
         <div class="grid gap-1">
             <span class="label flex items-center gap-1">
@@ -462,8 +468,9 @@
                     {:else}
                         <!-- prettier-ignore -->
                         <p>
-                            A bevel's corners are names like <code>x_max·z_max</code>, a side like
-                            <code>x_min</code>
+                            A bevel's corners are names like
+                            <code>{axes.x}_max·{axes.z}_max</code>, a side like
+                            <code>{axes.x}_min</code>
                             for both its corners, or
                             <code>all</code>; separate several by commas.
                         </p>
@@ -629,18 +636,26 @@
         {/if}
     {:else if shape.type === 'circle' || shape.type === 'ellipse' || shape.type === 'ring'}
         <div class="grid grid-cols-2 gap-3">
-            <ExprInput label="Center x" {unit} info={shape.center.x!} commit={set('center.x')} />
-            <ExprInput label="Center z" {unit} info={shape.center.z!} commit={set('center.z')} />
+            <ExprInput
+                label="Center {axes.x}"
+                {unit}
+                info={shape.center.x!}
+                commit={set('center.x')} />
+            <ExprInput
+                label="Center {axes.z}"
+                {unit}
+                info={shape.center.z!}
+                commit={set('center.z')} />
             {#if shape.type === 'circle'}
                 <ExprInput label="Radius" {unit} info={shape.radius} commit={set('radius')} />
             {:else if shape.type === 'ellipse'}
                 <ExprInput
-                    label="Radius along x"
+                    label="Radius along {axes.x}"
                     {unit}
                     info={shape.radii.x}
                     commit={set('radii.x')} />
                 <ExprInput
-                    label="Radius along z"
+                    label="Radius along {axes.z}"
                     {unit}
                     info={shape.radii.z}
                     commit={set('radii.z')} />
