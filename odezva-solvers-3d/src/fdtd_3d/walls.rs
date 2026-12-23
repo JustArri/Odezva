@@ -203,6 +203,21 @@ impl Walls {
             let found = edges.entry(place).or_insert((component, p, weight));
             found.2 = found.2.min(weight);
         }
+        // A free end's node sits mid-way in its dual cell, whose half past
+        // the end would hold the wire's charge as though it went on: its E
+        // edges across the wire take half their weight. Their faces take it
+        // too, as any weight; ε alone halved left them stiffer than the
+        // time step allows, and an end's cell grew without bound.
+        for (beyond, across) in &wires.ends {
+            if held.contains(beyond) || space.places[*beyond] == 0 {
+                continue;
+            }
+            for &(component, index) in across {
+                if let Some(edge) = edges.get_mut(&(component.index() * size + index)) {
+                    edge.2 /= 2.0;
+                }
+            }
+        }
         let mut faces: HashMap<usize, (Component, [usize; 3], f64)> = HashMap::new();
         for &(component, p, weight) in edges.values() {
             let e = component.axis();
@@ -333,20 +348,6 @@ impl Walls {
         for place in wires.edges {
             held.insert(place, space.places[place]);
             space.places[place] = 0;
-        }
-        // A free end's node sits mid-way in its dual cell, whose half past
-        // the end would hold the wire's charge as though it went on: its E
-        // edges across the wire take half the cell's permittivity.
-        for &(beyond, ref across) in &wires.ends {
-            if space.places[beyond] == 0 {
-                continue;
-            }
-            for &(component, index) in across {
-                let entry = *space.entry(component, index);
-                if entry.b != 0.0 {
-                    space.set_entry(component, index, entry.value / 2.0, entry.sigma / 2.0);
-                }
-            }
         }
         // The lenders' E edges: b (H_s − H_n) weighted, merged per edge.
         let mut electric: Vec<Lent> = Vec::new();

@@ -1682,3 +1682,26 @@ the kinds where the current is small or the stretch is not resonant.
 Guarded by `straight_wires_join_wires_along_the_axes`, which judges the
 orders' mean.
 
+## A free wire end that was stiffer than the time step
+
+**Symptom.** A free 150 mm wire along z, radius 0.5 mm, in an open box
+under a plane wave along y, diverged at 8.49 ns at 40 cells per
+wavelength, on its way to −60 dB; the same wire straight ran out. Fed
+by a port, wires along the axes had run out.
+
+**Cause.** A free end's node sits mid-way in its dual cell, so its E
+edges across the wire took half their weighted ε, ε w/2, after the faces
+had taken their μ/w from the edges' whole weight w. Edge and faces then
+held εμ/2: a cell √2 faster than free space, against a time step set by
+free space (and by √w past w = 1). Not the plane wave: without the
+halving, or with the time step 1/√1.2 shorter, the run is stable. A
+port's resistance had damped the end's mode; a free wire under a plane
+wave has only its radiation.
+
+**Fix.** The halving is the edges' weight, w/2, before the faces take
+theirs, so the faces around them take w/2 too, as for any weight: no
+face is stiffer than free space. The resonance barely moves: 0.9199 GHz
+in backscatter, against 0.9202 GHz with the old ends at the shorter
+step. Guarded by `a_free_wire_along_the_axes_holds_under_a_plane_wave`,
+which diverged before.
+

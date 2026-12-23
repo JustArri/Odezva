@@ -205,7 +205,8 @@ GPU too, but not of lossy metal, which it does not support.
 *Built* (phase 5, 2026-12-19), in the 3D FDTD, CPU and GPU: its E edges
 are held, and its first ring of cells takes its capacitance and
 inductance as materials, ε w on the E edges at its nodes (and past a
-free end) and μ/w on the faces they bound, w = 2/ln(Δ/r) (Railton, Paul,
+free end; w/2 across it at the end) and μ/w on the faces they bound,
+each face the least w of its edges, w = 2/ln(Δ/r) (Railton, Paul,
 Craddock and Hilton; until 2026-12-23 Umashankar's weighted faces, which
 grew on staircased wires). A 150 mm dipole resonates at 0.91–0.92 c/2L for radii of
 0.1–1.5 mm, higher the thinner, and within 1 % from 40 to 60 cells per

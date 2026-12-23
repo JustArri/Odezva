@@ -7792,3 +7792,21 @@ fn conformal_walls_converge_at_second_order() {
     assert!(order > 1.7, "order {order} from {errors:?}");
     assert!(errors[2].abs() < 3e-4, "{errors:?}");
 }
+
+#[test]
+fn a_free_wire_along_the_axes_holds_under_a_plane_wave() {
+    // A free end's edges across the wire hold half their weight in ε; with
+    // their faces' μ left whole, that cell was stiffer than the time step
+    // allowed, and this wire diverged at 8.5 ns on its way to −60 dB.
+    let along = backscatter_resonance(&[tilted(0.0, 0.0)], false, 0.0, false);
+    let straight = backscatter_resonance(&[tilted(0.0, 0.0)], true, 0.0, false);
+    eprintln!(
+        "backscatter resonance along the axes {:.4} GHz, straight {:.4} GHz",
+        along / 1e9,
+        straight / 1e9
+    );
+    assert!(
+        (along / straight - 1.0).abs() < 0.025,
+        "{along} against {straight}"
+    );
+}
