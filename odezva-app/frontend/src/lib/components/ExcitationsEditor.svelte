@@ -1,10 +1,7 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import trash from '@iconify-icons/lucide/trash-2';
-    import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import Help from './Help.svelte';
-    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
-    import PaneResizer from './PaneResizer.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
@@ -15,39 +12,19 @@
         Axis,
         ExprInfo,
         ModeString,
-        PointExprInfo,
         System
     } from '$lib/generated/editor/models';
     import { constant } from '$lib/geometry';
-    import {
-        angleText,
-        faceTangents,
-        faces,
-        fieldText,
-        isSpan,
-        modeText,
-        systems,
-        waveFace,
-        waveField
-    } from '$lib/excitations';
+    import { faceTangents, faces, isSpan, systems, waveField } from '$lib/excitations';
     import { extent2d } from '$lib/shapes';
     import { extent3d } from '$lib/solids';
-    import {
-        axesOf,
-        middlePoint,
-        pathEnd,
-        pointText,
-        regionAroundMiddle,
-        regionText
-    } from '$lib/points';
+    import { axesOf, middlePoint, pathEnd, regionAroundMiddle } from '$lib/points';
     import { formatNumber, frequencyScale, frequencyUnits, lengthUnits, unitOf } from '$lib/units';
     import TouchstoneFields from './TouchstoneFields.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
-    import { select, selectedId } from '$lib/selection';
+    import { select } from '$lib/selection';
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
-    import EntityList from './EntityList.svelte';
-    import HideToggle from './HideToggle.svelte';
     import ExprInput from './ExprInput.svelte';
     import Placement from './Placement.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
@@ -55,13 +32,22 @@
     import { peakField } from '$lib/fieldImport';
     import TextCell from './TextCell.svelte';
 
-    let { store }: { store: ProjectStore } = $props();
+    import addIcon from '@iconify-icons/lucide/radio-tower';
+    import plus from '@iconify-icons/lucide/plus';
 
-    const canvas = workspaceCanvas();
+    /**
+     * A part of the excitations' editing, shown in the geometry page: the form of
+     * excitation `id`, or the control that adds one.
+     */
+    let {
+        store,
+        part,
+        id = null
+    }: { store: ProjectStore; part: 'form' | 'add'; id?: number | null } = $props();
 
     const details = $derived(store.details!);
     const excitations = $derived(details.excitations);
-    const excitation = $derived(excitations.find((entry) => entry.id === selectedId()) ?? null);
+    const excitation = $derived(excitations.find((entry) => entry.id === id) ?? null);
     const dimension = $derived(details.domain.dimension);
     const flat = $derived(dimension === 'two');
     const solid = $derived(dimension === 'three');
@@ -176,67 +162,6 @@
             polarization: { angle: '0' },
             amplitude: '1'
         };
-    }
-
-    /** Where a discrete port or a source sits: a point, or an edge in 2D. */
-    function place(position: PointExprInfo, end: PointExprInfo | null | undefined): string {
-        const at = (point: PointExprInfo) => pointText(point, dimension);
-        return end ? `${at(position)} to ${at(end)} ${unit}` : `${at(position)} ${unit}`;
-    }
-
-    function summary(entry: ExcitationInfo): string {
-        const kind = entry.kind;
-        const signal = details.signals.find((s) => s.id === entry.signal)?.name ?? '?';
-        if (kind.type === 'waveguide_port') {
-            const modes = kind.modes.map(modeText);
-            const region = kind.region;
-            const stretch = !region
-                ? ''
-                : isSpan(region)
-                  ? ` from ${region.start.expression} to ${region.end.expression} ${unit}`
-                  : ` over ${faceTangents[kind.face]
-                        .map(
-                            (axis) =>
-                                `${axis} ${region.min[axis]?.expression ?? '?'} to ${region.max[axis]?.expression ?? '?'}`
-                        )
-                        .join(', ')} ${unit}`;
-            return `Waveguide port at ${faces[kind.face]}${stretch}, ${modes.join(' and ')} · ${signal}`;
-        }
-        if (kind.type === 'discrete_port') {
-            const modes = kind.modes.map(modeText);
-            const ohms = kind.impedance
-                ? `${kind.impedance.expression} ${resistance.symbol}`
-                : '50 Ω';
-            return `Discrete port at ${place(kind.position, kind.end)}, ${ohms}, ${modes.join(' and ')} · ${signal}`;
-        }
-        if (kind.type === 'voltage_source' || kind.type === 'current_source') {
-            const amplitude =
-                kind.type === 'voltage_source'
-                    ? `${kind.voltage.expression} ${voltage.symbol}`
-                    : `${kind.current.expression} ${current.symbol}`;
-            return `${typeLabels[kind.type]} at ${place(kind.position, kind.end)}, ${amplitude}, ${angleText(kind.polarization.angle)} · ${signal}`;
-        }
-        if (kind.type === 'field_source') {
-            const along =
-                kind.direction.theta.value.kind === 'value' &&
-                Math.cos((kind.direction.theta.value.value * Math.PI) / 180) < 0
-                    ? '−z'
-                    : '+z';
-            return `Field source at ${pointText(kind.position, dimension)} ${unit}, along ${along}, ${kind.data.e.length} samples · ${signal}`;
-        }
-        if (kind.type === 'current_density') {
-            return `Current density ${regionText(kind.region, dimension)} ${unit}, ${kind.density.expression} A/m², ${angleText(kind.polarization.angle)} · ${signal}`;
-        }
-        const field = waveField(kind);
-        const along = waveFace(kind) === 'z_min' ? '+z' : '−z';
-        const ellipticity = kind.ellipticity?.value;
-        const shape =
-            ellipticity?.kind !== 'value' || ellipticity.value === 0
-                ? ''
-                : Math.abs(ellipticity.value) === 1
-                  ? `, ${ellipticity.value > 0 ? 'right' : 'left'} circular`
-                  : `, elliptical ${ellipticity.value}`;
-        return `Plane wave ${along}${field ? `, ${fieldText(field)}` : ''}${shape} · ${signal}`;
     }
 
     /**
@@ -540,647 +465,243 @@
     {/if}
 {/snippet}
 
-<div class="flex h-full min-h-0">
-    <EntityList
-        title="Excitations"
-        items={excitations}
-        selected={excitation?.id ?? null}
-        select={(id) => select(store.id, 'excitations', id)}
-        {remove}
-        empty="No excitations: runs have nothing to drive them.">
-        {#snippet row(entry)}
-            <div class="group">
-                <div class="flex items-center gap-2">
-                    <span class="truncate">{entry.name}</span>
-                    <span class="ml-auto flex shrink-0">
-                        <HideToggle projectId={store.id} entry="excitations/{entry.id}" />
-                    </span>
+{#snippet form()}
+    {#if excitation}
+        {@const target = excitation}
+        {@const kind = target.kind}
+        <div class="grid max-w-2xl gap-5 p-5">
+            <div class="flex flex-wrap items-end gap-3">
+                <div class="flex min-w-48 flex-1 flex-col gap-1">
+                    <span class="label">Name</span>
+                    <TextCell
+                        boxed
+                        label="Excitation name"
+                        value={target.name}
+                        commit={(name) =>
+                            edits.excitations.update(store, target.id, {
+                                name: name.trim()
+                            })} />
                 </div>
-                <div class="text-muted truncate text-xs">{summary(entry)}</div>
-            </div>
-        {/snippet}
-        {#snippet footer()}
-            <select
-                class="control flex-1"
-                aria-label="Add an excitation"
-                value=""
-                onchange={(event) => {
-                    const type = event.currentTarget.value as ExcitationKindString['type'];
-                    event.currentTarget.value = '';
-                    if (type) void add(type);
-                }}>
-                <option value="" disabled>+ Add…</option>
-                {#each Object.entries(typeLabels) as [value, label] (value)}
-                    <option {value}>{label}</option>
-                {/each}
-            </select>
-        {/snippet}
-    </EntityList>
-
-    <WorkspaceCanvas />
-
-    {#if canvas()}
-        <PaneResizer pane="form" />
-    {/if}
-
-    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
-        {#if excitation}
-            {@const target = excitation}
-            {@const kind = target.kind}
-            <div class="grid max-w-2xl gap-5 p-5">
-                <div class="flex flex-wrap items-end gap-3">
-                    <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">Name</span>
-                        <TextCell
-                            boxed
-                            label="Excitation name"
-                            value={target.name}
-                            commit={(name) =>
-                                edits.excitations.update(store, target.id, {
-                                    name: name.trim()
-                                })} />
-                    </div>
-                    <label class="flex flex-col gap-1">
-                        <span class="label flex items-center gap-1">
-                            Type
-                            <Help title={typeLabels[kind.type]}>{@render typeHelp(kind)}</Help>
-                        </span>
-                        <select
-                            class={select_}
-                            value={kind.type}
-                            onchange={(event) =>
-                                run(() =>
-                                    edits.excitations.update(store, target.id, {
-                                        kind: defaults(
-                                            event.currentTarget
-                                                .value as ExcitationKindString['type']
-                                        )
-                                    })
-                                )}>
-                            {#each Object.entries(typeLabels) as [value, label] (value)}
-                                <option {value}>{label}</option>
-                            {/each}
-                        </select>
-                    </label>
-                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
-                        Delete
-                    </button>
-                </div>
-                {#if error}
-                    <p class="text-danger text-xs">{error}</p>
-                {/if}
-
                 <label class="flex flex-col gap-1">
-                    <span class="label">Signal</span>
+                    <span class="label flex items-center gap-1">
+                        Type
+                        <Help title={typeLabels[kind.type]}>{@render typeHelp(kind)}</Help>
+                    </span>
                     <select
                         class={select_}
-                        value={target.signal}
+                        value={kind.type}
                         onchange={(event) =>
                             run(() =>
                                 edits.excitations.update(store, target.id, {
-                                    signal: Number(event.currentTarget.value)
+                                    kind: defaults(
+                                        event.currentTarget.value as ExcitationKindString['type']
+                                    )
                                 })
                             )}>
-                        {#each details.signals as signal (signal.id)}
-                            <option value={signal.id}>{signal.name}</option>
+                        {#each Object.entries(typeLabels) as [value, label] (value)}
+                            <option {value}>{label}</option>
                         {/each}
                     </select>
                 </label>
+                <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
+                    Delete
+                </button>
+            </div>
+            {#if error}
+                <p class="text-danger text-xs">{error}</p>
+            {/if}
 
-                {#if kind.type === 'waveguide_port' || kind.type === 'discrete_port'}
-                    {#if kind.type === 'waveguide_port'}
-                        <div class="grid grid-cols-2 gap-3">
-                            <label class="flex flex-col gap-1">
-                                <span class="label">Face</span>
-                                <select
-                                    class={select_}
-                                    value={kind.face}
-                                    onchange={(event) =>
-                                        run(() =>
-                                            patchKind(target, ['face'], event.currentTarget.value)
-                                        )}>
-                                    {#each Object.entries(faces) as [value, label] (value)}
-                                        <option {value}>{label}</option>
-                                    {/each}
-                                </select>
-                            </label>
-                            {#if dimension === 'one' || kind.reference_impedance || kind.modes.every((mode) => mode.voltage || mode.current)}
-                                <OptionalExpr
-                                    label="Reference impedance"
-                                    unit={resistance.symbol}
-                                    info={kind.reference_impedance}
-                                    fallback={dimension === 'one'
-                                        ? "The port medium's wave impedance"
-                                        : 'Each mode’s line impedance'}
-                                    initial={formatNumber(50 / resistance.scale)}
-                                    commit={(value) =>
-                                        patchKind(target, ['reference_impedance'], value)} />
-                            {:else}
-                                <div class="flex flex-col gap-1">
-                                    <span class="label flex items-center gap-1">
-                                        Reference impedance
-                                        <Help title="Reference impedance">
-                                            <p>
-                                                Without one, each mode is referred to its unit
-                                                power. Give every mode a voltage path{solid
-                                                    ? ' or current loop'
-                                                    : ''} to refer it to an impedance.
-                                            </p>
-                                        </Help>
-                                    </span>
-                                </div>
-                            {/if}
+            <label class="flex flex-col gap-1">
+                <span class="label">Signal</span>
+                <select
+                    class={select_}
+                    value={target.signal}
+                    onchange={(event) =>
+                        run(() =>
+                            edits.excitations.update(store, target.id, {
+                                signal: Number(event.currentTarget.value)
+                            })
+                        )}>
+                    {#each details.signals as signal (signal.id)}
+                        <option value={signal.id}>{signal.name}</option>
+                    {/each}
+                </select>
+            </label>
+
+            {#if kind.type === 'waveguide_port' || kind.type === 'discrete_port'}
+                {#if kind.type === 'waveguide_port'}
+                    <div class="grid grid-cols-2 gap-3">
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Face</span>
+                            <select
+                                class={select_}
+                                value={kind.face}
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchKind(target, ['face'], event.currentTarget.value)
+                                    )}>
+                                {#each Object.entries(faces) as [value, label] (value)}
+                                    <option {value}>{label}</option>
+                                {/each}
+                            </select>
+                        </label>
+                        {#if dimension === 'one' || kind.reference_impedance || kind.modes.every((mode) => mode.voltage || mode.current)}
                             <OptionalExpr
-                                label="Reference plane"
-                                {unit}
-                                info={kind.reference_plane}
-                                fallback="At the face"
-                                initial="0"
-                                commit={(value) => patchKind(target, ['reference_plane'], value)}>
-                                {#snippet help()}
-                                    <p>
-                                        How far out from the face the S-parameters are referred to,
-                                        as if the line went on: positive outward, negative into the
-                                        domain.
-                                    </p>
-                                    <p>
-                                        Only their phases change{flat || solid
-                                            ? ', by each mode’s own propagation constant'
-                                            : ''}.
-                                    </p>
-                                {/snippet}
-                            </OptionalExpr>
-                        </div>
-                        {#if solid}
-                            <label class="flex items-center gap-2">
-                                <input
-                                    type="checkbox"
-                                    checked={!!kind.direction}
-                                    onchange={(event) =>
-                                        setDirection(target, event.currentTarget.checked)} />
-                                <span>The line crosses the face at a slant</span>
-                                <Help title="A slanted line">
-                                    <p>
-                                        The way the line runs, any length, either sign, up to 60°
-                                        off the face's normal.
-                                    </p>
-                                    <p>
-                                        The port solves its modes across the line, and the reference
-                                        plane lies across it too.
-                                    </p>
-                                </Help>
-                            </label>
-                            {#if kind.direction}
-                                {@const direction = kind.direction}
-                                <div class="grid grid-cols-3 gap-3">
-                                    {#each ['x', 'y', 'z'] as const as axis (axis)}
-                                        <ExprInput
-                                            label="Along {axis}"
-                                            info={direction[axis]}
-                                            commit={(value) =>
-                                                patchKind(target, ['direction', axis], value)} />
-                                    {/each}
-                                </div>
-                            {/if}
-                        {/if}
-                        {#if flat}
-                            {@const axis =
-                                kind.face === 'z_min' || kind.face === 'z_max' ? 'x' : 'z'}
-                            <label class="flex items-center gap-2">
-                                <input
-                                    type="checkbox"
-                                    checked={!kind.region}
-                                    onchange={(event) =>
-                                        setRegion(target, !event.currentTarget.checked)} />
-                                <span>The whole face</span>
-                                <Help title="Part of the face">
-                                    <p>
-                                        Unchecked, the port takes a stretch of its face, with
-                                        electric walls at its ends: its modes should have died out
-                                        before them.
-                                    </p>
-                                    <p>
-                                        Ports on one face may not overlap; the rest of the face
-                                        stays open.
-                                    </p>
-                                </Help>
-                            </label>
-                            {#if kind.region && isSpan(kind.region)}
-                                {@const region = kind.region}
-                                <div class="grid grid-cols-2 gap-3">
-                                    <ExprInput
-                                        label="From {axis}"
-                                        {unit}
-                                        info={region.start}
-                                        commit={(value) =>
-                                            patchKind(target, ['region', 'start'], value)} />
-                                    <ExprInput
-                                        label="To {axis}"
-                                        {unit}
-                                        info={region.end}
-                                        commit={(value) =>
-                                            patchKind(target, ['region', 'end'], value)} />
-                                </div>
-                            {/if}
-                        {:else if solid}
-                            <label class="flex items-center gap-2">
-                                <input
-                                    type="checkbox"
-                                    checked={!kind.region}
-                                    onchange={(event) =>
-                                        setRegion(target, !event.currentTarget.checked)} />
-                                <span>The whole face</span>
-                                <Help title="Part of the face">
-                                    <p>
-                                        Unchecked, the port takes a rectangle of its face, with
-                                        electric walls around it: its modes should have died out
-                                        before them.
-                                    </p>
-                                    <p>
-                                        Ports on one face may not overlap; the rest of the face
-                                        stays open.
-                                    </p>
-                                </Help>
-                            </label>
-                            {#if kind.region && !isSpan(kind.region)}
-                                {@const region = kind.region}
-                                <div class="grid grid-cols-2 gap-3">
-                                    {#each faceTangents[kind.face] as axis (axis)}
-                                        {#each ['min', 'max'] as const as side (side)}
-                                            {#if region[side][axis]}
-                                                <ExprInput
-                                                    label="{side === 'min' ? 'From' : 'To'} {axis}"
-                                                    {unit}
-                                                    info={region[side][axis]!}
-                                                    commit={(value) =>
-                                                        patchKind(
-                                                            target,
-                                                            ['region', side, axis],
-                                                            value
-                                                        )} />
-                                            {/if}
-                                        {/each}
-                                    {/each}
-                                </div>
-                            {/if}
-                        {/if}
-                    {:else}
-                        <Placement
-                            {dimension}
-                            {unit}
-                            position={kind.position}
-                            end={kind.end}
-                            commitPosition={(value) => patchKind(target, ['position'], value)}
-                            commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)}
-                            parent={target.parent}
-                            gap={target.gap}
-                            commitPlacing={(placing) =>
-                                edits.excitations.update(store, target.id, placing)} />
-                        <div class="grid grid-cols-2 gap-3">
-                            <OptionalExpr
-                                label="Impedance"
+                                label="Reference impedance"
                                 unit={resistance.symbol}
-                                info={kind.impedance}
-                                fallback="50 Ω"
+                                info={kind.reference_impedance}
+                                fallback={dimension === 'one'
+                                    ? "The port medium's wave impedance"
+                                    : 'Each mode’s line impedance'}
                                 initial={formatNumber(50 / resistance.scale)}
-                                commit={(value) => patchKind(target, ['impedance'], value)} />
-                        </div>
-                        {@const load = kind.load?.circuit}
-                        <section class="grid gap-2">
-                            <div class="flex items-center gap-3">
-                                <h3 class="font-semibold">Load</h3>
-                                <Help title="Load">
-                                    <p>
-                                        The device the port feeds, such as a chip, whose impedance
-                                        changes with frequency: 15 Ω in series with 1.3 pF is about
-                                        15 − j141 Ω at 866 MHz.
-                                    </p>
-                                    <p>
-                                        The run drives through the port's impedance. S-parameter
-                                        views and goals are then referred to the load as power
-                                        waves, zero at the conjugate match, which for a linear
-                                        structure is what driving through the load would give.
-                                    </p>
-                                    <p>
-                                        A Touchstone block is the device's measured or simulated
-                                        one-port, fitted as an element's is.
-                                    </p>
-                                </Help>
-                                <select
-                                    class="control w-52"
-                                    aria-label="Load of {target.name}"
-                                    value={pendingBlock === target.id
-                                        ? 'touchstone'
-                                        : load?.type === 'rlc'
-                                          ? load.topology
-                                          : (load?.type ?? 'none')}
-                                    disabled={load != null &&
-                                        load.type !== 'rlc' &&
-                                        load.type !== 'touchstone'}
-                                    onchange={(event) => {
-                                        const topology = event.currentTarget.value;
-                                        if (topology === 'touchstone') {
-                                            pendingBlock = target.id;
-                                            return;
-                                        }
-                                        pendingBlock = null;
-                                        const circuit =
-                                            load?.type === 'rlc'
-                                                ? toSource(load)
-                                                : { resistance: '15', capacitance: '1' };
-                                        patchKind(
-                                            target,
-                                            ['load'],
-                                            topology === 'none'
-                                                ? undefined
-                                                : { circuit: { ...circuit, type: 'rlc', topology } }
-                                        );
-                                    }}>
-                                    <option value="none">None</option>
-                                    <option value="series">Series R, L and C</option>
-                                    <option value="parallel">Parallel R, L and C</option>
-                                    <option value="touchstone">Touchstone block</option>
-                                    {#if load != null && load.type !== 'rlc' && load.type !== 'touchstone'}
-                                        <option value={load.type}>{load.type}</option>
-                                    {/if}
-                                </select>
-                            </div>
-                            {#if load?.type === 'rlc'}
-                                <div class="grid grid-cols-3 gap-3">
-                                    {#each [['resistance', 'R', resistance], ['inductance', 'L', inductance], ['capacitance', 'C', capacitance]] as const as [field, letter, quantity] (field)}
-                                        <OptionalExpr
-                                            label={letter}
-                                            unit={quantity.symbol}
-                                            info={load[field]}
-                                            fallback={load.topology === 'series' ? 'short' : 'open'}
-                                            initial="1"
-                                            commit={(value) =>
-                                                patchKind(
-                                                    target,
-                                                    ['load', 'circuit', field],
-                                                    value
-                                                )} />
-                                    {/each}
-                                </div>
-                            {:else if load?.type === 'touchstone' || pendingBlock === target.id}
-                                <TouchstoneFields
-                                    block={load?.type === 'touchstone' ? load : null}
-                                    {frequency}
-                                    waiting="The load stays as it is until a file is loaded."
-                                    commit={(circuit) =>
-                                        run(async () => {
-                                            await patchKind(target, ['load'], { circuit });
-                                            pendingBlock = null;
-                                        })} />
-                            {/if}
-                        </section>
-                    {/if}
-                    <section class="grid gap-2">
-                        <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-1.5">
-                                <h3 class="font-semibold">Modes</h3>
-                                {#if kind.type === 'waveguide_port' && (flat || solid)}
-                                    <Help title="Line impedance of a mode">
+                                commit={(value) =>
+                                    patchKind(target, ['reference_impedance'], value)} />
+                        {:else}
+                            <div class="flex flex-col gap-1">
+                                <span class="label flex items-center gap-1">
+                                    Reference impedance
+                                    <Help title="Reference impedance">
                                         <p>
-                                            A voltage path{solid ? ', a current loop or both' : ''} give
-                                            a mode its line impedance at each frequency{flat
-                                                ? ', for 1 m of y'
-                                                : ''}:
-                                        </p>
-                                        <ul>
-                                            <li>
-                                                <code>|V|²/2P</code>
-                                                from a path
-                                            </li>
-                                            {#if solid}
-                                                <li>
-                                                    <code>2P/|I|²</code>
-                                                    from a loop
-                                                </li>
-                                                <li>
-                                                    <code>V/I</code>
-                                                    from both
-                                                </li>
-                                            {/if}
-                                        </ul>
-                                        <p>
-                                            Its S-parameters are then referred to it, or to the
-                                            reference impedance.
-                                        </p>
-                                        <p>
-                                            Run the path from the signal conductor to ground: it
-                                            fixes the mode’s sign.{solid
-                                                ? ' The loop goes around the signal conductor; its current flows into the domain.'
-                                                : ''}
+                                            Without one, each mode is referred to its unit power.
+                                            Give every mode a voltage path{solid
+                                                ? ' or current loop'
+                                                : ''} to refer it to an impedance.
                                         </p>
                                     </Help>
-                                {/if}
+                                </span>
                             </div>
-                            <button
-                                type="button"
-                                class="btn btn-secondary btn-sm"
-                                onclick={() => addMode(target)}>
-                                + Mode
-                            </button>
-                        </div>
-                        {#each kind.modes as mode, index (index)}
-                            <div class="flex items-end gap-3">
-                                <span class="text-muted w-16 pb-2">Mode {index + 1}</span>
-                                {#if solid && kind.type === 'waveguide_port'}
-                                    <label class="flex w-32 flex-col gap-1">
-                                        <span class="label">Kind</span>
-                                        <select
-                                            class={select_}
-                                            value={mode.type}
-                                            onchange={(event) =>
-                                                run(() =>
+                        {/if}
+                        <OptionalExpr
+                            label="Reference plane"
+                            {unit}
+                            info={kind.reference_plane}
+                            fallback="At the face"
+                            initial="0"
+                            commit={(value) => patchKind(target, ['reference_plane'], value)}>
+                            {#snippet help()}
+                                <p>
+                                    How far out from the face the S-parameters are referred to, as
+                                    if the line went on: positive outward, negative into the domain.
+                                </p>
+                                <p>
+                                    Only their phases change{flat || solid
+                                        ? ', by each mode’s own propagation constant'
+                                        : ''}.
+                                </p>
+                            {/snippet}
+                        </OptionalExpr>
+                    </div>
+                    {#if solid}
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={!!kind.direction}
+                                onchange={(event) =>
+                                    setDirection(target, event.currentTarget.checked)} />
+                            <span>The line crosses the face at a slant</span>
+                            <Help title="A slanted line">
+                                <p>
+                                    The way the line runs, any length, either sign, up to 60° off
+                                    the face's normal.
+                                </p>
+                                <p>
+                                    The port solves its modes across the line, and the reference
+                                    plane lies across it too.
+                                </p>
+                            </Help>
+                        </label>
+                        {#if kind.direction}
+                            {@const direction = kind.direction}
+                            <div class="grid grid-cols-3 gap-3">
+                                {#each ['x', 'y', 'z'] as const as axis (axis)}
+                                    <ExprInput
+                                        label="Along {axis}"
+                                        info={direction[axis]}
+                                        commit={(value) =>
+                                            patchKind(target, ['direction', axis], value)} />
+                                {/each}
+                            </div>
+                        {/if}
+                    {/if}
+                    {#if flat}
+                        {@const axis = kind.face === 'z_min' || kind.face === 'z_max' ? 'x' : 'z'}
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={!kind.region}
+                                onchange={(event) =>
+                                    setRegion(target, !event.currentTarget.checked)} />
+                            <span>The whole face</span>
+                            <Help title="Part of the face">
+                                <p>
+                                    Unchecked, the port takes a stretch of its face, with electric
+                                    walls at its ends: its modes should have died out before them.
+                                </p>
+                                <p>
+                                    Ports on one face may not overlap; the rest of the face stays
+                                    open.
+                                </p>
+                            </Help>
+                        </label>
+                        {#if kind.region && isSpan(kind.region)}
+                            {@const region = kind.region}
+                            <div class="grid grid-cols-2 gap-3">
+                                <ExprInput
+                                    label="From {axis}"
+                                    {unit}
+                                    info={region.start}
+                                    commit={(value) =>
+                                        patchKind(target, ['region', 'start'], value)} />
+                                <ExprInput
+                                    label="To {axis}"
+                                    {unit}
+                                    info={region.end}
+                                    commit={(value) =>
+                                        patchKind(target, ['region', 'end'], value)} />
+                            </div>
+                        {/if}
+                    {:else if solid}
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={!kind.region}
+                                onchange={(event) =>
+                                    setRegion(target, !event.currentTarget.checked)} />
+                            <span>The whole face</span>
+                            <Help title="Part of the face">
+                                <p>
+                                    Unchecked, the port takes a rectangle of its face, with electric
+                                    walls around it: its modes should have died out before them.
+                                </p>
+                                <p>
+                                    Ports on one face may not overlap; the rest of the face stays
+                                    open.
+                                </p>
+                            </Help>
+                        </label>
+                        {#if kind.region && !isSpan(kind.region)}
+                            {@const region = kind.region}
+                            <div class="grid grid-cols-2 gap-3">
+                                {#each faceTangents[kind.face] as axis (axis)}
+                                    {#each ['min', 'max'] as const as side (side)}
+                                        {#if region[side][axis]}
+                                            <ExprInput
+                                                label="{side === 'min' ? 'From' : 'To'} {axis}"
+                                                {unit}
+                                                info={region[side][axis]!}
+                                                commit={(value) =>
                                                     patchKind(
                                                         target,
-                                                        ['modes', String(index)],
-                                                        event.currentTarget.value === 'tem'
-                                                            ? tem('0')
-                                                            : eigenmode(1)
-                                                    )
-                                                )}>
-                                            <option value="eigenmode">Eigenmode</option>
-                                            <option value="tem">TEM</option>
-                                        </select>
-                                    </label>
-                                {/if}
-                                {#if mode.type === 'tem'}
-                                    <div class="flex-1">
-                                        <ExprInput
-                                            label="TEM, polarization angle"
-                                            unit="°"
-                                            info={mode.polarization.angle}
-                                            commit={(value) =>
-                                                patchKind(
-                                                    target,
-                                                    [
-                                                        'modes',
-                                                        String(index),
-                                                        'polarization',
-                                                        'angle'
-                                                    ],
-                                                    value
-                                                )} />
-                                    </div>
-                                {:else}
-                                    {#if flat}
-                                        <label class="flex flex-1 flex-col gap-1">
-                                            <span class="label">System</span>
-                                            <select
-                                                class={select_}
-                                                value={mode.system}
-                                                onchange={(event) =>
-                                                    run(() =>
-                                                        patchKind(
-                                                            target,
-                                                            ['modes', String(index), 'system'],
-                                                            event.currentTarget.value
-                                                        )
-                                                    )}>
-                                                {#each Object.entries(systems) as [value, label] (value)}
-                                                    <option {value}>{label}</option>
-                                                {/each}
-                                            </select>
-                                        </label>
-                                    {:else}
-                                        <span class="flex-1"></span>
-                                    {/if}
-                                    <label class="flex w-28 flex-col gap-1">
-                                        <span class="label">Number</span>
-                                        <input
-                                            class="control tabular-nums"
-                                            type="number"
-                                            min="1"
-                                            step="1"
-                                            value={mode.number}
-                                            onchange={(event) => {
-                                                const number = Math.round(
-                                                    Number(event.currentTarget.value)
-                                                );
-                                                if (number >= 1)
-                                                    void run(() =>
-                                                        patchKind(
-                                                            target,
-                                                            ['modes', String(index), 'number'],
-                                                            number
-                                                        )
-                                                    );
-                                            }} />
-                                    </label>
-                                {/if}
-                                <button
-                                    type="button"
-                                    aria-label="Remove mode"
-                                    class="text-danger hover:bg-danger-soft rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
-                                    disabled={kind.modes.length === 1}
-                                    title={kind.modes.length === 1
-                                        ? 'A port needs at least one mode'
-                                        : undefined}
-                                    onclick={() => removeMode(target, index)}>
-                                    <Icon icon={trash} class="size-4" />
-                                </button>
-                            </div>
-                            {#if kind.type === 'waveguide_port' && (flat || solid)}
-                                {@const pathless =
-                                    flat && mode.type === 'eigenmode' && mode.system === 'te_y'}
-                                <div class="ml-19 grid gap-2">
-                                    <label class="flex items-center gap-2">
-                                        <input
-                                            type="checkbox"
-                                            checked={!!mode.voltage}
-                                            disabled={pathless && !mode.voltage}
-                                            onchange={(event) =>
-                                                setVoltage(
-                                                    target,
-                                                    index,
-                                                    event.currentTarget.checked
-                                                )} />
-                                        <span>
-                                            Voltage path{pathless
-                                                ? ': none for E along y, which has no voltage in the plane'
-                                                : ''}
-                                        </span>
-                                    </label>
-                                    {#if mode.voltage}
-                                        {@const path = mode.voltage}
-                                        <div class="grid grid-cols-2 gap-3">
-                                            {#each ['position', 'end'] as const as end (end)}
-                                                {#each faceRanges(target) as { axis } (axis)}
-                                                    {#if path[end][axis]}
-                                                        <ExprInput
-                                                            label="{end === 'position'
-                                                                ? 'From'
-                                                                : 'To'} {axis}"
-                                                            {unit}
-                                                            info={path[end][axis]!}
-                                                            commit={(value) =>
-                                                                patchKind(
-                                                                    target,
-                                                                    [
-                                                                        'modes',
-                                                                        String(index),
-                                                                        'voltage',
-                                                                        end,
-                                                                        axis
-                                                                    ],
-                                                                    value
-                                                                )} />
-                                                    {/if}
-                                                {/each}
-                                            {/each}
-                                        </div>
-                                    {/if}
-                                    {#if solid}
-                                        <label class="flex items-center gap-2">
-                                            <input
-                                                type="checkbox"
-                                                checked={!!mode.current}
-                                                onchange={(event) =>
-                                                    setCurrent(
-                                                        target,
-                                                        index,
-                                                        event.currentTarget.checked
+                                                        ['region', side, axis],
+                                                        value
                                                     )} />
-                                            <span>Current loop</span>
-                                        </label>
-                                        {#if mode.current}
-                                            {@const loop = mode.current}
-                                            <div class="grid grid-cols-2 gap-3">
-                                                {#each faceRanges(target) as { axis } (axis)}
-                                                    {#each ['min', 'max'] as const as side (side)}
-                                                        {#if loop[side][axis]}
-                                                            <ExprInput
-                                                                label="{side === 'min'
-                                                                    ? 'From'
-                                                                    : 'To'} {axis}"
-                                                                {unit}
-                                                                info={loop[side][axis]!}
-                                                                commit={(value) =>
-                                                                    patchKind(
-                                                                        target,
-                                                                        [
-                                                                            'modes',
-                                                                            String(index),
-                                                                            'current',
-                                                                            side,
-                                                                            axis
-                                                                        ],
-                                                                        value
-                                                                    )} />
-                                                        {/if}
-                                                    {/each}
-                                                {/each}
-                                            </div>
                                         {/if}
-                                    {/if}
-                                </div>
-                            {/if}
-                        {/each}
-                    </section>
-                {:else if kind.type === 'voltage_source' || kind.type === 'current_source'}
+                                    {/each}
+                                {/each}
+                            </div>
+                        {/if}
+                    {/if}
+                {:else}
                     <Placement
                         {dimension}
                         {unit}
@@ -1193,168 +714,533 @@
                         commitPlacing={(placing) =>
                             edits.excitations.update(store, target.id, placing)} />
                     <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="Polarization angle"
-                            unit="°"
-                            info={kind.polarization.angle}
-                            commit={(value) =>
-                                patchKind(target, ['polarization', 'angle'], value)} />
-                        <ExprInput
-                            label="Pitch"
-                            {unit}
-                            info={kind.pitch}
-                            commit={(value) => patchKind(target, ['pitch'], value)} />
-                        {#if kind.type === 'voltage_source'}
-                            <ExprInput
-                                label="Voltage"
-                                unit={voltage.symbol}
-                                info={kind.voltage}
-                                commit={(value) => patchKind(target, ['voltage'], value)} />
-                        {:else}
-                            <ExprInput
-                                label="Current"
-                                unit={current.symbol}
-                                info={kind.current}
-                                commit={(value) => patchKind(target, ['current'], value)} />
-                        {/if}
+                        <OptionalExpr
+                            label="Impedance"
+                            unit={resistance.symbol}
+                            info={kind.impedance}
+                            fallback="50 Ω"
+                            initial={formatNumber(50 / resistance.scale)}
+                            commit={(value) => patchKind(target, ['impedance'], value)} />
                     </div>
-                {:else if kind.type === 'field_source'}
-                    {@const data = kind.data}
-                    {@const seconds = unitOf(details.units, 'time')}
-                    <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
+                    {@const load = kind.load?.circuit}
+                    <section class="grid gap-2">
+                        <div class="flex items-center gap-3">
+                            <h3 class="font-semibold">Load</h3>
+                            <Help title="Load">
+                                <p>
+                                    The device the port feeds, such as a chip, whose impedance
+                                    changes with frequency: 15 Ω in series with 1.3 pF is about 15 −
+                                    j141 Ω at 866 MHz.
+                                </p>
+                                <p>
+                                    The run drives through the port's impedance. S-parameter views
+                                    and goals are then referred to the load as power waves, zero at
+                                    the conjugate match, which for a linear structure is what
+                                    driving through the load would give.
+                                </p>
+                                <p>
+                                    A Touchstone block is the device's measured or simulated
+                                    one-port, fitted as an element's is.
+                                </p>
+                            </Help>
+                            <select
+                                class="control w-52"
+                                aria-label="Load of {target.name}"
+                                value={pendingBlock === target.id
+                                    ? 'touchstone'
+                                    : load?.type === 'rlc'
+                                      ? load.topology
+                                      : (load?.type ?? 'none')}
+                                disabled={load != null &&
+                                    load.type !== 'rlc' &&
+                                    load.type !== 'touchstone'}
+                                onchange={(event) => {
+                                    const topology = event.currentTarget.value;
+                                    if (topology === 'touchstone') {
+                                        pendingBlock = target.id;
+                                        return;
+                                    }
+                                    pendingBlock = null;
+                                    const circuit =
+                                        load?.type === 'rlc'
+                                            ? toSource(load)
+                                            : { resistance: '15', capacitance: '1' };
+                                    patchKind(
+                                        target,
+                                        ['load'],
+                                        topology === 'none'
+                                            ? undefined
+                                            : { circuit: { ...circuit, type: 'rlc', topology } }
+                                    );
+                                }}>
+                                <option value="none">None</option>
+                                <option value="series">Series R, L and C</option>
+                                <option value="parallel">Parallel R, L and C</option>
+                                <option value="touchstone">Touchstone block</option>
+                                {#if load != null && load.type !== 'rlc' && load.type !== 'touchstone'}
+                                    <option value={load.type}>{load.type}</option>
+                                {/if}
+                            </select>
+                        </div>
+                        {#if load?.type === 'rlc'}
+                            <div class="grid grid-cols-3 gap-3">
+                                {#each [['resistance', 'R', resistance], ['inductance', 'L', inductance], ['capacitance', 'C', capacitance]] as const as [field, letter, quantity] (field)}
+                                    <OptionalExpr
+                                        label={letter}
+                                        unit={quantity.symbol}
+                                        info={load[field]}
+                                        fallback={load.topology === 'series' ? 'short' : 'open'}
+                                        initial="1"
+                                        commit={(value) =>
+                                            patchKind(target, ['load', 'circuit', field], value)} />
+                                {/each}
+                            </div>
+                        {:else if load?.type === 'touchstone' || pendingBlock === target.id}
+                            <TouchstoneFields
+                                block={load?.type === 'touchstone' ? load : null}
+                                {frequency}
+                                waiting="The load stays as it is until a file is loaded."
+                                commit={(circuit) =>
+                                    run(async () => {
+                                        await patchKind(target, ['load'], { circuit });
+                                        pendingBlock = null;
+                                    })} />
+                        {/if}
+                    </section>
+                {/if}
+                <section class="grid gap-2">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-1.5">
+                            <h3 class="font-semibold">Modes</h3>
+                            {#if kind.type === 'waveguide_port' && (flat || solid)}
+                                <Help title="Line impedance of a mode">
+                                    <p>
+                                        A voltage path{solid ? ', a current loop or both' : ''} give
+                                        a mode its line impedance at each frequency{flat
+                                            ? ', for 1 m of y'
+                                            : ''}:
+                                    </p>
+                                    <ul>
+                                        <li>
+                                            <code>|V|²/2P</code>
+                                            from a path
+                                        </li>
+                                        {#if solid}
+                                            <li>
+                                                <code>2P/|I|²</code>
+                                                from a loop
+                                            </li>
+                                            <li>
+                                                <code>V/I</code>
+                                                from both
+                                            </li>
+                                        {/if}
+                                    </ul>
+                                    <p>
+                                        Its S-parameters are then referred to it, or to the
+                                        reference impedance.
+                                    </p>
+                                    <p>
+                                        Run the path from the signal conductor to ground: it fixes
+                                        the mode’s sign.{solid
+                                            ? ' The loop goes around the signal conductor; its current flows into the domain.'
+                                            : ''}
+                                    </p>
+                                </Help>
+                            {/if}
+                        </div>
+                        <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            onclick={() => addMode(target)}>
+                            + Mode
+                        </button>
+                    </div>
+                    {#each kind.modes as mode, index (index)}
+                        <div class="flex items-end gap-3">
+                            <span class="text-muted w-16 pb-2">Mode {index + 1}</span>
+                            {#if solid && kind.type === 'waveguide_port'}
+                                <label class="flex w-32 flex-col gap-1">
+                                    <span class="label">Kind</span>
+                                    <select
+                                        class={select_}
+                                        value={mode.type}
+                                        onchange={(event) =>
+                                            run(() =>
+                                                patchKind(
+                                                    target,
+                                                    ['modes', String(index)],
+                                                    event.currentTarget.value === 'tem'
+                                                        ? tem('0')
+                                                        : eigenmode(1)
+                                                )
+                                            )}>
+                                        <option value="eigenmode">Eigenmode</option>
+                                        <option value="tem">TEM</option>
+                                    </select>
+                                </label>
+                            {/if}
+                            {#if mode.type === 'tem'}
+                                <div class="flex-1">
+                                    <ExprInput
+                                        label="TEM, polarization angle"
+                                        unit="°"
+                                        info={mode.polarization.angle}
+                                        commit={(value) =>
+                                            patchKind(
+                                                target,
+                                                ['modes', String(index), 'polarization', 'angle'],
+                                                value
+                                            )} />
+                                </div>
+                            {:else}
+                                {#if flat}
+                                    <label class="flex flex-1 flex-col gap-1">
+                                        <span class="label">System</span>
+                                        <select
+                                            class={select_}
+                                            value={mode.system}
+                                            onchange={(event) =>
+                                                run(() =>
+                                                    patchKind(
+                                                        target,
+                                                        ['modes', String(index), 'system'],
+                                                        event.currentTarget.value
+                                                    )
+                                                )}>
+                                            {#each Object.entries(systems) as [value, label] (value)}
+                                                <option {value}>{label}</option>
+                                            {/each}
+                                        </select>
+                                    </label>
+                                {:else}
+                                    <span class="flex-1"></span>
+                                {/if}
+                                <label class="flex w-28 flex-col gap-1">
+                                    <span class="label">Number</span>
+                                    <input
+                                        class="control tabular-nums"
+                                        type="number"
+                                        min="1"
+                                        step="1"
+                                        value={mode.number}
+                                        onchange={(event) => {
+                                            const number = Math.round(
+                                                Number(event.currentTarget.value)
+                                            );
+                                            if (number >= 1)
+                                                void run(() =>
+                                                    patchKind(
+                                                        target,
+                                                        ['modes', String(index), 'number'],
+                                                        number
+                                                    )
+                                                );
+                                        }} />
+                                </label>
+                            {/if}
+                            <button
+                                type="button"
+                                aria-label="Remove mode"
+                                class="text-danger hover:bg-danger-soft rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
+                                disabled={kind.modes.length === 1}
+                                title={kind.modes.length === 1
+                                    ? 'A port needs at least one mode'
+                                    : undefined}
+                                onclick={() => removeMode(target, index)}>
+                                <Icon icon={trash} class="size-4" />
+                            </button>
+                        </div>
+                        {#if kind.type === 'waveguide_port' && (flat || solid)}
+                            {@const pathless =
+                                flat && mode.type === 'eigenmode' && mode.system === 'te_y'}
+                            <div class="ml-19 grid gap-2">
+                                <label class="flex items-center gap-2">
+                                    <input
+                                        type="checkbox"
+                                        checked={!!mode.voltage}
+                                        disabled={pathless && !mode.voltage}
+                                        onchange={(event) =>
+                                            setVoltage(
+                                                target,
+                                                index,
+                                                event.currentTarget.checked
+                                            )} />
+                                    <span>
+                                        Voltage path{pathless
+                                            ? ': none for E along y, which has no voltage in the plane'
+                                            : ''}
+                                    </span>
+                                </label>
+                                {#if mode.voltage}
+                                    {@const path = mode.voltage}
+                                    <div class="grid grid-cols-2 gap-3">
+                                        {#each ['position', 'end'] as const as end (end)}
+                                            {#each faceRanges(target) as { axis } (axis)}
+                                                {#if path[end][axis]}
+                                                    <ExprInput
+                                                        label="{end === 'position'
+                                                            ? 'From'
+                                                            : 'To'} {axis}"
+                                                        {unit}
+                                                        info={path[end][axis]!}
+                                                        commit={(value) =>
+                                                            patchKind(
+                                                                target,
+                                                                [
+                                                                    'modes',
+                                                                    String(index),
+                                                                    'voltage',
+                                                                    end,
+                                                                    axis
+                                                                ],
+                                                                value
+                                                            )} />
+                                                {/if}
+                                            {/each}
+                                        {/each}
+                                    </div>
+                                {/if}
+                                {#if solid}
+                                    <label class="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={!!mode.current}
+                                            onchange={(event) =>
+                                                setCurrent(
+                                                    target,
+                                                    index,
+                                                    event.currentTarget.checked
+                                                )} />
+                                        <span>Current loop</span>
+                                    </label>
+                                    {#if mode.current}
+                                        {@const loop = mode.current}
+                                        <div class="grid grid-cols-2 gap-3">
+                                            {#each faceRanges(target) as { axis } (axis)}
+                                                {#each ['min', 'max'] as const as side (side)}
+                                                    {#if loop[side][axis]}
+                                                        <ExprInput
+                                                            label="{side === 'min'
+                                                                ? 'From'
+                                                                : 'To'} {axis}"
+                                                            {unit}
+                                                            info={loop[side][axis]!}
+                                                            commit={(value) =>
+                                                                patchKind(
+                                                                    target,
+                                                                    [
+                                                                        'modes',
+                                                                        String(index),
+                                                                        'current',
+                                                                        side,
+                                                                        axis
+                                                                    ],
+                                                                    value
+                                                                )} />
+                                                    {/if}
+                                                {/each}
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                {/if}
+                            </div>
+                        {/if}
+                    {/each}
+                </section>
+            {:else if kind.type === 'voltage_source' || kind.type === 'current_source'}
+                <Placement
+                    {dimension}
+                    {unit}
+                    position={kind.position}
+                    end={kind.end}
+                    commitPosition={(value) => patchKind(target, ['position'], value)}
+                    commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)}
+                    parent={target.parent}
+                    gap={target.gap}
+                    commitPlacing={(placing) =>
+                        edits.excitations.update(store, target.id, placing)} />
+                <div class="grid grid-cols-2 gap-3">
+                    <ExprInput
+                        label="Polarization angle"
+                        unit="°"
+                        info={kind.polarization.angle}
+                        commit={(value) => patchKind(target, ['polarization', 'angle'], value)} />
+                    <ExprInput
+                        label="Pitch"
+                        {unit}
+                        info={kind.pitch}
+                        commit={(value) => patchKind(target, ['pitch'], value)} />
+                    {#if kind.type === 'voltage_source'}
+                        <ExprInput
+                            label="Voltage"
+                            unit={voltage.symbol}
+                            info={kind.voltage}
+                            commit={(value) => patchKind(target, ['voltage'], value)} />
+                    {:else}
+                        <ExprInput
+                            label="Current"
+                            unit={current.symbol}
+                            info={kind.current}
+                            commit={(value) => patchKind(target, ['current'], value)} />
+                    {/if}
+                </div>
+            {:else if kind.type === 'field_source'}
+                {@const data = kind.data}
+                {@const seconds = unitOf(details.units, 'time')}
+                <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
+                    {#each axes as axis (axis)}
+                        <ExprInput
+                            label={axis}
+                            {unit}
+                            info={kind.position[axis]!}
+                            commit={(value) => patchKind(target, ['position', axis], value)} />
+                    {/each}
+                    <label class="grid gap-1">
+                        <span class="label">Launches along</span>
+                        <select
+                            class="control"
+                            value={kind.direction.theta.value.kind === 'value' &&
+                            Math.cos((kind.direction.theta.value.value * Math.PI) / 180) < 0
+                                ? '180'
+                                : '0'}
+                            onchange={(event) =>
+                                run(() =>
+                                    patchKind(
+                                        target,
+                                        ['direction', 'theta'],
+                                        event.currentTarget.value
+                                    )
+                                )}>
+                            <option value="0">+z</option>
+                            <option value="180">−z</option>
+                        </select>
+                    </label>
+                </div>
+                <p>
+                    {data.e.length} samples every {formatNumber(data.step / seconds.scale)}
+                    {seconds.symbol} from {formatNumber(data.start / seconds.scale)}
+                    {seconds.symbol}; |E| peaks at {formatNumber(peakField(data))} V/m.
+                </p>
+                <FieldImport
+                    {store}
+                    z={kind.position.z?.value.kind === 'value' ? kind.position.z.value.value : null}
+                    commit={(imported) => run(() => patchKind(target, ['data'], imported))} />
+            {:else if kind.type === 'current_density'}
+                {@const region = kind.region}
+                <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
+                    {#each ['min', 'max'] as const as side (side)}
                         {#each axes as axis (axis)}
                             <ExprInput
-                                label={axis}
+                                label="{side === 'min' ? 'From' : 'To'} {axis}"
                                 {unit}
-                                info={kind.position[axis]!}
-                                commit={(value) => patchKind(target, ['position', axis], value)} />
-                        {/each}
-                        <label class="grid gap-1">
-                            <span class="label">Launches along</span>
-                            <select
-                                class="control"
-                                value={kind.direction.theta.value.kind === 'value' &&
-                                Math.cos((kind.direction.theta.value.value * Math.PI) / 180) < 0
-                                    ? '180'
-                                    : '0'}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(
-                                            target,
-                                            ['direction', 'theta'],
-                                            event.currentTarget.value
-                                        )
-                                    )}>
-                                <option value="0">+z</option>
-                                <option value="180">−z</option>
-                            </select>
-                        </label>
-                    </div>
-                    <p>
-                        {data.e.length} samples every {formatNumber(data.step / seconds.scale)}
-                        {seconds.symbol} from {formatNumber(data.start / seconds.scale)}
-                        {seconds.symbol}; |E| peaks at {formatNumber(peakField(data))} V/m.
-                    </p>
-                    <FieldImport
-                        {store}
-                        z={kind.position.z?.value.kind === 'value'
-                            ? kind.position.z.value.value
-                            : null}
-                        commit={(imported) => run(() => patchKind(target, ['data'], imported))} />
-                {:else if kind.type === 'current_density'}
-                    {@const region = kind.region}
-                    <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
-                        {#each ['min', 'max'] as const as side (side)}
-                            {#each axes as axis (axis)}
-                                <ExprInput
-                                    label="{side === 'min' ? 'From' : 'To'} {axis}"
-                                    {unit}
-                                    info={region[side][axis]!}
-                                    commit={(value) =>
-                                        patchKind(target, ['region', side, axis], value)} />
-                            {/each}
-                        {/each}
-                    </div>
-                    <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="Polarization angle"
-                            unit="°"
-                            info={kind.polarization.angle}
-                            commit={(value) =>
-                                patchKind(target, ['polarization', 'angle'], value)} />
-                        <ExprInput
-                            label="Current density J"
-                            unit="A/m²"
-                            info={kind.density}
-                            commit={(value) => patchKind(target, ['density'], value)} />
-                    </div>
-                {:else}
-                    {@const field = waveField(kind)}
-                    <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="Direction θ"
-                            unit="°"
-                            info={kind.direction.theta}
-                            commit={(value) => patchKind(target, ['direction', 'theta'], value)} />
-                        <ExprInput
-                            label="Direction φ"
-                            unit="°"
-                            info={kind.direction.phi}
-                            commit={(value) => patchKind(target, ['direction', 'phi'], value)} />
-                        <ExprInput
-                            label="Polarization ψ"
-                            unit="°"
-                            info={kind.polarization.angle}
-                            commit={(value) =>
-                                patchKind(target, ['polarization', 'angle'], value)} />
-                        <ExprInput
-                            label="Amplitude"
-                            unit={unitOf(details.units, 'electric_field').symbol}
-                            info={kind.amplitude}
-                            commit={(value) => patchKind(target, ['amplitude'], value)} />
-                        <OptionalExpr
-                            label="Ellipticity"
-                            unit=""
-                            info={kind.ellipticity}
-                            fallback="Linear"
-                            initial="1"
-                            commit={(value) => patchKind(target, ['ellipticity'], value)}>
-                            {#snippet help()}
-                                <p>
-                                    The minor axis over the major one, −1 to 1: 0 is linear, ±1
-                                    circular, positive turning E right-handed about the direction of
-                                    travel.
-                                </p>
-                                <p>
-                                    The minor axis is a quarter period late at the reference
-                                    frequency, so the wave is exactly elliptical there.
-                                </p>
-                            {/snippet}
-                        </OptionalExpr>
-                        {#if kind.ellipticity}
-                            <OptionalExpr
-                                label="Reference frequency"
-                                unit={unitOf(details.units, 'frequency').symbol}
-                                info={kind.reference_frequency}
-                                fallback="Middle of the frequencies of interest"
-                                initial={details.frequencies_of_interest.end.expression}
+                                info={region[side][axis]!}
                                 commit={(value) =>
-                                    patchKind(target, ['reference_frequency'], value)} />
-                        {/if}
-                    </div>
-                    {#if field}
-                        <p class="text-muted text-xs tabular-nums">
-                            E points along ({field
-                                .map((value) => Number(value.toFixed(4)))
-                                .join(', ')}).
-                        </p>
+                                    patchKind(target, ['region', side, axis], value)} />
+                        {/each}
+                    {/each}
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <ExprInput
+                        label="Polarization angle"
+                        unit="°"
+                        info={kind.polarization.angle}
+                        commit={(value) => patchKind(target, ['polarization', 'angle'], value)} />
+                    <ExprInput
+                        label="Current density J"
+                        unit="A/m²"
+                        info={kind.density}
+                        commit={(value) => patchKind(target, ['density'], value)} />
+                </div>
+            {:else}
+                {@const field = waveField(kind)}
+                <div class="grid grid-cols-2 gap-3">
+                    <ExprInput
+                        label="Direction θ"
+                        unit="°"
+                        info={kind.direction.theta}
+                        commit={(value) => patchKind(target, ['direction', 'theta'], value)} />
+                    <ExprInput
+                        label="Direction φ"
+                        unit="°"
+                        info={kind.direction.phi}
+                        commit={(value) => patchKind(target, ['direction', 'phi'], value)} />
+                    <ExprInput
+                        label="Polarization ψ"
+                        unit="°"
+                        info={kind.polarization.angle}
+                        commit={(value) => patchKind(target, ['polarization', 'angle'], value)} />
+                    <ExprInput
+                        label="Amplitude"
+                        unit={unitOf(details.units, 'electric_field').symbol}
+                        info={kind.amplitude}
+                        commit={(value) => patchKind(target, ['amplitude'], value)} />
+                    <OptionalExpr
+                        label="Ellipticity"
+                        unit=""
+                        info={kind.ellipticity}
+                        fallback="Linear"
+                        initial="1"
+                        commit={(value) => patchKind(target, ['ellipticity'], value)}>
+                        {#snippet help()}
+                            <p>
+                                The minor axis over the major one, −1 to 1: 0 is linear, ±1
+                                circular, positive turning E right-handed about the direction of
+                                travel.
+                            </p>
+                            <p>
+                                The minor axis is a quarter period late at the reference frequency,
+                                so the wave is exactly elliptical there.
+                            </p>
+                        {/snippet}
+                    </OptionalExpr>
+                    {#if kind.ellipticity}
+                        <OptionalExpr
+                            label="Reference frequency"
+                            unit={unitOf(details.units, 'frequency').symbol}
+                            info={kind.reference_frequency}
+                            fallback="Middle of the frequencies of interest"
+                            initial={details.frequencies_of_interest.end.expression}
+                            commit={(value) => patchKind(target, ['reference_frequency'], value)} />
                     {/if}
+                </div>
+                {#if field}
+                    <p class="text-muted text-xs tabular-nums">
+                        E points along ({field
+                            .map((value) => Number(value.toFixed(4)))
+                            .join(', ')}).
+                    </p>
                 {/if}
-            </div>
-        {:else}
-            <p class="text-muted p-5">
-                Select an excitation, or add a port, a source or a plane wave.
-            </p>
-        {/if}
-    </div>
-</div>
+            {/if}
+        </div>
+    {:else}
+        <p class="text-muted p-5">Select an excitation, or add a port, a source or a plane wave.</p>
+    {/if}
+{/snippet}
+
+{#if part === 'form'}
+    {@render form()}
+{:else}
+    <span class="btn btn-ghost btn-sm text-accent relative size-7 px-0" title="Add an excitation">
+        <span class="relative">
+            <Icon icon={addIcon} class="size-3.5" />
+            <Icon
+                icon={plus}
+                class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+        </span>
+        <select
+            class="absolute inset-0 cursor-pointer opacity-0"
+            aria-label="Add an excitation"
+            value=""
+            onchange={(event) => {
+                const type = event.currentTarget.value as ExcitationKindString['type'];
+                event.currentTarget.value = '';
+                if (type) void add(type);
+            }}>
+            <option value="" disabled>+ Excitation…</option>
+            {#each Object.entries(typeLabels) as [value, label] (value)}
+                <option {value}>{label}</option>
+            {/each}
+        </select>
+    </span>
+{/if}

@@ -219,6 +219,21 @@ body {
     }
 }
 
+/* A tree's rows: the selected one tinted with the accent and barred on its
+   leading edge, the others picked with it tinted alone, lighter. */
+@utility tree-selected {
+    background-color: color-mix(in oklab, var(--color-accent) 20%, transparent);
+    color: var(--c-fg);
+    box-shadow: inset 2px 0 0 var(--color-accent);
+    border-top-left-radius: 2px;
+    border-bottom-left-radius: 2px;
+}
+
+@utility tree-picked {
+    background-color: var(--c-accent-soft);
+    color: var(--c-fg);
+}
+
 /* Shared building blocks, so every editor looks and behaves alike. */
 @layer components {
     /* Inputs and selects; `.control-box` for a box around an input. */

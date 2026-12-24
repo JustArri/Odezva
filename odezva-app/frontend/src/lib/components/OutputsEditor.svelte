@@ -1,7 +1,4 @@
 <script lang="ts">
-    import WorkspaceCanvas from './WorkspaceCanvas.svelte';
-    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
-    import PaneResizer from './PaneResizer.svelte';
     import { monitorFields, precisions, probeFields, surfaceFields } from '$lib/outputs';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
@@ -18,33 +15,35 @@
         SamplingString
     } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
-    import { select, selectedId } from '$lib/selection';
+    import { select } from '$lib/selection';
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
     import { constant } from '$lib/geometry';
-    import {
-        axesOf,
-        boxRegion,
-        domainRanges,
-        middlePoint,
-        pointText,
-        regionText
-    } from '$lib/points';
+    import { axesOf, boxRegion, domainRanges, middlePoint } from '$lib/points';
     import { formatNumber, frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
-    import EntityList from './EntityList.svelte';
     import AnchorField from './AnchorField.svelte';
     import ExprInput from './ExprInput.svelte';
     import Help from './Help.svelte';
     import ParentField from './ParentField.svelte';
     import TextCell from './TextCell.svelte';
 
-    let { store }: { store: ProjectStore } = $props();
+    import Icon from '@iconify/svelte';
+    import addIcon from '@iconify-icons/lucide/scan-line';
+    import plus from '@iconify-icons/lucide/plus';
 
-    const canvas = workspaceCanvas();
+    /**
+     * A part of the outputs' editing, shown in the geometry page: the form of
+     * output `id`, or the control that adds one.
+     */
+    let {
+        store,
+        part,
+        id = null
+    }: { store: ProjectStore; part: 'form' | 'add'; id?: number | null } = $props();
 
     const details = $derived(store.details!);
     const outputs = $derived(details.outputs);
-    const output = $derived(outputs.find((entry) => entry.id === selectedId()) ?? null);
+    const output = $derived(outputs.find((entry) => entry.id === id) ?? null);
     const units = $derived({
         length: lengthUnits[details.units.length],
         frequency: frequencyUnits[details.units.frequency],
@@ -65,16 +64,6 @@
         s_parameters: 'S-parameters',
         energy_balance: 'Energy balance',
         port_signals: 'Port signals',
-        far_field: 'Far field'
-    };
-    const shortNames: Record<OutputType, string> = {
-        field_probe: 'Probe',
-        field_monitor: 'Monitor',
-        voltage: 'Voltage',
-        current: 'Current',
-        s_parameters: 'S-params',
-        energy_balance: 'Balance',
-        port_signals: 'Ports',
         far_field: 'Far field'
     };
     /** The types a project of this dimension can have: a 1D field fills whole planes and has
@@ -150,48 +139,6 @@
         // Left alone, the solver takes at least 20 snapshots per period of
         // the highest frequency of interest.
         return { type, start: '0' };
-    }
-
-    function summary(entry: OutputInfo): string {
-        const kind = entry.kind;
-        switch (kind.type) {
-            case 'field_probe': {
-                const probe = `${probeFields[kind.field]}${kind.component} at ${pointText(kind.position, dimension)} ${units.length}`;
-                return kind.conversion ? `${probe} · conversion` : probe;
-            }
-            case 'voltage':
-                return `V from ${pointText(kind.position, dimension)} to ${pointText(kind.end, dimension)} ${units.length}`;
-            case 'current':
-                return `I around ${regionText(kind.region, dimension)} ${units.length}`;
-            case 'field_monitor': {
-                const at =
-                    kind.at.type === 'frequency'
-                        ? `${monitorFields[kind.field]} at ${kind.at.frequency.expression} ${units.frequency}`
-                        : `${monitorFields[kind.field]} over time`;
-                const region = kind.region;
-                return region ? `${at} · ${regionText(region, dimension)} ${units.length}` : at;
-            }
-            case 's_parameters': {
-                const count = kind.ports?.length ?? ports.length;
-                const matrix = `S-parameters · ${kind.ports ? count : 'all'} ${count === 1 ? 'port' : 'ports'}`;
-                return kind.conversion ? `${matrix} · conversion` : matrix;
-            }
-            case 'energy_balance':
-                return 'Where each run’s power goes';
-            case 'port_signals': {
-                const count = kind.ports?.length ?? ports.length;
-                const signals = `Port waves · ${kind.ports ? count : 'all'} ${count === 1 ? 'port' : 'ports'}`;
-                return kind.band
-                    ? `${signals} · ${kind.band.start.expression} to ${kind.band.end.expression} ${units.frequency}`
-                    : signals;
-            }
-            case 'far_field': {
-                const at = `Far field at ${kind.frequency.expression} ${units.frequency}`;
-                return kind.region
-                    ? `${at} · ${regionText(kind.region, dimension)} ${units.length}`
-                    : at;
-            }
-        }
     }
 
     async function run(work: () => Promise<unknown>) {
@@ -533,476 +480,459 @@ domain along are marked, as what the monitor records leaves part of the domain o
     </section>
 {/snippet}
 
-<div class="flex h-full min-h-0">
-    <EntityList
-        title="Outputs"
-        items={outputs}
-        selected={output?.id ?? null}
-        select={(id) => select(store.id, 'outputs', id)}
-        {remove}
-        empty="No outputs: runs record nothing.">
-        {#snippet row(entry)}
-            <div class="truncate">{entry.name}</div>
-            <div class="text-muted truncate text-xs">{summary(entry)}</div>
-        {/snippet}
-        {#snippet footer()}
-            {#each offered.map((type) => [type, types[type]] as const) as [type, label] (type)}
-                <button
-                    type="button"
-                    class="btn btn-secondary btn-sm flex-1 px-1"
-                    title="Add {label === 'S-parameters'
-                        ? label
-                        : label === 'Port signals'
-                          ? label.toLowerCase()
-                          : `${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label.toLowerCase()}`}"
-                    onclick={() => add(type as OutputType)}>
-                    + {shortNames[type as OutputType]}
+{#snippet form()}
+    {#if output}
+        {@const target = output}
+        {@const kind = target.kind}
+        <div class="grid max-w-2xl gap-5 p-5">
+            <div class="flex flex-wrap items-end gap-3">
+                <div class="flex min-w-48 flex-1 flex-col gap-1">
+                    <span class="label">Name</span>
+                    <TextCell
+                        boxed
+                        label="Output name"
+                        value={target.name}
+                        commit={(name) =>
+                            edits.outputs.update(store, target.id, { name: name.trim() })} />
+                </div>
+                <label class="flex flex-col gap-1">
+                    <span class="label flex items-center gap-1">
+                        Type
+                        <Help title={types[kind.type]}>{@render typeHelp(kind)}</Help>
+                    </span>
+                    <select
+                        class={select_}
+                        value={kind.type}
+                        onchange={(event) =>
+                            run(() =>
+                                edits.outputs.update(store, target.id, {
+                                    kind: defaults(event.currentTarget.value as OutputType)
+                                })
+                            )}>
+                        {#each offered as value (value)}
+                            <option {value}>{types[value]}</option>
+                        {/each}
+                    </select>
+                </label>
+                <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
+                    Delete
                 </button>
-            {/each}
-        {/snippet}
-    </EntityList>
+            </div>
+            {#if error}
+                <p class="text-danger text-xs">{error}</p>
+            {/if}
+            {#if placeable.has(kind.type)}
+                <ParentField
+                    parent={target.parent}
+                    commit={(placing) => edits.outputs.update(store, target.id, placing)} />
+            {/if}
 
-    <WorkspaceCanvas />
-
-    {#if canvas()}
-        <PaneResizer pane="form" />
-    {/if}
-
-    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
-        {#if output}
-            {@const target = output}
-            {@const kind = target.kind}
-            <div class="grid max-w-2xl gap-5 p-5">
-                <div class="flex flex-wrap items-end gap-3">
-                    <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">Name</span>
-                        <TextCell
-                            boxed
-                            label="Output name"
-                            value={target.name}
-                            commit={(name) =>
-                                edits.outputs.update(store, target.id, { name: name.trim() })} />
-                    </div>
+            {#if kind.type === 'field_probe'}
+                <div class="grid grid-cols-2 gap-3">
                     <label class="flex flex-col gap-1">
-                        <span class="label flex items-center gap-1">
-                            Type
-                            <Help title={types[kind.type]}>{@render typeHelp(kind)}</Help>
-                        </span>
+                        <span class="label">Field</span>
                         <select
                             class={select_}
-                            value={kind.type}
+                            value={kind.field}
                             onchange={(event) =>
-                                run(() =>
-                                    edits.outputs.update(store, target.id, {
-                                        kind: defaults(event.currentTarget.value as OutputType)
-                                    })
-                                )}>
-                            {#each offered as value (value)}
-                                <option {value}>{types[value]}</option>
+                                run(() => patchKind(target, ['field'], event.currentTarget.value))}>
+                            {#each Object.entries(probeFields) as [value, label] (value)}
+                                <option {value}>{label}</option>
                             {/each}
                         </select>
                     </label>
-                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
-                        Delete
-                    </button>
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Component</span>
+                        <select
+                            class={select_}
+                            value={kind.component}
+                            onchange={(event) =>
+                                run(() =>
+                                    patchKind(target, ['component'], event.currentTarget.value)
+                                )}>
+                            {#each components as value (value)}
+                                <option {value}>{value}</option>
+                            {/each}
+                        </select>
+                    </label>
                 </div>
-                {#if error}
-                    <p class="text-danger text-xs">{error}</p>
-                {/if}
-                {#if placeable.has(kind.type)}
-                    <ParentField
-                        parent={target.parent}
-                        commit={(placing) => edits.outputs.update(store, target.id, placing)} />
-                {/if}
-
-                {#if kind.type === 'field_probe'}
-                    <div class="grid grid-cols-2 gap-3">
-                        <label class="flex flex-col gap-1">
-                            <span class="label">Field</span>
-                            <select
-                                class={select_}
-                                value={kind.field}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(target, ['field'], event.currentTarget.value)
-                                    )}>
-                                {#each Object.entries(probeFields) as [value, label] (value)}
-                                    <option {value}>{label}</option>
-                                {/each}
-                            </select>
-                        </label>
-                        <label class="flex flex-col gap-1">
-                            <span class="label">Component</span>
-                            <select
-                                class={select_}
-                                value={kind.component}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(target, ['component'], event.currentTarget.value)
-                                    )}>
-                                {#each components as value (value)}
-                                    <option {value}>{value}</option>
-                                {/each}
-                            </select>
-                        </label>
-                    </div>
-                    <AnchorField
-                        point={kind.position}
-                        parent={target.parent}
-                        commit={(value) => patchKind(target, ['position'], value)} />
-                    <div class="grid gap-3 {columns}">
-                        {#each axes as axis (axis)}
-                            <ExprInput
-                                label="Position {axis}"
-                                unit={units.length}
-                                info={kind.position[axis]}
-                                commit={(value) => patchKind(target, ['position', axis], value)} />
-                        {/each}
-                    </div>
-                    {@render bandSection(target, kind.band ?? null)}
-                    {@render conversionSection(target, kind.conversion ?? null)}
-                {:else if kind.type === 'voltage'}
-                    {#each [['position', 'From'], ['end', 'To']] as const as [side, label] (side)}
-                        <AnchorField
-                            point={kind[side]}
-                            parent={target.parent}
-                            label="{label} anchor"
-                            commit={(value) => patchKind(target, [side], value)} />
-                        {#if !target.gap}
-                            <div class="grid gap-3 {columns}">
-                                {#each axes as axis (axis)}
-                                    <ExprInput
-                                        label="{label} {axis}"
-                                        unit={units.length}
-                                        info={kind[side][axis]}
-                                        commit={(value) =>
-                                            patchKind(target, [side, axis], value)} />
-                                {/each}
-                            </div>
-                        {/if}
+                <AnchorField
+                    point={kind.position}
+                    parent={target.parent}
+                    commit={(value) => patchKind(target, ['position'], value)} />
+                <div class="grid gap-3 {columns}">
+                    {#each axes as axis (axis)}
+                        <ExprInput
+                            label="Position {axis}"
+                            unit={units.length}
+                            info={kind.position[axis]}
+                            commit={(value) => patchKind(target, ['position', axis], value)} />
                     {/each}
-                    {#if target.gap || (kind.position.anchor?.at && kind.end.anchor?.at)}
-                        <label class="flex items-center gap-2">
-                            <input
-                                type="checkbox"
-                                checked={!!target.gap}
-                                onchange={(event) => {
-                                    const on = event.currentTarget.checked;
-                                    run(async () => {
-                                        if (on) {
-                                            await patchKind(target, ['position'], {
-                                                anchor: kind.position.anchor
-                                            });
-                                            await patchKind(target, ['end'], {
-                                                anchor: kind.end.anchor
-                                            });
-                                        }
-                                        await edits.outputs.update(store, target.id, { gap: on });
-                                    });
-                                }} />
-                            <span>Across the gap between the two faces</span>
-                        </label>
-                    {/if}
-                    {@render bandSection(target, kind.band ?? null)}
-                    {@render conversionSection(target, kind.conversion ?? null)}
-                {:else if kind.type === 'current'}
-                    {@const region = kind.region}
-                    {@render regionTable(target, region)}
-                    {@render bandSection(target, kind.band ?? null)}
-                    {@render conversionSection(target, kind.conversion ?? null)}
-                {:else if kind.type === 'field_monitor'}
-                    <div class="grid grid-cols-2 gap-3">
-                        <label class="flex flex-col gap-1">
-                            <span class="label">Quantity</span>
-                            <select
-                                class={select_}
-                                value={kind.field}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(target, ['field'], event.currentTarget.value)
-                                    )}>
-                                {#each Object.entries(monitorFields).filter(([value]) => dimension !== 'one' || !surfaceFields.has(value as MonitorField)) as [value, label] (value)}
-                                    <option {value}>{label}</option>
-                                {/each}
-                            </select>
-                        </label>
-                        <label class="flex flex-col gap-1">
-                            <span class="label">Sampling</span>
-                            <select
-                                class={select_}
-                                value={kind.at.type}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(
-                                            target,
-                                            ['at'],
-                                            samplingDefaults(
-                                                event.currentTarget.value as SamplingString['type']
-                                            )
-                                        )
-                                    )}>
-                                <option value="frequency">At a frequency</option>
-                                <option value="times">At times</option>
-                            </select>
-                        </label>
-                        <label class="flex flex-col gap-1">
-                            <span class="label flex items-center gap-1">
-                                Precision
-                                <Help title="Precision">
-                                    <p>How the values are stored, compressed:</p>
-                                    <ul>
-                                        <li>f64 exact, about 3× smaller than plain f64;</li>
-                                        <li>f32, about 10×;</li>
-                                        <li>
-                                            16, 12 or 8 bits of each snapshot's peak, about 37×, 60×
-                                            and 150×.
-                                        </li>
-                                    </ul>
-                                    <p>They are served as f64 either way.</p>
-                                </Help>
-                            </span>
-                            <select
-                                class={select_}
-                                value={kind.precision ?? 'single'}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(target, ['precision'], event.currentTarget.value)
-                                    )}>
-                                {#each Object.entries(precisions) as [value, label] (value)}
-                                    <option {value}>{label}</option>
-                                {/each}
-                            </select>
-                        </label>
-                    </div>
-                    {#if kind.at.type === 'frequency'}
-                        <div class="grid grid-cols-2 gap-3">
-                            <ExprInput
-                                label="Frequency"
-                                unit={units.frequency}
-                                info={kind.at.frequency}
-                                commit={(value) => patchKind(target, ['at', 'frequency'], value)} />
-                        </div>
-                    {:else}
-                        {@const at = kind.at}
-                        <div class="grid grid-cols-3 gap-3">
-                            <ExprInput
-                                label="Start"
-                                unit={units.time}
-                                info={at.start}
-                                commit={(value) => patchKind(target, ['at', 'start'], value)} />
-                            {#if at.end}
+                </div>
+                {@render bandSection(target, kind.band ?? null)}
+                {@render conversionSection(target, kind.conversion ?? null)}
+            {:else if kind.type === 'voltage'}
+                {#each [['position', 'From'], ['end', 'To']] as const as [side, label] (side)}
+                    <AnchorField
+                        point={kind[side]}
+                        parent={target.parent}
+                        label="{label} anchor"
+                        commit={(value) => patchKind(target, [side], value)} />
+                    {#if !target.gap}
+                        <div class="grid gap-3 {columns}">
+                            {#each axes as axis (axis)}
                                 <ExprInput
-                                    label="End"
-                                    unit={units.time}
-                                    info={at.end}
-                                    commit={(value) => patchKind(target, ['at', 'end'], value)} />
-                            {:else}
-                                <div class="flex flex-col gap-1">
-                                    <span class="label">End</span>
-                                    <span class="text-muted py-1.5 text-sm">
-                                        when the run stops
-                                    </span>
-                                </div>
-                            {/if}
-                            {#if at.every}
-                                <ExprInput
-                                    label="Every"
-                                    unit="steps"
-                                    info={at.every}
-                                    commit={(value) => patchKind(target, ['at', 'every'], value)} />
-                            {:else}
-                                <div class="flex flex-col gap-1">
-                                    <span class="label">Every</span>
-                                    <span class="text-muted py-1.5 text-sm">automatic</span>
-                                </div>
-                            {/if}
+                                    label="{label} {axis}"
+                                    unit={units.length}
+                                    info={kind[side][axis]}
+                                    commit={(value) => patchKind(target, [side, axis], value)} />
+                            {/each}
                         </div>
-                        <label class="flex items-center gap-2">
-                            <input
-                                type="checkbox"
-                                checked={at.every == null}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(
-                                            target,
-                                            ['at', 'every'],
-                                            event.currentTarget.checked ? undefined : '1'
-                                        )
-                                    )} />
-                            Automatic spacing
-                            <Help title="Automatic spacing">
-                                <p>
-                                    Snapshots fall on the solver's time steps: every Nth step, or,
-                                    left automatic, the most steps apart that still give 20 per
-                                    period of the highest frequency of interest.
-                                </p>
-                                <p>
-                                    The setup's mesh preview gives the time step, how often each
-                                    monitor takes a snapshot and how much memory it needs; the
-                                    result shows the spacing it had.
-                                </p>
-                            </Help>
-                        </label>
-                        <label class="flex items-center gap-2">
-                            <input
-                                type="checkbox"
-                                checked={at.end == null}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(
-                                            target,
-                                            ['at', 'end'],
-                                            event.currentTarget.checked ? undefined : '1'
-                                        )
-                                    )} />
-                            Until the run stops
-                        </label>
                     {/if}
+                {/each}
+                {#if target.gap || (kind.position.anchor?.at && kind.end.anchor?.at)}
                     <label class="flex items-center gap-2">
                         <input
                             type="checkbox"
-                            checked={kind.region == null}
+                            checked={!!target.gap}
+                            onchange={(event) => {
+                                const on = event.currentTarget.checked;
+                                run(async () => {
+                                    if (on) {
+                                        await patchKind(target, ['position'], {
+                                            anchor: kind.position.anchor
+                                        });
+                                        await patchKind(target, ['end'], {
+                                            anchor: kind.end.anchor
+                                        });
+                                    }
+                                    await edits.outputs.update(store, target.id, { gap: on });
+                                });
+                            }} />
+                        <span>Across the gap between the two faces</span>
+                    </label>
+                {/if}
+                {@render bandSection(target, kind.band ?? null)}
+                {@render conversionSection(target, kind.conversion ?? null)}
+            {:else if kind.type === 'current'}
+                {@const region = kind.region}
+                {@render regionTable(target, region)}
+                {@render bandSection(target, kind.band ?? null)}
+                {@render conversionSection(target, kind.conversion ?? null)}
+            {:else if kind.type === 'field_monitor'}
+                <div class="grid grid-cols-2 gap-3">
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Quantity</span>
+                        <select
+                            class={select_}
+                            value={kind.field}
+                            onchange={(event) =>
+                                run(() => patchKind(target, ['field'], event.currentTarget.value))}>
+                            {#each Object.entries(monitorFields).filter(([value]) => dimension !== 'one' || !surfaceFields.has(value as MonitorField)) as [value, label] (value)}
+                                <option {value}>{label}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Sampling</span>
+                        <select
+                            class={select_}
+                            value={kind.at.type}
                             onchange={(event) =>
                                 run(() =>
                                     patchKind(
                                         target,
-                                        ['region'],
-                                        event.currentTarget.checked ? undefined : boxRegion(details)
+                                        ['at'],
+                                        samplingDefaults(
+                                            event.currentTarget.value as SamplingString['type']
+                                        )
                                     )
-                                )} />
-                        {surfaceFields.has(kind.field) ? 'Every conductor' : 'The whole domain'}
-                        <Help title="Region">
-                            <p>
-                                Unchecked, the monitor records a region. Along an axis where the
-                                region is thinner than a cell, the nearest node is taken: equal ends
-                                along every axis record one point.
-                            </p>
-                        </Help>
+                                )}>
+                            <option value="frequency">At a frequency</option>
+                            <option value="times">At times</option>
+                        </select>
                     </label>
-                    {#if kind.region}
-                        {@const region = kind.region}
-                        {@render regionTable(target, region, true)}
-                    {/if}
-                {:else if kind.type === 'far_field'}
+                    <label class="flex flex-col gap-1">
+                        <span class="label flex items-center gap-1">
+                            Precision
+                            <Help title="Precision">
+                                <p>How the values are stored, compressed:</p>
+                                <ul>
+                                    <li>f64 exact, about 3× smaller than plain f64;</li>
+                                    <li>f32, about 10×;</li>
+                                    <li>
+                                        16, 12 or 8 bits of each snapshot's peak, about 37×, 60× and
+                                        150×.
+                                    </li>
+                                </ul>
+                                <p>They are served as f64 either way.</p>
+                            </Help>
+                        </span>
+                        <select
+                            class={select_}
+                            value={kind.precision ?? 'single'}
+                            onchange={(event) =>
+                                run(() =>
+                                    patchKind(target, ['precision'], event.currentTarget.value)
+                                )}>
+                            {#each Object.entries(precisions) as [value, label] (value)}
+                                <option {value}>{label}</option>
+                            {/each}
+                        </select>
+                    </label>
+                </div>
+                {#if kind.at.type === 'frequency'}
                     <div class="grid grid-cols-2 gap-3">
                         <ExprInput
                             label="Frequency"
                             unit={units.frequency}
-                            info={kind.frequency}
-                            commit={(value) => patchKind(target, ['frequency'], value)} />
-                        {#if kind.step}
+                            info={kind.at.frequency}
+                            commit={(value) => patchKind(target, ['at', 'frequency'], value)} />
+                    </div>
+                {:else}
+                    {@const at = kind.at}
+                    <div class="grid grid-cols-3 gap-3">
+                        <ExprInput
+                            label="Start"
+                            unit={units.time}
+                            info={at.start}
+                            commit={(value) => patchKind(target, ['at', 'start'], value)} />
+                        {#if at.end}
                             <ExprInput
-                                label="Pattern step"
-                                unit="°"
-                                info={kind.step}
-                                commit={(value) => patchKind(target, ['step'], value)}>
-                                {#snippet help()}{@render stepHelp()}{/snippet}
-                            </ExprInput>
+                                label="End"
+                                unit={units.time}
+                                info={at.end}
+                                commit={(value) => patchKind(target, ['at', 'end'], value)} />
                         {:else}
                             <div class="flex flex-col gap-1">
-                                <span class="label flex items-center gap-1">
-                                    Pattern step
-                                    <Help title="Pattern step">{@render stepHelp()}</Help>
-                                </span>
-                                <span class="text-muted py-1.5 text-sm">5°</span>
+                                <span class="label">End</span>
+                                <span class="text-muted py-1.5 text-sm">when the run stops</span>
+                            </div>
+                        {/if}
+                        {#if at.every}
+                            <ExprInput
+                                label="Every"
+                                unit="steps"
+                                info={at.every}
+                                commit={(value) => patchKind(target, ['at', 'every'], value)} />
+                        {:else}
+                            <div class="flex flex-col gap-1">
+                                <span class="label">Every</span>
+                                <span class="text-muted py-1.5 text-sm">automatic</span>
                             </div>
                         {/if}
                     </div>
                     <label class="flex items-center gap-2">
                         <input
                             type="checkbox"
-                            checked={kind.step == null}
+                            checked={at.every == null}
                             onchange={(event) =>
                                 run(() =>
                                     patchKind(
                                         target,
-                                        ['step'],
-                                        event.currentTarget.checked ? undefined : '5'
+                                        ['at', 'every'],
+                                        event.currentTarget.checked ? undefined : '1'
                                     )
                                 )} />
-                        Default step, 5°
+                        Automatic spacing
+                        <Help title="Automatic spacing">
+                            <p>
+                                Snapshots fall on the solver's time steps: every Nth step, or, left
+                                automatic, the most steps apart that still give 20 per period of the
+                                highest frequency of interest.
+                            </p>
+                            <p>
+                                The setup's mesh preview gives the time step, how often each monitor
+                                takes a snapshot and how much memory it needs; the result shows the
+                                spacing it had.
+                            </p>
+                        </Help>
                     </label>
                     <label class="flex items-center gap-2">
                         <input
                             type="checkbox"
-                            checked={kind.region == null}
+                            checked={at.end == null}
                             onchange={(event) =>
                                 run(() =>
                                     patchKind(
                                         target,
-                                        ['region'],
-                                        event.currentTarget.checked ? undefined : boxRegion(details)
+                                        ['at', 'end'],
+                                        event.currentTarget.checked ? undefined : '1'
                                     )
                                 )} />
-                        Automatic surface, one cell inside the open faces
-                        <Help title="Surface">
+                        Until the run stops
+                    </label>
+                {/if}
+                <label class="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        checked={kind.region == null}
+                        onchange={(event) =>
+                            run(() =>
+                                patchKind(
+                                    target,
+                                    ['region'],
+                                    event.currentTarget.checked ? undefined : boxRegion(details)
+                                )
+                            )} />
+                    {surfaceFields.has(kind.field) ? 'Every conductor' : 'The whole domain'}
+                    <Help title="Region">
+                        <p>
+                            Unchecked, the monitor records a region. Along an axis where the region
+                            is thinner than a cell, the nearest node is taken: equal ends along
+                            every axis record one point.
+                        </p>
+                    </Help>
+                </label>
+                {#if kind.region}
+                    {@const region = kind.region}
+                    {@render regionTable(target, region, true)}
+                {/if}
+            {:else if kind.type === 'far_field'}
+                <div class="grid grid-cols-2 gap-3">
+                    <ExprInput
+                        label="Frequency"
+                        unit={units.frequency}
+                        info={kind.frequency}
+                        commit={(value) => patchKind(target, ['frequency'], value)} />
+                    {#if kind.step}
+                        <ExprInput
+                            label="Pattern step"
+                            unit="°"
+                            info={kind.step}
+                            commit={(value) => patchKind(target, ['step'], value)}>
+                            {#snippet help()}{@render stepHelp()}{/snippet}
+                        </ExprInput>
+                    {:else}
+                        <div class="flex flex-col gap-1">
+                            <span class="label flex items-center gap-1">
+                                Pattern step
+                                <Help title="Pattern step">{@render stepHelp()}</Help>
+                            </span>
+                            <span class="text-muted py-1.5 text-sm">5°</span>
+                        </div>
+                    {/if}
+                </div>
+                <label class="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        checked={kind.step == null}
+                        onchange={(event) =>
+                            run(() =>
+                                patchKind(
+                                    target,
+                                    ['step'],
+                                    event.currentTarget.checked ? undefined : '5'
+                                )
+                            )} />
+                    Default step, 5°
+                </label>
+                <label class="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        checked={kind.region == null}
+                        onchange={(event) =>
+                            run(() =>
+                                patchKind(
+                                    target,
+                                    ['region'],
+                                    event.currentTarget.checked ? undefined : boxRegion(details)
+                                )
+                            )} />
+                    Automatic surface, one cell inside the open faces
+                    <Help title="Surface">
+                        <p>
+                            Unchecked, the surface runs on the mesh nodes nearest the region's
+                            faces, inside the automatic one.
+                        </p>
+                        <p>
+                            It must enclose every source and scatterer; a face on a wall is left to
+                            the wall's mirror image.
+                        </p>
+                    </Help>
+                </label>
+                {#if kind.region}
+                    {@const region = kind.region}
+                    {@render regionTable(target, region)}
+                {/if}
+            {:else if kind.type === 'port_signals'}
+                {@render portsSection(target, kind.ports ?? null)}
+                <section class="grid gap-3">
+                    <label class="flex items-center gap-1.5">
+                        <input
+                            type="checkbox"
+                            class="accent-(--c-accent)"
+                            checked={!!kind.band}
+                            onchange={(event) =>
+                                run(() =>
+                                    patchKind(
+                                        target,
+                                        ['band'],
+                                        event.currentTarget.checked ? bandDefaults() : undefined
+                                    )
+                                )} />
+                        <span class="eyebrow">Own band</span>
+                        <Help title="Own band">
                             <p>
-                                Unchecked, the surface runs on the mesh nodes nearest the region's
-                                faces, inside the automatic one.
+                                The spectra over a band of their own instead of the frequencies of
+                                interest.
                             </p>
-                            <p>
-                                It must enclose every source and scatterer; a face on a wall is left
-                                to the wall's mirror image.
-                            </p>
+                            <p>From 0 it holds DC; the mesh is made fine enough for its end.</p>
                         </Help>
                     </label>
-                    {#if kind.region}
-                        {@const region = kind.region}
-                        {@render regionTable(target, region)}
+                    {#if kind.band}
+                        {@const band = kind.band}
+                        <div class="grid grid-cols-2 gap-3">
+                            <ExprInput
+                                label="From"
+                                unit={units.frequency}
+                                info={band.start}
+                                commit={(value) => patchKind(target, ['band', 'start'], value)} />
+                            <ExprInput
+                                label="To"
+                                unit={units.frequency}
+                                info={band.end}
+                                commit={(value) => patchKind(target, ['band', 'end'], value)} />
+                        </div>
+                    {:else}
+                        <p class="text-muted text-xs">
+                            The spectra cover the frequencies of interest.
+                        </p>
                     {/if}
-                {:else if kind.type === 'port_signals'}
-                    {@render portsSection(target, kind.ports ?? null)}
-                    <section class="grid gap-3">
-                        <label class="flex items-center gap-1.5">
-                            <input
-                                type="checkbox"
-                                class="accent-(--c-accent)"
-                                checked={!!kind.band}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(
-                                            target,
-                                            ['band'],
-                                            event.currentTarget.checked ? bandDefaults() : undefined
-                                        )
-                                    )} />
-                            <span class="eyebrow">Own band</span>
-                            <Help title="Own band">
-                                <p>
-                                    The spectra over a band of their own instead of the frequencies
-                                    of interest.
-                                </p>
-                                <p>From 0 it holds DC; the mesh is made fine enough for its end.</p>
-                            </Help>
-                        </label>
-                        {#if kind.band}
-                            {@const band = kind.band}
-                            <div class="grid grid-cols-2 gap-3">
-                                <ExprInput
-                                    label="From"
-                                    unit={units.frequency}
-                                    info={band.start}
-                                    commit={(value) =>
-                                        patchKind(target, ['band', 'start'], value)} />
-                                <ExprInput
-                                    label="To"
-                                    unit={units.frequency}
-                                    info={band.end}
-                                    commit={(value) => patchKind(target, ['band', 'end'], value)} />
-                            </div>
-                        {:else}
-                            <p class="text-muted text-xs">
-                                The spectra cover the frequencies of interest.
-                            </p>
-                        {/if}
-                    </section>
-                {:else if kind.type === 's_parameters'}
-                    {@render portsSection(target, kind.ports ?? null)}
-                    {@render conversionSection(target, kind.conversion ?? null)}
-                {/if}
-            </div>
-        {:else}
-            <p class="text-muted p-5">Select an output, or add one.</p>
-        {/if}
-    </div>
-</div>
+                </section>
+            {:else if kind.type === 's_parameters'}
+                {@render portsSection(target, kind.ports ?? null)}
+                {@render conversionSection(target, kind.conversion ?? null)}
+            {/if}
+        </div>
+    {:else}
+        <p class="text-muted p-5">Select an output, or add one.</p>
+    {/if}
+{/snippet}
+
+{#if part === 'form'}
+    {@render form()}
+{:else}
+    <span class="btn btn-ghost btn-sm text-accent relative size-7 px-0" title="Add an output">
+        <span class="relative">
+            <Icon icon={addIcon} class="size-3.5" />
+            <Icon
+                icon={plus}
+                class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+        </span>
+        <select
+            class="absolute inset-0 cursor-pointer opacity-0"
+            aria-label="Add an output"
+            value=""
+            onchange={(event) => {
+                const type = event.currentTarget.value as OutputType;
+                event.currentTarget.value = '';
+                if (type) void add(type);
+            }}>
+            <option value="" disabled>+ Output…</option>
+            {#each offered as type (type)}
+                <option value={type}>{types[type]}</option>
+            {/each}
+        </select>
+    </span>
+{/if}

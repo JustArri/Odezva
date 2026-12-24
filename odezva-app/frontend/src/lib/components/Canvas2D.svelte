@@ -93,7 +93,7 @@
         type Body
     } from '$lib/tree';
     import { formatNumber, lengthUnits } from '$lib/units';
-    import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
+    import { select, selectGroup, selectedGroup, selectedId, viewedLoad } from '$lib/selection';
     import { ui, type CanvasGrid } from '$lib/state/ui.svelte';
     import { drawnNodes, meshView2d } from '$lib/meshView';
     import { currentLoop, voltagePath, type MeshLines, type Vec3 } from '$lib/integrals';
@@ -103,7 +103,7 @@
     let { store }: { store: ProjectStore } = $props();
 
     // Loads where the geometry puts them, less those the views leave out.
-    const details = $derived(shownDevices(withPlacedLoads(store.details!)));
+    const details = $derived(shownDevices(withPlacedLoads(store.details!), true));
     const unit = $derived(lengthUnits[details.units.length]);
     const section = $derived(page.params.section);
     const inGeometry = $derived(section === 'geometry');
@@ -123,9 +123,13 @@
         inGeometry &&
         (id === selectedId() ||
             (selectedGroupInfo != null && isWithin(details, id, selectedGroupInfo.id)));
-    const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
+    /** The load shown as selected: its section's, or the one picked in the geometry tree. */
+    const shownLoad = $derived(viewedLoad(section));
+    const selectedExcitation = $derived(shownLoad.section === 'excitations' ? shownLoad.id : null);
     const selectedOutput = $derived(
-        section === 'outputs' ? (details.outputs.find((o) => o.id === selectedId()) ?? null) : null
+        shownLoad.section === 'outputs'
+            ? (details.outputs.find((o) => o.id === shownLoad.id) ?? null)
+            : null
     );
     const background = $derived(details.materials.find((m) => m.id === details.domain.background));
     const extent = $derived(extent2d(details));
@@ -239,8 +243,8 @@
 
     /** The selected waveguide port's voltage paths, on its face, as the solver takes them. */
     const portMarks = $derived.by((): { mark: OutputMark; label: string }[] => {
-        if (section !== 'excitations' || !extent) return [];
-        const port = details.excitations.find((entry) => entry.id === selectedId());
+        if (shownLoad.section !== 'excitations' || !extent) return [];
+        const port = details.excitations.find((entry) => entry.id === shownLoad.id);
         if (!port) return [];
         const lines: MeshLines | null = mesh
             ? { lines: [mesh.x, null, mesh.z], extent: [mesh.extentX, null, mesh.extentZ] }
@@ -1130,7 +1134,7 @@
             return x == null || z == null ? null : apply3(map, [x, 0, z]);
         };
         for (const load of loadsOf(details)) {
-            const chosen = section === load.section && selectedId() === load.id;
+            const chosen = shownLoad.section === load.section && shownLoad.id === load.id;
             const shape = glyph(load.kind);
             load.copies.forEach((map, copy) => {
                 const start = at(load.position, map);
@@ -1668,6 +1672,11 @@
                 aria-label="{mark.load.section === 'elements' ? 'Element' : 'Excitation'} {mark.load
                     .name}"
                 class="cursor-pointer outline-none"
+                style:pointer-events={ui
+                    .clickThroughDevices(store.id)
+                    .includes(`${mark.load.section}/${mark.load.id}`)
+                    ? 'none'
+                    : undefined}
                 onpointerdown={(event) => {
                     if (event.button !== 0) return;
                     event.stopPropagation();

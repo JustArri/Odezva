@@ -305,5 +305,5 @@ what its sources and time variation give in `modulation`.
 ## Editing
 
 `/api/projects/{id}/elements` creates, lists, updates and deletes them, as
-for the other collections. In the GUI, the **Elements** section edits
+for the other collections. In the GUI, the geometry tree lists and edits
 them, and the geometry view draws each as a marker at its z.

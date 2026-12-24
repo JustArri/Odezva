@@ -23,7 +23,7 @@
     import checkIcon from '@iconify-icons/lucide/check';
     import { SvelteSet } from 'svelte/reactivity';
     import type { Issue, ProjectStore } from '$lib/state/project.svelte';
-    import { describeTarget, sectionOf } from '$lib/issues';
+    import { describeTarget, issueHref } from '$lib/issues';
     import JobState from './JobState.svelte';
     import ParametersEditor from './ParametersEditor.svelte';
     import MasksEditor from './MasksEditor.svelte';
@@ -84,9 +84,7 @@
     const ownSetup = (issue: Issue) =>
         issue.setup == null || (issue.target.kind === 'setup' && issue.target.id === issue.setup);
     function issueLink(issue: Issue): string {
-        const target = issue.target;
-        const id = 'id' in target ? `?id=${target.id}` : '';
-        return `/projects/${projectId}/${sectionOf(target)}${id}`;
+        return `/projects/${projectId}/${issueHref(issue.target)}`;
     }
     const setupName = (id: number) =>
         store.details?.setups.find((setup) => setup.id === id)?.name ?? `setup ${id}`;

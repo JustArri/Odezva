@@ -1,8 +1,19 @@
 import type { IssueTarget, ProjectDetails } from '$lib/generated/editor/models';
 import type { SectionId } from '$lib/sections';
 
+/** Where an issue's target is edited: its section, and the query that selects it. */
+export function issueHref(target: IssueTarget): string {
+    const load = { element: 'elements', excitation: 'excitations', output: 'outputs' } as Record<
+        string,
+        string
+    >;
+    if ('id' in target && target.kind in load)
+        return `geometry?load=${load[target.kind]}/${target.id}`;
+    return `${sectionOf(target)}${'id' in target ? `?id=${target.id}` : ''}`;
+}
+
 /** The section that edits an issue's target. */
-export function sectionOf(target: IssueTarget): SectionId {
+function sectionOf(target: IssueTarget): SectionId {
     switch (target.kind) {
         case 'frequencies_of_interest':
             return 'project';
@@ -13,13 +24,11 @@ export function sectionOf(target: IssueTarget): SectionId {
         case 'node':
             return 'geometry';
         case 'element':
-            return 'elements';
+        case 'excitation':
+        case 'output':
+            return 'geometry';
         case 'signal':
             return 'signals';
-        case 'excitation':
-            return 'excitations';
-        case 'output':
-            return 'outputs';
         case 'setup':
             return 'setups';
     }
