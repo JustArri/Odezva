@@ -1734,3 +1734,16 @@ formulas on a plain point, which the editor refuses.
 **Fix.** The forms read a stretch's start from the sampled shape or path
 the editor sends to draw (`entryStarts` in `stretches.ts`): an entry's
 first sample is where it starts, whatever `from` says.
+
+## A new node field that undo forgot
+
+**Symptom.** Undoing a change of a node's placement in the GUI did
+nothing.
+
+**Cause.** The GUI's undo sets a node back with a patch built from its
+info (`nodeFields` in `edits.ts`), which lists the fields one by one.
+`place` and `top_level` were new and not in the list, so the patch left
+them as they were.
+
+**Fix.** Both are in `nodeFields`. A new node field goes there too, or
+undo, redo and undoing a delete lose it.

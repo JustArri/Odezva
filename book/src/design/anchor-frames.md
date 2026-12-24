@@ -1,6 +1,10 @@
 # Anchors as frames
 
-*Proposal, accepted 2026-12-24.* Item 2 of the [geometry review](geometry-review.md):
+*Proposal, accepted and built 2026-12-24*; the [geometry](../project/geometry.md#placing-nodes)
+page documents it as built. Where the build differs: cycles are refused
+with 400 `invalid_request` naming the chain, as every refused edit is;
+graded copies are placed with copy 0's values, with a warning; in 2D a
+mated node turns about v. Item 2 of the [geometry review](geometry-review.md):
 every anchor gives a frame, any node may be placed on one, every node has
 anchors on its bounds, and any node may leave its parents' transforms.
 

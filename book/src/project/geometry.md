@@ -281,7 +281,8 @@ in by `parent` (absent at the top). The tree is stored flat, so every id
 stays stable and scripts address any node directly.
 
 - A group's transform applies to everything in it, after their own
-  transforms, and the groups above it apply theirs in turn. The model
+  transforms, and the groups above it apply theirs in turn; a
+  [top-level](#placing-nodes) node leaves them. The model
   gives each object one composed map (a 3 × 3 matrix and an offset in
   meters), so solvers never see the tree.
 - A disabled group takes everything in it out of the model.
@@ -767,12 +768,12 @@ solvers see plain points.
 ```
 
 - `node` is a node's id or path, stored as its id. `at` names a feature
-  of an object's shape; without it the point is at the node's origin,
-  for groups and booleans too.
-- The coordinates are offsets from the feature in the node's own frame,
-  before its transforms and those of the groups above it; absent ones
-  are 0. The point moves, turns and scales with the node.
-- Shapes and transforms take no anchors.
+  of the node, its own or its bounds' (below); without it the point is
+  at the node's origin.
+- The coordinates are offsets from the feature in its **frame**: z out
+  of a face, x and y across it (below). Absent ones are 0. The point
+  moves, turns and scales with the node.
+- Nodes themselves may sit on anchors: see [Placing nodes](#placing-nodes).
 
 The features, in the shape's own coordinates:
 
@@ -789,6 +790,36 @@ The features, in the shape's own coordinates:
 | Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
 | Extrude node | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
+**Bounds.** Every node, a group, a boolean, a copy node, a mesh or a
+board as well as an object, also has the box's names over its bounds,
+in its own frame: `center`, `x_min` … `z_max`, `x_max·z_min` and the
+rest. Its own names come first: a box's bounds are the box, and a
+circle's `x_max` is its rightmost point. A group's bounds hold its
+enabled contents with their transforms (not a top-level node, below),
+a copy node's every copy; a boolean's are its operands' for `union`, its
+first operand's for `subtract`, and the overlap of its operands' for
+`intersect`. They are a box around the result, not always touching it.
+Info carries each node's `bounds`.
+
+**Frames.** Every feature has a frame: its point, a normal **w** and
+**u** and **v** across it, right-handed, in the node's own coordinates.
+
+| Feature | w |
+|---|---|
+| A flat face: a box's `x_max`, a polygon's `side k`, an extrude's cap or side | out of the face |
+| A box's edge or corner (`x_max·z_max`), an extrude's `corner k` or `start·side k` | the sum of its faces' normals, normalized |
+| A polygon's `corner k` | out along the bisector of its two sides |
+| `start` and `end` of a path, a wire, a cylinder or a cone | along the line, out of it: back at `start`, on at `end` |
+| A wire's `middle`, `points[k]` | along the wire |
+| `center`, the origin, pads, a path's corners | the node's z |
+
+- **u** is the node's x across w, or its y when w lies along x; **v** is
+  w × u. On a box's `z_max` the frame is the node's own axes; on `x_max`
+  it is (y, z, x).
+- **In 2D**, w lies in the x–z plane and u is x turned as z is turned
+  into w.
+- Holes' sides point into the hole, out of the solid.
+
 Corners and sides count the list's entries, not a stretch's samples: a
 stretch's `corner k` is its first point and `corner k end` its last, and
 `side k` runs from an entry's last point to the next entry. The points
@@ -802,7 +833,8 @@ the bevel. Put a load on the bevel itself with offsets from it, or at a
 
 The order of the parts of a name does not matter: `z_max·x_min` is
 `x_min·z_max`. `GET …/geometry/{node_id}/anchors` lists a node's origin
-and features where they are now, and which are flat faces.
+and features where they are now, with each one's `normal` and `u`, and
+which are flat faces.
 
 **A parent** puts a whole element, excitation or output in a node:
 `"parent": "cell"`. Its points are then in the node's frame, so it
@@ -833,6 +865,64 @@ same issue.
 and is refused while a load outside it anchors to it. Replacing the
 whole geometry is refused while any load has a parent or an anchor, as
 the new nodes get new ids.
+
+## Placing nodes
+
+A node may sit on an anchor, so that a patch stays on its substrate and
+a connector on its board's edge when sizes change:
+
+```json
+{ "kind": "object", "name": "patch", "material": 1,
+  "shape": { "type": "box", "min": { "x": "-w/2", "y": "-l/2", "z": "0" },
+                            "max": { "x": "w/2",  "y": "l/2",  "z": "t" } },
+  "place": { "on": { "node": "substrate", "at": "z_max" }, "by": "z_min" } }
+```
+
+- **`on`** is an anchor, as a point's: a node and its feature, or the
+  node's origin without `at`.
+- **`by`** names a feature of the node itself, its own shape's or its
+  bounds'. The node turns so that this feature's frame faces the
+  target's: the same point, opposite w, the same u. A box placed
+  `by: "z_min"` on `z_max` sits on top; `by: "x_min"` on the same face
+  stands it on its side. In 2D the turn is about v, so nothing mirrors.
+- **Without `by`**, the anchor is a **work plane**: the node's x, y and
+  z run along its u, v and w. On a top face that is a plain move.
+- **The transform works in the anchor's frame**, after placing:
+  `translate` moves along u, v and w (written x, y and z), and `rotate`
+  turns about them: `"rotate": "45", "axis": "z"` spins the node on the
+  face. A recess is a work plane and a negative z.
+- **The placement is worked out where the node is**, so it lands on its
+  anchor whatever groups it is in; copy nodes then copy it with the rest.
+  A placement uses copy 0's values: where the node's transform or its
+  target's fields use a copy index, every copy sits where copy 0 does,
+  with a warning.
+- The target frame turns but neither scales nor mirrors, so a node keeps
+  its sizes on a scaled target. A shape that must lie across the axes,
+  as a sheet, raises `unplaceable` when a placement turns it off them.
+- `PATCH` with `"place": null` clears it.
+
+**Refused** (400): placing a node on itself, on a node in it or on one
+it is in, a `by` it doesn't have, and a chain of placements that comes
+back to where it started, through anchors or through bounds (a group
+placed on a node that is placed on the group's contents). The message
+names the chain. A target's feature that goes away later, such as
+`side 7` of a polygon that now has five sides, raises `unplaceable` at
+update. Deleting a node that something is placed on is refused (409,
+`in_use`), as for loads.
+
+**Top level.** `"top_level": true` makes the node's own transform, or
+its placement, global: no transform of the nodes it is in applies. It
+stays in its group for the rest: its order among its siblings, being
+switched off with the group, tags, and as an operand of a boolean, where
+it is combined where it is. Copy nodes don't copy it: it is left once,
+as outside them, and a copy index in its fields is an error. It is
+stored only while true.
+
+Info carries a placed or top-level node's `placed_map`, its map to its
+parent's frame (to the project's, top level) in project units, so
+clients draw it without working placements out; it is absent while the
+node cannot be placed. The model gives each object one composed map as
+before: solvers see no placements.
 
 ## Routes
 
