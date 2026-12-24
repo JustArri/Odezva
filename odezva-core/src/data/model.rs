@@ -29,7 +29,7 @@ use crate::{
         node::{NodeId, NodeKind, Nodes, Operation},
         object::Shape,
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
-        part_model::{Measured, PartModels},
+        part_model::{Measured, PartData, PartModels},
         placing::{Placer, move_excitation, move_spots},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{
@@ -842,6 +842,8 @@ pub enum IssueCode {
     PartModelUnusable,
     /// A warning: a part model measured in shunt, used as a series element.
     ShuntModel,
+    /// A warning: a diode that runs as a measured network, linear.
+    DiodeLinearized,
     /// A warning: a sweep or optimization varies a value of an element
     /// that runs as a part model, which the model doesn't use.
     ModelIgnoresValue,
@@ -5378,6 +5380,15 @@ struct PartModelUse<'a> {
     varied: &'a [(String, String)],
 }
 
+/// What a part model makes of an element.
+#[derive(Clone)]
+enum Resolved {
+    /// A network's impedance, with its fit.
+    Block(TouchstoneBlock, Option<BlockFit>),
+    /// A SPICE diode's parameters by the element's field names, in SI.
+    Diode(BTreeMap<String, f64>),
+}
+
 /// Part number `number`'s block for an element and its fit, when the
 /// project has a model of it that can be used; warns, on the first element
 /// that names it, how it was used or why not.
@@ -5386,8 +5397,12 @@ fn part_model_block(
     known: &PartModelUse,
     (target, what): (IssueTarget, &str),
     (issues, warnings): (&mut Vec<ModelIssue>, &mut Vec<ModelIssue>),
-) -> Option<(TouchstoneBlock, Option<BlockFit>)> {
+) -> Option<Resolved> {
     let model = known.models.get(number)?;
+    let network = match &model.data {
+        PartData::Network(network) => network,
+        PartData::Diode(diode) => return Some(Resolved::Diode(diode.parameters.clone())),
+    };
     let warn = |code, message: String| ModelIssue {
         target,
         field: Some("model".into()),
@@ -5395,7 +5410,7 @@ fn part_model_block(
         message,
     };
     let named = format!("part model '{number}' ('{}')", model.file_name);
-    let (mut block, measured) = match model.network.element_block() {
+    let (mut block, measured) = match network.element_block() {
         Ok(found) => found,
         Err(problem) => {
             warnings.push(warn(
@@ -5443,7 +5458,7 @@ fn part_model_block(
             None
         }
     };
-    Some((block, fit))
+    Some(Resolved::Block(block, fit))
 }
 
 /// The board whose part node `part` is.
@@ -5476,8 +5491,9 @@ fn build_elements(
     part_models: PartModelUse,
 ) -> Vec<ModelElement> {
     let mut model = Vec::new();
-    let mut blocks: HashMap<String, Option<(TouchstoneBlock, Option<BlockFit>)>> = HashMap::new();
-    let mut ideal: BTreeMap<NodeId, Vec<String>> = BTreeMap::new();
+    let mut blocks: HashMap<String, Option<Resolved>> = HashMap::new();
+    // Each board's parts that run ideal, and whether any is a diode.
+    let mut ideal: BTreeMap<NodeId, (Vec<String>, bool)> = BTreeMap::new();
     for (id, element) in elements.iter() {
         if left_out.contains(&id) {
             continue;
@@ -5492,15 +5508,53 @@ fn build_elements(
             }
             blocks[number].clone()
         });
+        let is_diode = matches!(element.circuit(), Circuit::Diode(_));
+        let measured = match measured {
+            Some(Resolved::Diode(_)) if !is_diode => {
+                warnings.push(ModelIssue {
+                    target,
+                    field: Some("model".into()),
+                    code: IssueCode::PartModelUnusable,
+                    message: format!(
+                        "part model '{}' is a SPICE diode model, and it is no diode: it runs as \
+                         its circuit",
+                        element.model().unwrap_or_default()
+                    ),
+                });
+                None
+            }
+            Some(Resolved::Block(..)) if is_diode => {
+                warnings.push(ModelIssue {
+                    target,
+                    field: Some("model".into()),
+                    code: IssueCode::DiodeLinearized,
+                    message: format!(
+                        "it runs as part model '{}', a measured network: linear, at the bias it \
+                         was measured at, its nonlinearity and its own bias lost",
+                        element.model().unwrap_or_default()
+                    ),
+                });
+                measured
+            }
+            measured => measured,
+        };
+        // A diode with none of SPICE's parameters is SPICE's default one.
+        let bare = match element.circuit() {
+            Circuit::Diode(diode) => diode.parameters()[..10]
+                .iter()
+                .all(|(_, value)| value.is_none()),
+            _ => true,
+        };
         let board = element
             .placing()
             .parent()
             .and_then(|part| board_of_part(nodes, part));
         match (&measured, element.model(), board) {
-            (None, _, Some(board)) => ideal
-                .entry(board)
-                .or_default()
-                .push(element.name().to_owned()),
+            (None, _, Some(board)) if bare => {
+                let entry = ideal.entry(board).or_default();
+                entry.0.push(element.name().to_owned());
+                entry.1 |= is_diode;
+            }
             (None, Some(number), None) if !part_models.models.contains_key(number) => warnings
                 .push(ModelIssue {
                     target,
@@ -5510,7 +5564,7 @@ fn build_elements(
                         "the project has no model of part number '{number}': it runs as its circuit"
                     ),
                 }),
-            (Some(_), Some(number), _) => {
+            (Some(Resolved::Block(..)), Some(number), _) => {
                 let feeding: HashSet<String> = element
                     .circuit()
                     .fields()
@@ -5562,26 +5616,33 @@ fn build_elements(
         for place in &places {
             let at = place.binding.copy.restricted(used);
             let circuit = match &measured {
-                Some((block, _)) => Circuit::Touchstone(Box::new(block.clone())),
+                Some(Resolved::Block(block, _)) => Circuit::Touchstone(Box::new(block.clone())),
+                Some(Resolved::Diode(parameters)) => {
+                    let mut circuit = field_values_at(element.circuit(), engine, si, at);
+                    if let Circuit::Diode(diode) = &mut circuit {
+                        diode.set_parameters(parameters);
+                    }
+                    circuit
+                }
                 None => field_values_at(element.circuit(), engine, si, at),
             };
-            let block_fit = match &circuit {
-                Circuit::Touchstone(_) if measured.is_some() => {
-                    measured.as_ref().and_then(|(_, fit)| fit.clone())
-                }
-                Circuit::Touchstone(block) => match block.fit() {
-                    Ok(fit) => Some(fit),
-                    Err(error) => {
-                        issues.push(ModelIssue {
-                            target,
-                            field: Some("circuit".into()),
-                            code: IssueCode::OutOfRange,
-                            message: format!("{what}: {error}"),
-                        });
-                        None
-                    }
+            let block_fit = match (&circuit, &measured) {
+                (Circuit::Touchstone(_), Some(Resolved::Block(_, fit))) => fit.clone(),
+                (circuit, _) => match circuit {
+                    Circuit::Touchstone(block) => match block.fit() {
+                        Ok(fit) => Some(fit),
+                        Err(error) => {
+                            issues.push(ModelIssue {
+                                target,
+                                field: Some("circuit".into()),
+                                code: IssueCode::OutOfRange,
+                                message: format!("{what}: {error}"),
+                            });
+                            None
+                        }
+                    },
+                    _ => None,
                 },
-                _ => None,
             };
             let mut built = ModelElement {
                 id,
@@ -5622,13 +5683,13 @@ fn build_elements(
         }
         dedup_from(issues, start);
     }
-    for (board, parts) in ideal {
+    for (board, (parts, diodes)) in ideal {
         warnings.push(ModelIssue {
             target: IssueTarget::Node { id: board },
             field: None,
             code: IssueCode::IdealParts,
             message: format!(
-                "{}: no measured model, so {} on {} ideal value{}",
+                "{}: no model, so {} on {} ideal value{}{}",
                 parts.join(", "),
                 if parts.len() == 1 {
                     "it runs"
@@ -5637,6 +5698,11 @@ fn build_elements(
                 },
                 if parts.len() == 1 { "its" } else { "their" },
                 if parts.len() == 1 { "" } else { "s" },
+                if diodes {
+                    ", a diode on SPICE's default parameters"
+                } else {
+                    ""
+                },
             ),
         });
     }

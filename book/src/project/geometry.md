@@ -740,8 +740,20 @@ rf               board { source: "6f1c…" }
   each two-pad part left out and why, such as a value that doesn't read.
   Its element's `model` is its part number, from the footprint's first
   field of `MPN`, `Manufacturer Part Number`, `Manufacturer_Part_Number`
-  or `PartNumber`: with a [part model](elements.md#part-models) of that
-  number, it runs as its maker measured it.
+  or `PartNumber`, else its `Sim.Name`: with a [part
+  model](elements.md#part-models) of that number, it runs as its maker
+  measured it.
+- **Diodes**: a footprint whose `Sim.Device` is `D`, or without one whose
+  reference is `D` and a number, becomes a [diode](elements.md#diodes)
+  from its anode's pad to its cathode's (`angle` 0). Its pads come from
+  `Sim.Pins` (`1=K 2=A`, pad numbers), else pads named `A` and `K`, else
+  pad 1 the cathode and pad 2 the anode; one with more pads and no
+  `Sim.Pins` is left out, with a note. Its parameters come from its
+  `Sim.Params` by SPICE's names (`is=4e-9 rs=13 cjo=0.14p`), in the
+  project's units; names it doesn't model (`eg`, `xti`, …) are left
+  out, with a note. A SPICE part model of its part number gives its
+  parameters in their place. `Sim.Library` files are not read: load the
+  `.model` as a part model, under the `Sim.Name`.
 - **Re-import**, `PUT …/geometry/{node}/board` with `file_name` and
   `content`, reads the new file and keeps its nodes by name: a layer,
   net or part still there keeps whether it is enabled, its tags, and a
@@ -755,7 +767,9 @@ rf               board { source: "6f1c…" }
     reference: its topology, other values, whether it is enabled and its
     setups stay; its pads and value follow the file, the value as a
     board parameter does. Its part number stays unless the file gives
-    another. A part that changed kind gets a new element,
+    another. A diode's parameters that hold plain numbers follow the
+    file, one you made an expression keeps it, with a note; its bias and
+    the rest you set stay. A part that changed kind gets a new element,
     with a note, and a gone part's element goes. An element deleted by
     hand comes back; to leave a part out, disable it, or mark it
     do-not-place in KiCad.

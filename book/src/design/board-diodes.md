@@ -1,6 +1,8 @@
 # A board's RF parts: diodes
 
-*Proposal, accepted 2026-12-24.* Step 3 of [a board's RF parts](roadmap.md) on
+*Proposal, accepted and built 2026-12-24*; the [KiCad
+boards](../project/geometry.md#kicad-boards) section and [part
+models](../project/elements.md#part-models) document it as built. Step 3 of [a board's RF parts](roadmap.md) on
 the roadmap, after [values as parameters](board-rf-parts.md) and
 [measured models](board-part-models.md): a board's diodes (ESD
 protection, detectors, varactors, PIN switches) come in as

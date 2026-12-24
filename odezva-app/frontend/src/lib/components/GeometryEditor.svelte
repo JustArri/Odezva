@@ -3076,16 +3076,20 @@
                             {element.model ? `Part number ${element.model}: ` : 'No part number: '}
                             {state.kind === 'measured'
                                 ? `runs as its maker's measurement, ${state.model.file_name}.`
-                                : state.kind === 'unusable'
-                                  ? `its model, ${state.model.file_name}, can't be used, so it runs on its ideal value.`
-                                  : 'no measured model, so it runs on its ideal value.'}
+                                : state.kind === 'spice'
+                                  ? `runs on its maker's SPICE model, ${state.model.file_name}.`
+                                  : state.kind === 'own'
+                                    ? 'no model, so it runs on the SPICE parameters of its element.'
+                                    : state.kind === 'unusable'
+                                      ? `its model, ${state.model.file_name}, can't be used: ${state.reason}.`
+                                      : 'no model, so it runs on its ideal value.'}
                             The board's Parts list sets part numbers and models.
                         </p>
                     {/if}
                     <p class="text-muted text-xs">
                         {loads.length
                             ? `Its element: ${loads.map((load) => load.name).join(', ')}.`
-                            : 'No element: only two-pad resistors, inductors and capacitors with a value get one.'}
+                            : 'No element: only diodes and two-pad resistors, inductors and capacitors with a value get one.'}
                         Disabling the part takes its element out of the model.
                     </p>
                 {/if}

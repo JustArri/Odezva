@@ -12,6 +12,7 @@ use crate::{
         geometry::Point,
         kicad::{self, Layer, Shape as Copper},
         object::{Shape, Vertex},
+        part_model::{spice_diode_parameters, spice_pairs},
     },
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -525,15 +526,62 @@ pub struct Component {
     pub pads: [String; 2],
     /// Its maker's part number, when the footprint gives one.
     pub part_number: Option<String>,
+    /// A diode's parameters from its `Sim.Params`, by the diode element's
+    /// field names, in SI; its pads are anode then cathode.
+    pub diode: Option<BTreeMap<String, Real>>,
 }
 
-/// The board's two-pad R, L and C components; the rest, with why, as
+/// The board's two-pad R, L and C components and its diodes; the rest, with why, as
 /// notes.
 pub fn components(board: &kicad::Board) -> (Vec<Component>, Vec<String>) {
     let mut found = Vec::new();
     let mut notes = Vec::new();
     for footprint in &board.footprints {
         if footprint.dnp {
+            continue;
+        }
+        if kicad::is_diode(footprint) {
+            let reference = &footprint.reference;
+            let [anode, cathode] = match kicad::diode_pads(footprint) {
+                Ok(pads) => pads,
+                Err(why) => {
+                    notes.push(format!("{reference} is a diode, but {why}: left out"));
+                    continue;
+                }
+            };
+            let pairs = footprint
+                .sim_params
+                .as_deref()
+                .map(spice_pairs)
+                .unwrap_or_default();
+            let (parameters, dropped, unread) =
+                spice_diode_parameters(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+            if !dropped.is_empty() {
+                notes.push(format!(
+                    "{reference}: {} {} not modeled, so {} left out",
+                    dropped.join(", "),
+                    if dropped.len() == 1 { "is" } else { "are" },
+                    if dropped.len() == 1 {
+                        "it is"
+                    } else {
+                        "they are"
+                    },
+                ));
+            }
+            for pair in unread {
+                notes.push(format!("{reference}: '{pair}' doesn't read: left out"));
+            }
+            found.push(Component {
+                reference: reference.clone(),
+                kind: 'D',
+                value: 0.0,
+                pads: [
+                    format!("{reference}.{anode}"),
+                    format!("{reference}.{cathode}"),
+                ],
+                part_number: footprint.part_number.clone(),
+                diode: Some(parameters),
+            });
             continue;
         }
         let numbers: Vec<&str> = footprint
@@ -573,6 +621,7 @@ pub fn components(board: &kicad::Board) -> (Vec<Component>, Vec<String>) {
                 format!("{}.{}", footprint.reference, numbers[1]),
             ],
             part_number: footprint.part_number.clone(),
+            diode: None,
         });
     }
     (found, notes)

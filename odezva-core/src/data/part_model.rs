@@ -30,14 +30,40 @@ pub struct Network {
     pub values: Vec<Vec<Complex>>,
 }
 
-/// A part number's model: the network its maker measured.
+/// A part number's model: the network its maker measured, or a SPICE
+/// diode model.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PartModel {
     /// The file it came from, for people.
     pub file_name: String,
-    pub network: Network,
+    #[serde(flatten)]
+    pub data: PartData,
+}
+
+/// What a part model holds.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartData {
+    Network(Network),
+    Diode(SpiceDiode),
+}
+
+/// A SPICE level-1 diode model, as a `.model <name> D(…)` gives it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpiceDiode {
+    /// The model's name in its file.
+    pub name: String,
+    /// Its values by the diode element's field names, in SI:
+    /// `saturation_current`, `series_resistance`, ….
+    pub parameters: BTreeMap<String, f64>,
+    /// The SPICE parameters it gives that the diode element doesn't model,
+    /// as `eg`, `xti`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<String>,
 }
 
 /// A project's part models, by part number.
@@ -71,9 +97,15 @@ pub enum Measured {
 pub struct PartModelInfo {
     pub part_number: String,
     pub file_name: String,
-    pub ports: usize,
-    /// Hz: its first and last frequency.
-    pub band: [f64; 2],
+    /// A network's ports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ports: Option<usize>,
+    /// Hz: a network's first and last frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<[f64; 2]>,
+    /// A SPICE diode model's parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diode: Option<SpiceDiode>,
     /// How it was measured; absent when it can't be used, as `problem`
     /// says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +114,168 @@ pub struct PartModelInfo {
     pub problem: Option<String>,
     /// The elements that name it.
     pub elements: Vec<String>,
+}
+
+/// SPICE's level-1 diode parameters, lower case, and the diode element's
+/// fields they are.
+pub const SPICE_DIODE_PARAMETERS: [(&str, &str); 11] = [
+    ("is", "saturation_current"),
+    ("n", "emission_coefficient"),
+    ("rs", "series_resistance"),
+    ("cjo", "junction_capacitance"),
+    ("cj0", "junction_capacitance"),
+    ("vj", "junction_potential"),
+    ("m", "grading_coefficient"),
+    ("fc", "depletion_coefficient"),
+    ("tt", "transit_time"),
+    ("bv", "breakdown_voltage"),
+    ("ibv", "breakdown_current"),
+];
+
+/// A SPICE number: `1.5`, `2e-9`, `0.14p`, `10meg`, letters after a
+/// suffix (`0.14pF`) ignored, case ignored.
+pub fn spice_number(text: &str) -> Option<f64> {
+    let text = text.trim().to_ascii_lowercase();
+    // The longest start that is a number.
+    let end = (1..=text.len())
+        .rev()
+        .filter(|&end| text.is_char_boundary(end))
+        .find(|&end| {
+            text[..end].starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
+                && text[..end].parse::<f64>().is_ok()
+        })?;
+    let number: f64 = text[..end].parse().ok()?;
+    let rest = &text[end..];
+    let scale = if rest.starts_with("meg") {
+        1e6
+    } else if rest.starts_with("mil") {
+        25.4e-6
+    } else {
+        match rest.chars().next() {
+            None => 1.0,
+            Some('t') => 1e12,
+            Some('g') => 1e9,
+            Some('k') => 1e3,
+            Some('m') => 1e-3,
+            Some('u' | 'µ') => 1e-6,
+            Some('n') => 1e-9,
+            Some('p') => 1e-12,
+            Some('f') => 1e-15,
+            Some(c) if c.is_ascii_alphabetic() => 1.0,
+            Some(_) => return None,
+        }
+    };
+    Some(number * scale)
+}
+
+/// A diode's parameters from SPICE's `name=value` pairs: by the element's
+/// field names, in SI; the names it doesn't model; and the pairs whose
+/// value doesn't read.
+pub fn spice_diode_parameters<'a>(
+    pairs: impl Iterator<Item = (&'a str, &'a str)>,
+) -> (BTreeMap<String, f64>, Vec<String>, Vec<String>) {
+    let mut parameters = BTreeMap::new();
+    let mut dropped = Vec::new();
+    let mut unread = Vec::new();
+    for (name, value) in pairs {
+        let name = name.trim().to_ascii_lowercase();
+        let Some(&(_, field)) = SPICE_DIODE_PARAMETERS
+            .iter()
+            .find(|(spice, _)| *spice == name)
+        else {
+            if !dropped.contains(&name) {
+                dropped.push(name);
+            }
+            continue;
+        };
+        match spice_number(value) {
+            Some(number) => {
+                parameters.insert(field.to_owned(), number);
+            }
+            None => unread.push(format!("{name}={value}")),
+        }
+    }
+    (parameters, dropped, unread)
+}
+
+/// The `name=value` pairs of SPICE text: `is=1e-9 rs = 2`, commas and
+/// brackets as spaces.
+pub fn spice_pairs(text: &str) -> Vec<(String, String)> {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if matches!(c, ',' | '(' | ')') { ' ' } else { c })
+        .collect();
+    // `rs = 2` as `rs=2`.
+    let joined = cleaned
+        .split('=')
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("=");
+    joined
+        .split_whitespace()
+        .filter_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            Some((name.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+/// Reads the SPICE diode model for part number `number` from a library's
+/// text: `.model <name> D(…)` lines, `+` continuing a line, `*` starting
+/// a comment line and `;` a comment. The one named `number` (case
+/// ignored), else the only one.
+pub fn read_spice_diode(text: &str, number: &str) -> Result<SpiceDiode, String> {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.split(';').next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with('*') {
+            continue;
+        }
+        match (line.strip_prefix('+'), lines.last_mut()) {
+            (Some(rest), Some(last)) => {
+                last.push(' ');
+                last.push_str(rest);
+            }
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    let mut models = Vec::new();
+    for line in &lines {
+        let mut words = line.splitn(3, char::is_whitespace);
+        if !words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(".model"))
+        {
+            continue;
+        }
+        let (Some(name), Some(rest)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let kind: String = rest.chars().take_while(char::is_ascii_alphabetic).collect();
+        if kind.eq_ignore_ascii_case("d") {
+            models.push((name.to_owned(), rest[kind.len()..].to_owned()));
+        }
+    }
+    let (name, body) = match models.len() {
+        0 => return Err("it has no `.model <name> D(…)` line".into()),
+        1 => models.remove(0),
+        _ => models
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(number))
+            .ok_or_else(|| format!("it has several diode models and none is named '{number}'"))?,
+    };
+    let pairs = spice_pairs(&body);
+    let (parameters, dropped, unread) =
+        spice_diode_parameters(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+    if let Some(bad) = unread.first() {
+        return Err(format!("model '{name}': '{bad}' doesn't read"));
+    }
+    Ok(SpiceDiode {
+        name,
+        parameters,
+        dropped,
+    })
 }
 
 /// Reads a Touchstone file of one or two ports, version 1 (`.s1p`,
@@ -438,6 +632,30 @@ mod tests {
             }
             assert!(block.fit().is_ok());
         }
+    }
+
+    #[test]
+    fn spice_diode_models_read_with_their_suffixes_and_continuations() {
+        assert_eq!(spice_number("0.14pF"), Some(0.14e-12));
+        assert_eq!(spice_number("10meg"), Some(10e6));
+        assert_eq!(spice_number("1.1E-7"), Some(1.1e-7));
+        assert_eq!(spice_number("2m"), Some(2e-3));
+        assert_eq!(spice_number("x"), None);
+        let library = "* two diodes\n.model OTHER D(IS=1n)\n\
+                       .MODEL BAT15-03W D(IS=1.1e-7 N=1.05 RS = 2.5 ; series\n\
+                       + CJO=0.26p XTI=2 EG=0.69)\n";
+        let diode = read_spice_diode(library, "bat15-03w").unwrap();
+        assert_eq!(diode.name, "BAT15-03W");
+        assert_eq!(diode.parameters["saturation_current"], 1.1e-7);
+        assert_eq!(diode.parameters["series_resistance"], 2.5);
+        assert_eq!(diode.parameters["junction_capacitance"], 0.26e-12);
+        assert_eq!(diode.dropped, vec!["xti".to_owned(), "eg".to_owned()]);
+        assert!(
+            read_spice_diode(library, "nope")
+                .unwrap_err()
+                .contains("several")
+        );
+        assert!(read_spice_diode(".model Q1 NPN(BF=100)", "Q1").is_err());
     }
 
     #[test]

@@ -31,7 +31,10 @@ use crate::{
         },
         order::Order,
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
-        part_model::{PartModel, PartModelInfo, PartModelInput, PartModels, read_touchstone},
+        part_model::{
+            PartData, PartModel, PartModelInfo, PartModelInput, PartModels, read_spice_diode,
+            read_touchstone,
+        },
         placing::{AnchorPoint, End, end_of},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
@@ -392,27 +395,35 @@ fn parents(nodes: &Nodes) -> impl Fn(NodeId) -> Option<NodeId> + '_ {
 
 /// A part model as clients see it.
 fn part_model_info(number: &str, model: &PartModel, elements: &Elements) -> PartModelInfo {
-    let network = &model.network;
-    let (measured, problem) = match network.element_block() {
-        Ok((_, measured)) => (Some(measured), None),
-        Err(problem) => (None, Some(problem)),
-    };
-    PartModelInfo {
+    let mut info = PartModelInfo {
         part_number: number.to_owned(),
         file_name: model.file_name.clone(),
-        ports: network.ports,
-        band: [
-            network.frequencies[0],
-            *network.frequencies.last().expect("two at least"),
-        ],
-        measured,
-        problem,
+        ports: None,
+        band: None,
+        diode: None,
+        measured: None,
+        problem: None,
         elements: elements
             .iter()
             .filter(|(_, element)| element.model() == Some(number))
             .map(|(_, element)| element.name().to_owned())
             .collect(),
+    };
+    match &model.data {
+        PartData::Network(network) => {
+            match network.element_block() {
+                Ok((_, measured)) => info.measured = Some(measured),
+                Err(problem) => info.problem = Some(problem),
+            }
+            info.ports = Some(network.ports);
+            info.band = Some([
+                network.frequencies[0],
+                *network.frequencies.last().expect("two at least"),
+            ]);
+        }
+        PartData::Diode(diode) => info.diode = Some(diode.clone()),
     }
+    info
 }
 
 impl ProjectDefinition {
@@ -1244,6 +1255,10 @@ impl ProjectDefinition {
                 ));
                 continue;
             }
+            if component.kind == 'D' {
+                self.board_diode((id, part), &component, kept, (&mut notes, removed))?;
+                continue;
+            }
             if component.value <= 0.0 && component.kind != 'R' {
                 notes.push(format!("{reference} has no value: left out"));
                 continue;
@@ -1380,50 +1395,127 @@ impl ProjectDefinition {
                     }
                 }
             };
-            let anchor = |at: &str| Point {
-                anchor: Some(Anchor {
-                    node: NodeRef::Id(id),
-                    at: Some(at.to_owned()),
-                }),
-                x: None,
-                y: None,
-                z: None,
-            };
-            match kept {
-                Some(element) => {
-                    let patch = ElementPatch {
-                        position: Some(anchor(&component.pads[0])),
-                        end: Some(Some(anchor(&component.pads[1]))),
-                        circuit: Some(circuit),
-                        // A part number in the file replaces the one set.
-                        model: component.part_number.clone().map(Some),
-                        ..ElementPatch::default()
-                    };
-                    self.elements.update(
-                        element,
-                        patch,
-                        self.domain.dimension(),
-                        &mut self.expressions,
-                    )?;
-                }
-                None => {
-                    let input = ElementInput {
-                        model: component.part_number.clone(),
-                        name: reference,
-                        position: anchor(&component.pads[0]),
-                        end: Some(anchor(&component.pads[1])),
-                        circuit,
-                        placing: Placing {
-                            parent: Some(NodeRef::Id(part)),
-                            ..Placing::default()
-                        },
-                    };
-                    self.elements
-                        .create(input, self.domain.dimension(), &mut self.expressions)?;
+            self.place_part_element((id, part), &component, kept, circuit)?;
+        }
+        Ok(notes)
+    }
+
+    /// Gives part node `part` of board `board` its element between the
+    /// component's pads with `circuit`: updates `kept`, or makes it.
+    fn place_part_element(
+        &mut self,
+        (board, part): (NodeId, NodeId),
+        component: &board::Component,
+        kept: Option<ElementId>,
+        circuit: crate::data::element::Circuit<String>,
+    ) -> Result<(), ProjectError> {
+        let anchor = |at: &str| Point {
+            anchor: Some(Anchor {
+                node: NodeRef::Id(board),
+                at: Some(at.to_owned()),
+            }),
+            x: None,
+            y: None,
+            z: None,
+        };
+        match kept {
+            Some(element) => {
+                let patch = ElementPatch {
+                    position: Some(anchor(&component.pads[0])),
+                    end: Some(Some(anchor(&component.pads[1]))),
+                    circuit: Some(circuit),
+                    // A part number in the file replaces the one set.
+                    model: component.part_number.clone().map(Some),
+                    ..ElementPatch::default()
+                };
+                self.elements.update(
+                    element,
+                    patch,
+                    self.domain.dimension(),
+                    &mut self.expressions,
+                )?;
+            }
+            None => {
+                let input = ElementInput {
+                    model: component.part_number.clone(),
+                    name: component.reference.clone(),
+                    position: anchor(&component.pads[0]),
+                    end: Some(anchor(&component.pads[1])),
+                    circuit,
+                    placing: Placing {
+                        parent: Some(NodeRef::Id(part)),
+                        ..Placing::default()
+                    },
+                };
+                self.elements
+                    .create(input, self.domain.dimension(), &mut self.expressions)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives diode part `component` of board `board` its diode element on
+    /// part node `part`: keeps `kept`, its pads and each parameter that is
+    /// a plain number now the file's, or makes it.
+    fn board_diode(
+        &mut self,
+        (board, part): (NodeId, NodeId),
+        component: &board::Component,
+        kept: Option<ElementId>,
+        (notes, removed): (&mut Vec<String>, &mut Vec<String>),
+    ) -> Result<(), ProjectError> {
+        use crate::data::{
+            element::{Circuit, Diode},
+            field::FieldSet,
+        };
+        let reference = &component.reference;
+        let file = component.diode.clone().unwrap_or_default();
+        let mut own = None;
+        if let Some(element) = kept {
+            let circuit = self
+                .elements
+                .get(element)
+                .expect("found")
+                .circuit()
+                .clone()
+                .map(&mut |_, field: ExprField| field.source(&self.expressions).to_owned());
+            match circuit {
+                Circuit::Diode(diode) => own = Some(*diode),
+                _ => {
+                    notes.push(format!(
+                        "{reference} is now a diode: its element was made again"
+                    ));
+                    removed.extend(self.part_parameters(element));
+                    self.elements.delete(element, &mut self.expressions)?;
+                    self.setups.forget(Switchable::Element(element));
                 }
             }
         }
-        Ok(notes)
+        let kept = own.is_some().then_some(kept).flatten();
+        let mut diode = own.unwrap_or_else(|| Diode::at_rest("0".into(), "1".into()));
+        for (spec, field) in diode.spice_parameters_mut() {
+            let new = file
+                .get(spec.name)
+                .map(|value| tidy(value / self.units.si_factor(spec.quantity)));
+            match field.as_deref().map(str::trim) {
+                Some(source) if source.parse::<Real>().is_err() => {
+                    if new.as_deref() != Some(source) {
+                        notes.push(format!(
+                            "{reference}'s {} is an expression, so it kept it rather than the board's {}",
+                            spec.name,
+                            new.as_deref().unwrap_or("default")
+                        ));
+                    }
+                }
+                _ => *field = new,
+            }
+        }
+        self.place_part_element(
+            (board, part),
+            component,
+            kept,
+            Circuit::Diode(Box::new(diode)),
+        )
     }
 
     /// Board `id`'s layers' settings, by layer name: the dielectrics'
@@ -3004,12 +3096,22 @@ impl Project {
                 "a part number is not empty".into(),
             ));
         }
-        let network = read_touchstone(&input.content).map_err(|error| {
+        // A SPICE library has `.model` lines; a Touchstone file has none.
+        let spice = input
+            .content
+            .lines()
+            .any(|line| line.trim_start().to_ascii_lowercase().starts_with(".model"));
+        let data = if spice {
+            read_spice_diode(&input.content, number).map(PartData::Diode)
+        } else {
+            read_touchstone(&input.content).map(PartData::Network)
+        }
+        .map_err(|error| {
             ProjectError::InvalidPartModel(format!("'{}': {error}", input.file_name))
         })?;
         let model = PartModel {
             file_name: input.file_name,
-            network,
+            data,
         };
         let info = part_model_info(number, &model, &self.definition.elements);
         self.atomically(|definition| {
@@ -9719,6 +9821,211 @@ mod tests {
             .unwrap();
         assert_eq!(project.definition.children(Some(again)).len(), 5);
         assert!(project.update_model().is_valid());
+    }
+
+    #[test]
+    fn board_diodes_come_in_with_their_parameters_and_spice_models() {
+        use crate::{
+            data::{
+                element::{Circuit, Diode, DiodeBias},
+                field::FieldSet,
+                model::IssueCode,
+                part_model::PartModelInput,
+            },
+            expressions::engine::ExpressionValue,
+        };
+
+        let sample = include_str!("kicad/sample.kicad_pcb");
+        let start = sample
+            .find("\t(footprint \"Capacitor_SMD:C_0402_1005Metric\"")
+            .unwrap();
+        let end = start + sample[start..].find("\n\t)\n").unwrap() + 4;
+        let capacitor = &sample[start..end];
+        // A footprint like C1's, elsewhere, with these fields and pads.
+        let footprint = |reference: &str, at: &str, fields: &str, pads: &[&str]| {
+            let mut text = capacitor
+                .replace("(at 120 110 90)", &format!("(at {at} 90)"))
+                .replace(
+                    "\"Reference\" \"C1\"",
+                    &format!("\"Reference\" \"{reference}\""),
+                )
+                .replace("\"Value\" \"10pF\"", "\"Value\" \"BAT15-03W\"");
+            text = text.replace("\t\t(attr smd)", &format!("{fields}\t\t(attr smd)"));
+            for (k, pad) in pads.iter().enumerate().skip(2) {
+                text = text.replace(
+                    "\n\t)\n",
+                    &format!(
+                        "\n\t\t(pad \"{pad}\" smd rect (at 0 {} 90) (size 0.3 0.3) (layers \"F.Cu\"))\n\t)\n",
+                        k as f64 * 0.4
+                    ),
+                );
+            }
+            text
+        };
+        let field = |name: &str, value: &str| format!("\t\t(property \"{name}\" \"{value}\")\n");
+        let board = |params: &str| {
+            let d1 = footprint(
+                "D1",
+                "130 110",
+                &(field("Sim.Device", "D")
+                    + &field("Sim.Params", params)
+                    + &field("Sim.Pins", "1=A 2=K")
+                    + &field("Sim.Name", "BAT15-03W")),
+                &["1", "2"],
+            );
+            let d2 = footprint("D2", "135 110", "", &["1", "2"]);
+            let d3 = footprint("D3", "140 110", &field("Sim.Device", "D"), &["1", "2", "3"]);
+            let at = sample.rfind(')').unwrap();
+            format!("{}{d1}{d2}{d3}{}", &sample[..at], &sample[at..])
+        };
+        let mut project = Project::new(
+            "diodes".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let imported = project
+            .import_board(BoardImport {
+                name: "pcb".into(),
+                file_name: "diodes.kicad_pcb".into(),
+                content: board("is=1.1e-7 rs=2.5 cjo=0.26p xti=2"),
+                parent: None,
+                copper: None,
+                parameters: Default::default(),
+            })
+            .unwrap();
+        let notes = imported.notes.join("\n");
+        assert!(notes.contains("D1: xti is not modeled"), "{notes}");
+        assert!(
+            notes.contains("D3 is a diode, but it has 3 pads"),
+            "{notes}"
+        );
+        let diode = |project: &Project, name: &str| {
+            project
+                .definition
+                .elements
+                .iter()
+                .find(|(_, e)| e.name() == name)
+                .map(|(id, e)| {
+                    let circuit = e.circuit().clone().map(&mut |_, f: ExprField| {
+                        f.source(&project.definition.expressions).to_owned()
+                    });
+                    let anode = e.position().anchor.clone().unwrap().at.unwrap();
+                    match circuit {
+                        Circuit::Diode(diode) => (id, *diode, anode),
+                        _ => panic!("a diode"),
+                    }
+                })
+        };
+        let si = |project: &Project, quantity, text: &Option<String>| {
+            text.as_deref().unwrap().parse::<Real>().unwrap()
+                * project.definition.units.si_factor(quantity)
+        };
+        // D1 from its Sim.Params, anode by Sim.Pins; D2 SPICE's default,
+        // pad 2 its anode; D3 left out.
+        let (d1, d, anode) = diode(&project, "D1").unwrap();
+        assert_eq!(anode, "D1.1");
+        assert!((si(&project, Quantity::Current, &d.saturation_current) - 1.1e-7).abs() < 1e-18);
+        assert!(
+            (si(&project, Quantity::Capacitance, &d.junction_capacitance) - 0.26e-12).abs() < 1e-24
+        );
+        let (_, d2, anode) = diode(&project, "D2").unwrap();
+        assert_eq!(anode, "D2.2");
+        assert!(d2.saturation_current.is_none());
+        assert!(diode(&project, "D3").is_none());
+        let warnings = |project: &mut Project, code: IssueCode| -> Vec<String> {
+            project
+                .update_model()
+                .warnings
+                .iter()
+                .filter(|w| w.code == code)
+                .map(|w| w.message.clone())
+                .collect()
+        };
+        let ideal = warnings(&mut project, IssueCode::IdealParts).join("\n");
+        assert!(ideal.contains("D2") && !ideal.contains("D1"), "{ideal}");
+
+        // Its own expression and bias stay through a re-import; a plain
+        // number follows the file.
+        let mut changed: Diode<String> = d.clone();
+        changed.junction_capacitance = Some("0.2 + 0.06".into());
+        changed.bias = Some(DiodeBias::Current("1e-5".into()));
+        project
+            .update_element(
+                d1,
+                ElementPatch {
+                    circuit: Some(Circuit::Diode(Box::new(changed))),
+                    ..ElementPatch::default()
+                },
+            )
+            .unwrap();
+        let reimported = project
+            .reimport_board(
+                imported.node,
+                BoardReimport {
+                    file_name: "diodes.kicad_pcb".into(),
+                    content: board("is=2e-7 rs=2.5 cjo=0.3p"),
+                    parameters: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            reimported
+                .notes
+                .iter()
+                .any(|note| note.contains("D1's junction_capacitance is an expression")),
+            "{:?}",
+            reimported.notes
+        );
+        let (same, d, _) = diode(&project, "D1").unwrap();
+        assert_eq!(same, d1);
+        assert!((si(&project, Quantity::Current, &d.saturation_current) - 2e-7).abs() < 1e-18);
+        assert_eq!(d.junction_capacitance.as_deref(), Some("0.2 + 0.06"));
+        assert_eq!(d.bias, Some(DiodeBias::Current("1e-5".into())));
+
+        // Its maker's SPICE model, by its Sim.Name, gives what it has.
+        project
+            .set_part_model(
+                "BAT15-03W",
+                PartModelInput {
+                    file_name: "bat15.lib".into(),
+                    content: ".model BAT15-03W D(IS=5e-8 N=1.1)".into(),
+                },
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        let element = model.elements.iter().find(|e| e.id == d1).unwrap();
+        let Circuit::Diode(built) = &element.circuit else {
+            panic!("a diode");
+        };
+        let value = |v: &Option<ExpressionValue>| match v {
+            Some(ExpressionValue::Value { value }) => *value,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(value(&built.saturation_current), 5e-8);
+        assert_eq!(value(&built.emission_coefficient), 1.1);
+        assert!((value(&built.series_resistance) - 2.5).abs() < 1e-12);
+
+        // On a capacitor it isn't used.
+        let c1 = project
+            .definition
+            .elements
+            .iter()
+            .find(|(_, e)| e.name() == "C1")
+            .unwrap()
+            .0;
+        project
+            .update_element(
+                c1,
+                ElementPatch {
+                    model: Some(Some("BAT15-03W".into())),
+                    ..ElementPatch::default()
+                },
+            )
+            .unwrap();
+        let unusable = warnings(&mut project, IssueCode::PartModelUnusable).join("\n");
+        assert!(unusable.contains("it is no diode"), "{unusable}");
     }
 
     #[test]
