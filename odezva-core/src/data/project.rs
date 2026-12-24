@@ -2350,7 +2350,10 @@ impl ProjectDefinition {
                 self.geometry.path(id)
             )));
         }
-        if patch.transform.is_some()
+        if patch
+            .transform
+            .as_ref()
+            .is_some_and(|transform| !transform.is_identity())
             && self
                 .geometry
                 .get(id)
@@ -2369,6 +2372,9 @@ impl ProjectDefinition {
             || patch.parent.is_some()
             || patch.index.is_some()
             || patch.transform.is_some()
+            || patch.net.is_some()
+            || patch.copper.is_some()
+            || patch.footprint.is_some()
         {
             self.check_board_edit(Some(id), None, parent.flatten())?;
         }
@@ -10739,10 +10745,38 @@ mod tests {
         // Its view draws the line, the pads and the via's pads.
         let view = project.board_view(board).unwrap();
         assert_eq!(view.layers.len(), 3);
-        assert_eq!(view.copper.iter().filter(|c| c.layer == "F.Cu").count(), 4);
+        // The line's rectangle and its two round ends, two pads, a via's pad.
+        assert_eq!(view.copper.iter().filter(|c| c.layer == "F.Cu").count(), 6);
         assert_eq!(view.barrels.len(), 1);
         assert!(view.anchors.iter().any(|a| a.name == "R1.2@B.Cu"));
         assert_eq!(view.footprints[0].pads, ["R1.1", "R1.2"]);
+
+        // Its shape changes as copper's: a plane path, 2 mm wide.
+        let line_id = project.resolve_node(&path("F.Cu/in/line")).unwrap();
+        let patch: NodePatch = serde_json::from_value(serde_json::json!({"shape": {
+            "type": "path", "width": "2", "points": [{"x": "1", "y": "5"}, {"x": "0", "y": "0"}]}}))
+        .unwrap();
+        project.update_node(line_id, patch).unwrap();
+        // An 0603 moved to x = 6: the line's end follows its pad.
+        let part = project.resolve_node(&path("parts/R1")).unwrap();
+        let patch: NodePatch = serde_json::from_value(serde_json::json!({"footprint": {
+            "package": "0603", "layer": "F.Cu", "position": {"x": "6", "y": "5"}}}))
+        .unwrap();
+        project.update_node(part, patch).unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let line = model
+            .sheets
+            .iter()
+            .find(|s| s.name == "board/F.Cu/in/line")
+            .unwrap();
+        let Shape::Path { points, .. } =
+            crate::data::shapes::constant_shape(&line.profile).unwrap()
+        else {
+            panic!("a path")
+        };
+        let last = points.last().unwrap().x.unwrap();
+        assert!((last - 5.175e-3).abs() < 1e-9, "{last}");
         assert_eq!(
             model
                 .sheets
@@ -10751,6 +10785,105 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn a_drawn_board_builds_as_the_same_board_imported() {
+        // A 20 × 10 board, a 1 mm track across it and a via on it.
+        let kicad = r#"(kicad_pcb (version 20241229) (generator "pcbnew")
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+            (setup (stackup
+                (layer "F.Cu" (type "copper"))
+                (layer "dielectric 1" (type "core") (thickness 1.6) (material "FR4") (epsilon_r 4.3))
+                (layer "B.Cu" (type "copper"))))
+            (net 0 "") (net 1 "RF")
+            (gr_rect (start 100 100) (end 120 110) (layer "Edge.Cuts"))
+            (segment (start 102 105) (end 118 105) (width 1) (layer "F.Cu") (net 1))
+            (via (at 110 105) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)))"#;
+        let new = || {
+            Project::new(
+                "boards".into(),
+                Dimension::Three,
+                Units::default(),
+                Interval::new("1".into(), "3".into()),
+            )
+            .unwrap()
+        };
+        let mut imported = new();
+        imported
+            .import_board(BoardImport {
+                name: "board".into(),
+                file_name: "line.kicad_pcb".into(),
+                content: kicad.into(),
+                parent: None,
+                copper: None,
+                parameters: Default::default(),
+            })
+            .unwrap();
+        // KiCad's y points down: the same board drawn has it up.
+        let mut drawn = new();
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        drawn
+            .create_node(node(serde_json::json!({
+                "name": "board", "kind": "board",
+                "outline": {"type": "box", "min": {"x": "100", "y": "-110"}, "max": {"x": "120", "y": "-100"}},
+                "children": [
+                    {"name": "F.Cu", "kind": "board_layer", "material": PEC, "copper": true, "children": [
+                        {"name": "RF", "kind": "board_net", "net": "RF", "children": [
+                            {"name": "track", "kind": "copper", "shape": {"type": "path", "width": "1",
+                                "points": [{"x": "102", "y": "-105"}, {"x": "118", "y": "-105"}]}}]}]},
+                    {"name": "core", "kind": "board_layer", "material": VACUUM, "thickness": "1.6"},
+                    {"name": "B.Cu", "kind": "board_layer", "material": PEC, "copper": true},
+                    {"name": "vias", "kind": "board_vias", "children": [
+                        {"name": "RF", "kind": "board_net", "net": "RF", "children": [
+                            {"name": "v", "kind": "via", "position": {"x": "110", "y": "-105"},
+                             "drill": "0.3", "size": "0.6", "from": "F.Cu", "to": "B.Cu"}]}]}
+                ]
+            })))
+            .unwrap();
+        let sample = |project: &mut Project| {
+            let model = project.update_model().clone();
+            assert!(model.is_valid(), "{:?}", model.issues);
+            let mut inside = Vec::new();
+            for i in 0..=88 {
+                for j in 0..=48 {
+                    let (x, y) = (
+                        (99.0 + 0.25 * i as f64) * 1e-3,
+                        (-111.0 + 0.25 * j as f64) * 1e-3,
+                    );
+                    let solid = |z: f64| {
+                        model.geometry.iter().any(|object| {
+                            object
+                                .outline(Dimension::Three)
+                                .unwrap()
+                                .contains(&Point::new(Some(x), Some(y), Some(z)))
+                        })
+                    };
+                    let sheet = |top: bool| {
+                        model.sheets.iter().any(|sheet| {
+                            let at = sheet.at.constant().unwrap();
+                            (at > 0.0) == top
+                                && sheet
+                                    .outline(Dimension::Three)
+                                    .unwrap()
+                                    .contains(&Point::new(Some(x), Some(y), Some(at)))
+                        })
+                    };
+                    inside.push([solid(0.8e-3), solid(1.7e-3), sheet(true), sheet(false)]);
+                }
+            }
+            inside
+        };
+        let (a, b) = (sample(&mut imported), sample(&mut drawn));
+        let differ = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{differ} of {} points differ", a.len());
+        // Something of each: the core, the track, the via's pad below.
+        for k in 0..4 {
+            if k != 1 {
+                assert!(a.iter().any(|p| p[k]), "nothing at {k}");
+            }
+        }
     }
 
     #[test]

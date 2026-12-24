@@ -874,16 +874,40 @@ pub fn loops(shape: &Shape<Real>) -> Vec<Vec<[Real; 2]>> {
             axes,
             pieces,
             half,
-            ..
-        } => line(&pieces)
-            .windows(2)
-            .map(|pair| {
-                crate::data::board::stadium(pair[0], pair[1], 2.0 * half)
-                    .into_iter()
-                    .map(|q| at(center, axes, q))
-                    .collect()
-            })
-            .collect(),
+            ends,
+        } => {
+            // Each segment a rectangle, round where segments join, and at
+            // the ends when they are round.
+            let points = line(&pieces);
+            let n = points.len();
+            let mut rings: Vec<Vec<[Real; 2]>> = points
+                .windows(2)
+                .map(|pair| {
+                    let (a, b) = (pair[0], pair[1]);
+                    let length = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-30);
+                    let side = [
+                        -(b[1] - a[1]) / length * half,
+                        (b[0] - a[0]) / length * half,
+                    ];
+                    vec![
+                        [a[0] + side[0], a[1] + side[1]],
+                        [b[0] + side[0], b[1] + side[1]],
+                        [b[0] - side[0], b[1] - side[1]],
+                        [a[0] - side[0], a[1] - side[1]],
+                    ]
+                })
+                .collect();
+            let round = ends == crate::data::object::PathEnds::Round;
+            for (k, &point) in points.iter().enumerate() {
+                if round || (k > 0 && k + 1 < n) {
+                    rings.push(crate::data::board::circle(point, half));
+                }
+            }
+            rings
+                .into_iter()
+                .map(|ring| ring.into_iter().map(|q| at(center, axes, q)).collect())
+                .collect()
+        }
         _ => Vec::new(),
     }
 }

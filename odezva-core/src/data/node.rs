@@ -1243,6 +1243,8 @@ pub struct NodePatch {
     pub copper: Option<bool>,
     /// A drawn board's part's; replaces it whole.
     pub footprint: Option<Footprint<String>>,
+    /// A drawn board's net's.
+    pub net: Option<String>,
     /// Drawn copper's anchor for a path's first point; `null` clears it.
     #[serde(default, deserialize_with = "some_or_null")]
     pub start: Option<Option<Anchor>>,
@@ -2283,7 +2285,18 @@ impl Nodes {
                     "board_layer",
                 ][..],
             ),
-            (patch.shape.is_some(), "shape", &["object"]),
+            (patch.shape.is_some(), "shape", &["object", "copper"]),
+            (patch.outline.is_some(), "outline", &["board"]),
+            (patch.copper.is_some(), "copper", &["board_layer"]),
+            (patch.net.is_some(), "net", &["board_net"]),
+            (patch.footprint.is_some(), "footprint", &["board_part"]),
+            (patch.start.is_some(), "start", &["copper"]),
+            (patch.end.is_some(), "end", &["copper"]),
+            (patch.position.is_some(), "position", &["via"]),
+            (patch.drill.is_some(), "drill", &["via"]),
+            (patch.size.is_some(), "size", &["via"]),
+            (patch.from.is_some(), "from", &["via"]),
+            (patch.to.is_some(), "to", &["via"]),
             (patch.operation.is_some(), "operation", &["boolean"]),
             (patch.bevels.is_some(), "bevels", &["boolean"]),
             (patch.steps.is_some(), "steps", &["array"]),
@@ -2327,7 +2340,10 @@ impl Nodes {
                 return refuse(field);
             }
         }
-        if let Some(shape) = &patch.shape {
+        // Copper's plane shape is checked with its kind's fields below.
+        if let Some(shape) = &patch.shape
+            && matches!(node.kind, NodeKind::Object { .. })
+        {
             shape.check_axes(dimension)?;
             check_fields(shape)?;
         }
@@ -2351,7 +2367,13 @@ impl Nodes {
             || conductor
             || matches!(
                 node.kind,
-                NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+                NodeKind::Mesh { .. }
+                    | NodeKind::Board { .. }
+                    | NodeKind::BoardLayer { .. }
+                    | NodeKind::BoardNet { .. }
+                    | NodeKind::BoardPart { .. }
+                    | NodeKind::Copper { .. }
+                    | NodeKind::Via { .. }
             )
             || node.kind.sweeps()
             || matches!(node.kind, NodeKind::Loft { .. })
@@ -2562,6 +2584,11 @@ impl Nodes {
                 NodeKind::Board { outline, .. } => {
                     if let Some(new) = patch.outline.clone() {
                         *outline = Some(new);
+                    }
+                }
+                NodeKind::BoardNet { net } => {
+                    if let Some(new) = patch.net.clone() {
+                        *net = new;
                     }
                 }
                 NodeKind::BoardPart { footprint } => {
