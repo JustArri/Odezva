@@ -400,6 +400,13 @@ impl<F> Vertex<F> {
         }
     }
 
+    /// How many points it stands for: 1, or a stretch's samples.
+    pub fn samples(&self) -> usize {
+        self.u
+            .as_ref()
+            .map_or(1, |stretch| stretch.segments() as usize + 1)
+    }
+
     /// The specs of its coordinates: a stretch's may use `$u`.
     fn coordinate_specs(&self) -> [&'static FieldSpec; 3] {
         match self.u {
@@ -408,7 +415,7 @@ impl<F> Vertex<F> {
         }
     }
 
-    fn prefixed_fields(&self, prefix: &str) -> Vec<(String, &'static FieldSpec, &F)> {
+    pub(crate) fn prefixed_fields(&self, prefix: &str) -> Vec<(String, &'static FieldSpec, &F)> {
         let [sx, sy, sz] = self.coordinate_specs();
         let mut fields: Vec<_> = [(sx, &self.x), (sy, &self.y), (sz, &self.z)]
             .into_iter()
@@ -436,7 +443,7 @@ impl<F> Vertex<F> {
         fields
     }
 
-    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Vertex<G> {
+    pub(crate) fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Vertex<G> {
         let [sx, sy, sz] = self.coordinate_specs();
         Vertex {
             x: self.x.map(|value| f(sx, value)),
@@ -455,7 +462,7 @@ impl<F> Vertex<F> {
 
     /// Checks the point and its arc's point with `check`, and that it does
     /// not both round and cut its corner, nor bevel a path's.
-    fn check(
+    pub(crate) fn check(
         &self,
         what: &str,
         path: bool,
@@ -526,12 +533,7 @@ fn check_vertices<F>(
     let least = if path { 2 } else { 3 };
     let what = if path { "a path" } else { "a polygon" };
     // A stretch stands for its samples.
-    let count = |points: &[Vertex<F>]| -> usize {
-        points
-            .iter()
-            .map(|v| v.u.as_ref().map_or(1, |s| s.segments() as usize + 1))
-            .sum()
-    };
+    let count = |points: &[Vertex<F>]| -> usize { points.iter().map(Vertex::samples).sum() };
     if count(points) < least {
         return Err(ProjectError::InvalidShape(format!(
             "{what} needs at least {least} points, not {}",

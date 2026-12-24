@@ -974,9 +974,9 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
                     NodeKind::Wire {
                         material: PEC,
                         path: vec![
-                            point("18", "8", "6"),
-                            point("18", "14", "6"),
-                            point("18", "14", "12"),
+                            point("18", "8", "6").into(),
+                            point("18", "14", "6").into(),
+                            point("18", "14", "12").into(),
                         ],
                         radius: "0.1".into(),
                         straight: false,
@@ -3332,7 +3332,10 @@ fn wire_dipole(radius: &str, cells: &str) -> f64 {
             "dipole",
             NodeKind::Wire {
                 material: PEC,
-                path: vec![point("100", "100", "75"), point("100", "100", "225")],
+                path: vec![
+                    point("100", "100", "75").into(),
+                    point("100", "100", "225").into(),
+                ],
                 radius: radius.into(),
                 straight: false,
             },
@@ -3416,7 +3419,7 @@ fn backscatter_resonance(paths: &[Vec<[f64; 3]>], straight: bool, tilt: f64, gro
     for (k, path) in paths.iter().enumerate() {
         let path = path
             .iter()
-            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()).into())
             .collect();
         project
             .create_node(NodeInput::new(
@@ -3557,7 +3560,7 @@ fn straight_dipole(paths: &[Vec<[f64; 3]>], cells: &str) -> f64 {
     for (k, path) in paths.iter().enumerate() {
         let path = path
             .iter()
-            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()).into())
             .collect();
         project
             .create_node(NodeInput::new(
@@ -3688,7 +3691,7 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     for (k, path) in wires.iter().enumerate() {
         let path = path
             .iter()
-            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()).into())
             .collect();
         project
             .create_node(NodeInput::new(
@@ -3760,7 +3763,7 @@ fn joined_dipole(pieces: &[(bool, Vec<[f64; 3]>)]) -> f64 {
     for (k, (straight, path)) in pieces.iter().enumerate() {
         let path = path
             .iter()
-            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()).into())
             .collect();
         project
             .create_node(NodeInput::new(
@@ -3867,7 +3870,10 @@ fn lossy_wire_line(sigma: &str, solver: &str) -> (Results<Array>, f64) {
             "line",
             NodeKind::Wire {
                 material: metal,
-                path: vec![point("20", "20", "4"), point("220", "20", "4")],
+                path: vec![
+                    point("20", "20", "4").into(),
+                    point("220", "20", "4").into(),
+                ],
                 radius: "0.1".into(),
                 straight: true,
             },
@@ -3988,7 +3994,10 @@ fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
             "monopole",
             NodeKind::Wire {
                 material: PEC,
-                path: vec![point("100", "100", "0"), point("100", "100", "75")],
+                path: vec![
+                    point("100", "100", "0").into(),
+                    point("100", "100", "75").into(),
+                ],
                 radius: "0.5".into(),
                 straight: false,
             },
@@ -4044,7 +4053,10 @@ fn fed_monopole(through: bool) -> f64 {
             "monopole",
             NodeKind::Wire {
                 material: PEC,
-                path: vec![point("100", "100", foot), point("100", "100", "75")],
+                path: vec![
+                    point("100", "100", foot).into(),
+                    point("100", "100", "75").into(),
+                ],
                 radius: "0.5".into(),
                 straight: false,
             },
@@ -4099,6 +4111,7 @@ fn closed_staircase(max_time: &str) -> f64 {
                 &at(8.0, 0.5 * k + 0.2 * (2.3 * k).cos() - 0.2),
                 &at(3.0, 0.6 * k + 0.13 * k.sin()),
             )
+            .into()
         })
         .collect();
     project
@@ -7145,7 +7158,7 @@ fn a_subgridded_dipole_of_straight_wires_runs_on_the_gpu_as_on_the_cpu() {
         let to = [80.0 + sign * 36.0 * sin, 80.0, from + sign * 36.0 * cos];
         let path = [[80.0, 80.0, from], to]
             .iter()
-            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()))
+            .map(|p| point(&p[0].to_string(), &p[1].to_string(), &p[2].to_string()).into())
             .collect();
         project
             .create_node(NodeInput::new(

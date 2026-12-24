@@ -2422,9 +2422,14 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 straight,
             } => {
                 let points: Option<Vec<[Real; 3]>> = path
-                    .iter()
-                    .map(|point| {
-                        let point = constant_point(point)?;
+                    .into_iter()
+                    .map(|vertex| {
+                        let point = constant_point(&Point {
+                            anchor: None,
+                            x: vertex.x,
+                            y: vertex.y,
+                            z: vertex.z,
+                        })?;
                         let get = |axis: Axis| point.get(axis).copied().unwrap_or(0.0);
                         Some(map.apply([get(Axis::X), get(Axis::Y), get(Axis::Z)]))
                     })

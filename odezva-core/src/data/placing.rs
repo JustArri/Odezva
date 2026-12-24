@@ -259,7 +259,7 @@ impl ProjectDefinition {
                 )));
             }
             if let NodeKind::Wire { path: points, .. } = node.kind() {
-                return check_wire_name(points.len(), at)
+                return check_wire_name(&crate::data::stretches::counts(points), at)
                     .map_err(|error| invalid(format!("{path}.anchor: {error}")));
             }
             let Some((shape, _)) = self.solid_of(id, &|_| 1.0) else {
@@ -452,8 +452,9 @@ impl ProjectDefinition {
     }
 }
 
-/// A wire's points where they are, if constant.
-type WirePoints = Option<Vec<[Real; 3]>>;
+/// A wire's points, its stretches sampled, if constant; whether it runs
+/// straight; how many points each entry of its path stands for.
+type WirePoints = (Option<Vec<[Real; 3]>>, bool, Vec<usize>);
 
 /// Places the points of elements, excitations and outputs for the model:
 /// every anchor and parent resolved into plain coordinates in meters.
@@ -471,9 +472,8 @@ pub(crate) struct Placer {
     /// The entries' sample counts of shapes and profiles with stretches,
     /// so that features count entries.
     layouts: BTreeMap<NodeId, crate::data::stretches::Layout>,
-    /// Every wire's points in its own frame, in meters, when constant.
-    /// Each wire's points, if constant, and whether it runs straight.
-    wires: BTreeMap<NodeId, (WirePoints, bool)>,
+    /// Every wire's points in its own frame, in meters.
+    wires: BTreeMap<NodeId, WirePoints>,
     /// Every board's pads, in its own frame, in meters.
     boards: BTreeMap<NodeId, Result<Vec<Feature>, String>>,
     paths: BTreeMap<NodeId, String>,
@@ -518,15 +518,30 @@ impl Placer {
                 layouts.insert(id, layout);
             }
             if let NodeKind::Wire { path, straight, .. } = node.kind() {
-                let points: Option<Vec<[Real; 3]>> = path
-                    .iter()
-                    .map(|point| {
-                        let point =
-                            constant_point(&field_values(point, &definition.expressions, si))?;
+                let length = si(Quantity::Length);
+                let NodeKind::Wire { path: values, .. } = crate::data::stretches::sampled_kind(
+                    node.kind(),
+                    field_values(node.kind(), &definition.expressions, si),
+                    &definition.expressions,
+                    length,
+                    crate::expressions::CopyIndex::ZERO,
+                ) else {
+                    unreachable!("a wire");
+                };
+                let points: Option<Vec<[Real; 3]>> = values
+                    .into_iter()
+                    .map(|vertex| {
+                        let point = constant_point(&Point {
+                            anchor: None,
+                            x: vertex.x,
+                            y: vertex.y,
+                            z: vertex.z,
+                        })?;
                         Some([point.x?, point.y?, point.z?])
                     })
                     .collect();
-                wires.insert(id, (points, *straight));
+                let counts = crate::data::stretches::counts(path);
+                wires.insert(id, (points, *straight, counts));
             }
             if let NodeKind::Board { .. } = node.kind() {
                 let pads = definition
@@ -580,14 +595,14 @@ impl Placer {
                 .cloned()
                 .ok_or_else(|| format!("board '{}' has no pad '{at}'", self.paths[&id]));
         }
-        if let Some((points, straight)) = self.wires.get(&id) {
+        if let Some((points, straight, counts)) = self.wires.get(&id) {
             let points = points.as_ref().ok_or_else(|| {
                 format!(
                     "the path of wire '{}' has no constant value",
                     self.paths[&id]
                 )
             })?;
-            return wire_features(points, *straight)
+            return wire_features(points, *straight, counts)
                 .into_iter()
                 .find(|feature| feature.name == at.trim())
                 .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]));
@@ -967,9 +982,9 @@ impl ProjectDefinition {
             point: point(map.apply([0.0; 3])),
             flat: false,
         }];
-        if let Some((Some(wire), straight)) = placer.wires.get(&id) {
+        if let Some((Some(wire), straight, counts)) = placer.wires.get(&id) {
             points.extend(
-                wire_features(wire, *straight)
+                wire_features(wire, *straight, counts)
                     .into_iter()
                     .map(|feature| AnchorPoint {
                         at: Some(feature.name),

@@ -7796,7 +7796,11 @@ mod tests {
                 "feed",
                 NodeKind::Wire {
                     material: PEC,
-                    path: vec![p("0", "0", "-10"), p("0", "0", "0"), p("6", "0", "0")],
+                    path: vec![
+                        p("0", "0", "-10").into(),
+                        p("0", "0", "0").into(),
+                        p("6", "0", "0").into(),
+                    ],
                     radius: "0.2".into(),
                     straight: false,
                 },
@@ -7843,7 +7847,7 @@ mod tests {
                 .update_node(
                     wire,
                     NodePatch {
-                        path: Some(vec![p("0", "0", "0")]),
+                        path: Some(vec![p("0", "0", "0").into()]),
                         ..Default::default()
                     },
                 )
@@ -7856,8 +7860,8 @@ mod tests {
                 NodeKind::Wire {
                     material: PEC,
                     path: vec![
-                        Point::xz("0".into(), "0".into()),
-                        Point::xz("1".into(), "0".into())
+                        Point::xz("0".into(), "0".into()).into(),
+                        Point::xz("1".into(), "0".into()).into()
                     ],
                     radius: "0.1".into(),
                     straight: false,
@@ -9697,6 +9701,70 @@ mod tests {
         ] {
             assert!(add(&mut project, "bad", points).is_err());
         }
+    }
+
+    #[test]
+    fn a_straight_wires_stretch_is_sampled_and_its_ends_anchor() {
+        use crate::data::node::NodeKind;
+
+        let mut project = Project::new(
+            "helix".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let wire = |straight: bool, points: serde_json::Value| -> NodeInput {
+            NodeInput::new(
+                "helix",
+                NodeKind::Wire {
+                    material: PEC,
+                    path: serde_json::from_value(points).unwrap(),
+                    radius: "0.1".into(),
+                    straight,
+                },
+            )
+        };
+        // A feed up to a helix of two turns, 8 steps a turn.
+        let helix = serde_json::json!([
+            { "x": "0", "y": "0", "z": "-2" },
+            { "x": "3 * cos(4 * PI * $u)", "y": "3 * sin(4 * PI * $u)", "z": "10 * $u",
+              "u": { "segments": 16 } } ]);
+        let id = project.create_node(wire(true, helix.clone())).unwrap();
+        let model = project.update_model().clone();
+        assert_eq!(model.wires.len(), 1);
+        assert_eq!(model.wires[0].points.len(), 18);
+        let top = model.wires[0].points[17];
+        assert!(
+            (top[0] - 3e-3).abs() < 1e-12 && top[1].abs() < 1e-12,
+            "{top:?}"
+        );
+        assert!((top[2] - 1e-2).abs() < 1e-12, "{top:?}");
+
+        let info = project.node(id).unwrap();
+        assert_eq!(info.sampled_path.map(|path| path.len()), Some(18));
+
+        let anchors = project.anchor_points(id).unwrap();
+        let at = |name: &str| {
+            anchors
+                .iter()
+                .find(|a| a.at.as_deref() == Some(name))
+                .map(|a| (a.point.x.unwrap(), a.point.z.unwrap()))
+        };
+        assert_eq!(at("points[1]"), Some((3.0, 0.0)));
+        let end = at("points[1] end").unwrap();
+        assert!((end.0 - 3.0).abs() < 1e-9 && (end.1 - 10.0).abs() < 1e-9);
+        assert_eq!(at("end").map(|e| e.1.round()), Some(10.0));
+        assert_eq!(at("points[2]"), None);
+
+        // Only a straight wire takes a stretch, and a wire's points no
+        // arcs or bevels.
+        assert!(project.create_node(wire(false, helix)).is_err());
+        let beveled = serde_json::json!([
+            { "x": "0", "y": "0", "z": "0" },
+            { "x": "1", "y": "0", "z": "0", "fillet": "0.1" },
+            { "x": "1", "y": "1", "z": "0" } ]);
+        assert!(project.create_node(wire(true, beveled)).is_err());
     }
 
     #[test]

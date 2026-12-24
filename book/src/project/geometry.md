@@ -102,7 +102,8 @@ range).
   `$u` is refused anywhere else. A stretch takes no `through`, `fillet` or
   `chamfer`; the point after it may bevel its own corner. Polygons, holes
   and paths take stretches, so do sheets' profiles and with them extrudes
-  and revolves; a polygon's least three points count its samples.
+  and revolves, and [straight wires](#sheets-and-wires); a polygon's least
+  three points count its samples.
 - **Holes** are polygons, with arcs and bevels too, that the outline
   leaves out: `"holes": [[{ "x": "4", "z": "4" }, …]]`. Each lies inside
   the outline, apart from the others (`invalid_shape` otherwise).
@@ -438,7 +439,12 @@ Resolving them would cost cells for nothing.
   next, at any angle, and its points need not lie on mesh lines: a
   slanted wire, a loop or a helix drawn as a polygon keeps its length,
   where a wire along the axes is a staircase up to √2 longer. It is off
-  by default, so a stored project keeps its meaning. Straight wires that
+  by default, so a stored project keeps its meaning. Its points may be
+  stretches (above), so a helix of four turns is one entry,
+  `{ "x": "r * cos(8 * PI * $u)", "y": "r * sin(8 * PI * $u)", "z": "h * $u",
+  "u": { "segments": 64 } }`; a wire along the axes takes none, as it
+  would make a curve a staircase. A wire's points take no `through`,
+  `fillet` or `chamfer`. Straight wires that
   share an end point join there; one ending on a conductor or an electric
   face is grounded. A port or element whose end lies on a straight wire
   joins it there, at the mesh lines the mesher puts through its ends; if
@@ -777,7 +783,7 @@ The features, in the shape's own coordinates:
 | Cylinder, cone | `center`, `start`, `end` (its axis' ends) |
 | Torus | `center` |
 | Revolve node | `center` (of its bounds), `origin` |
-| Wire node | `start`, `end`, `middle` (half its length along its runs, or its pieces when straight), `points[k]` |
+| Wire node | `start`, `end`, `middle` (half its length along its runs, or its pieces when straight), `points[k]`; a stretch's last point `points[k] end` |
 | Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
 | Extrude node | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 

@@ -585,8 +585,10 @@ fn normalized(name: &str) -> Vec<String> {
 
 /// A wire's named points, in its own frame: `start`, `end`, `middle`
 /// (halfway along its path, which runs along x, then y, then z from each
-/// point to the next, or `straight`) and `points[k]`.
-pub fn wire_features(points: &[[Real; 3]], straight: bool) -> Vec<Feature> {
+/// point to the next, or `straight`) and `points[k]`, entry k of its path
+/// as stored, whose sample counts are `counts`: a stretch's first point,
+/// and `points[k] end` its last.
+pub fn wire_features(points: &[[Real; 3]], straight: bool, counts: &[usize]) -> Vec<Feature> {
     let feature = |name: String, point: [Real; 3]| Feature {
         name,
         point,
@@ -627,27 +629,40 @@ pub fn wire_features(points: &[[Real; 3]], straight: bool) -> Vec<Feature> {
         feature("end".into(), points.last().copied().unwrap_or_default()),
         feature("middle".into(), middle),
     ];
-    features.extend(
-        points
-            .iter()
-            .enumerate()
-            .map(|(k, &point)| feature(format!("points[{k}]"), point)),
-    );
+    let mut start = 0;
+    for (k, &count) in counts.iter().enumerate() {
+        let Some(&first) = points.get(start) else {
+            break;
+        };
+        features.push(feature(format!("points[{k}]"), first));
+        if count > 1
+            && let Some(&last) = points.get(start + count - 1)
+        {
+            features.push(feature(format!("points[{k}] end"), last));
+        }
+        start += count;
+    }
     features
 }
 
-/// Whether `name` names a point of a wire of `count` points; the error
-/// lists the names it has.
-pub fn check_wire_name(count: usize, name: &str) -> Result<(), String> {
-    if wire_features(&vec![[0.0; 3]; count], false)
+/// Whether `name` names a point of a wire whose path's entries stand for
+/// `counts` points; the error lists the names it has.
+pub fn check_wire_name(counts: &[usize], name: &str) -> Result<(), String> {
+    let total = counts.iter().sum();
+    if wire_features(&vec![[0.0; 3]; total], false, counts)
         .iter()
         .any(|feature| feature.name == name.trim())
     {
         return Ok(());
     }
+    let ends = if counts.iter().any(|&count| count > 1) {
+        ", and `points[k] end` at the last point of stretch k"
+    } else {
+        ""
+    };
     Err(format!(
-        "a wire has no '{name}'; it has start, end, middle and points[0] to points[{}]",
-        count.saturating_sub(1)
+        "a wire has no '{name}'; it has start, end, middle and points[0] to points[{}]{ends}",
+        counts.len().saturating_sub(1)
     ))
 }
 
@@ -822,7 +837,7 @@ mod tests {
     fn a_straight_wires_middle_lies_halfway_along_its_pieces() {
         let points = [[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [3.0, 4.0, 10.0]];
         let middle = |straight| {
-            wire_features(&points, straight)
+            wire_features(&points, straight, &[1; 3])
                 .into_iter()
                 .find(|f| f.name == "middle")
                 .map(|f| f.point)

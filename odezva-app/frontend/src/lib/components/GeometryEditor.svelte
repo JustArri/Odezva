@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { drawn } from '$lib/stretches';
+    import { drawn, entryStarts, linearInU } from '$lib/stretches';
     import Icon from '@iconify/svelte';
     import { nodeBox } from '$lib/nodeBounds';
     import boxIcon from '@iconify-icons/lucide/box';
@@ -25,6 +25,7 @@
     import polygonIcon from '@iconify-icons/lucide/pentagon';
     import boardIcon from '@iconify-icons/lucide/circuit-board';
     import minus from '@iconify-icons/lucide/minus';
+    import ellipsis from '@iconify-icons/lucide/ellipsis';
     import extrudeIcon from '@iconify-icons/lucide/arrow-up-from-line';
     import revolveIcon from '@iconify-icons/lucide/rotate-3d';
     import layerIcon from '@iconify-icons/lucide/layers';
@@ -92,7 +93,7 @@
     import type { TreeFilters } from '$lib/state/ui.svelte';
     import { loadsIn, type Load } from '$lib/anchors';
     import { cssColor } from '$lib/materials';
-    import { shapeSource, shapeSummary } from '$lib/shapes';
+    import { shapeSource, shapeSummary, vertexSource } from '$lib/shapes';
     import {
         children,
         groupContentBounds,
@@ -141,7 +142,7 @@
     import * as api from '$lib/generated/editor/api';
     import { ok } from '$lib/api/fetch';
     import { profileAxes } from '$lib/solids';
-    import type { Axis, PointString, ShapeString } from '$lib/generated/editor/models';
+    import type { Axis, ExprInfo, ShapeString, VertexString } from '$lib/generated/editor/models';
     import OptionalExpr from './OptionalExpr.svelte';
     import Help from './Help.svelte';
 
@@ -629,14 +630,58 @@
         return { type: 'box', ...box };
     }
 
+    type WireInfo = Extract<ConductorInfo, { kind: 'wire' }>;
+
     /** A wire's path as sources, with one point's coordinate set, or a point added or taken. */
-    function pathOf(wire: Extract<ConductorInfo, { kind: 'wire' }>): PointString[] {
-        return wire.path.map((point) => ({
-            ...(point.anchor ? { anchor: point.anchor } : {}),
-            x: point.x?.expression ?? '0',
-            y: point.y?.expression ?? '0',
-            z: point.z?.expression ?? '0'
-        }));
+    function pathOf(wire: WireInfo): VertexString[] {
+        return wire.path.map(vertexSource);
+    }
+
+    /** An optional field left out: empty, with nothing to show. */
+    const absent: ExprInfo = { expression: '', value: { kind: 'unevaluated' } };
+
+    /** The wire point whose stretch range is open, as `wire id:index`. */
+    let openWirePoint = $state<string | null>(null);
+
+    /**
+     * Makes point `k` of a straight wire a stretch, a straight run in `$u`
+     * from it to the next point to start from, or a plain point again at
+     * where it starts.
+     */
+    function toggleWireStretch(wire: WireInfo, k: number) {
+        const path = pathOf(wire);
+        const value = (info: ExprInfo | null | undefined) =>
+            info?.value.kind === 'value' ? info.value.value : null;
+        const starts = entryStarts(wire.path, wire.sampled_path);
+        const at = (j: number) => {
+            const point = starts[j];
+            if (!point) return null;
+            const xyz = [value(point.x), value(point.y), value(point.z)];
+            return xyz.every((v) => v != null) ? (xyz as number[]) : null;
+        };
+        const a = at(k);
+        // The last point runs on as far again as from the one before.
+        const before = at(k - 1);
+        const b =
+            k + 1 < starts.length
+                ? at(k + 1)
+                : a && before
+                  ? a.map((v, i) => 2 * v - before[i])
+                  : null;
+        const point = path[k];
+        if (point.u) {
+            const plain: VertexString = { ...point, u: undefined };
+            path[k] = a ? { ...plain, x: String(a[0]), y: String(a[1]), z: String(a[2]) } : plain;
+        } else {
+            if (!a || !b) return Promise.resolve();
+            path[k] = {
+                x: linearInU(a[0], b[0]),
+                y: linearInU(a[1], b[1]),
+                z: linearInU(a[2], b[2]),
+                u: { segments: 32 }
+            };
+        }
+        return patch(wire.id, { path });
     }
 
     function toggle(id: number) {
@@ -2161,6 +2206,7 @@
                     <section class="grid gap-2">
                         <ShapeFields
                             shape={target.shape}
+                            sampled={target.sampled}
                             {unit}
                             {space}
                             commit={(shape) => patch(target.id, { shape })} />
@@ -2325,6 +2371,7 @@
                             {@const frame = intoXZ([u, v])}
                             <ShapeFields
                                 shape={renameAxes(sheet.profile, frame)}
+                                sampled={sheet.sampled ? renameAxes(sheet.sampled, frame) : null}
                                 {unit}
                                 axes={{ x: u, z: v }}
                                 commit={(shape) =>
@@ -2433,6 +2480,10 @@
                                 <input
                                     type="checkbox"
                                     checked={!!wire.straight}
+                                    disabled={!!wire.straight && wire.path.some((p) => p.u)}
+                                    title={wire.straight && wire.path.some((p) => p.u)
+                                        ? 'Only a straight wire takes stretches: make its stretches points first'
+                                        : undefined}
                                     onchange={(event) =>
                                         attempt(() =>
                                             patch(wire.id, {
@@ -2451,17 +2502,25 @@
                         </div>
                         <div class="grid gap-2">
                             <div
-                                class="text-muted grid grid-cols-[2rem_1fr_1fr_1fr_2rem] gap-2 text-xs">
+                                class="text-muted grid grid-cols-[2rem_1fr_1fr_1fr_2rem_2rem] gap-2 text-xs">
                                 <span>#</span>
                                 <span>x ({unit})</span>
                                 <span>y ({unit})</span>
                                 <span>z ({unit})</span>
                                 <span></span>
+                                <span></span>
                             </div>
                             {#each wire.path as point, k (k)}
+                                {@const key = `${wire.id}:${k}`}
                                 <div
-                                    class="grid grid-cols-[2rem_1fr_1fr_1fr_2rem] items-center gap-2">
-                                    <span class="text-muted text-xs tabular-nums">{k}</span>
+                                    class="grid grid-cols-[2rem_1fr_1fr_1fr_2rem_2rem] items-center gap-2">
+                                    <span
+                                        class="text-muted text-xs tabular-nums"
+                                        title={point.u
+                                            ? `Point ${k} is a stretch: its coordinates are formulas in $u`
+                                            : undefined}>
+                                        {k}{point.u ? ' ∿' : ''}
+                                    </span>
                                     {#each ['x', 'y', 'z'] as const as axis (axis)}
                                         <ExprInput
                                             {unit}
@@ -2472,6 +2531,16 @@
                                                 return patch(wire.id, { path });
                                             }} />
                                     {/each}
+                                    <button
+                                        type="button"
+                                        class={['btn btn-ghost', point.u ? '' : 'text-muted']}
+                                        title="Stretch of point {k}"
+                                        aria-label="Stretch of point {k}"
+                                        aria-expanded={openWirePoint === key}
+                                        onclick={() =>
+                                            (openWirePoint = openWirePoint === key ? null : key)}>
+                                        <Icon icon={ellipsis} />
+                                    </button>
                                     <button
                                         type="button"
                                         class="btn btn-ghost text-muted"
@@ -2487,6 +2556,67 @@
                                         <Icon icon={minus} />
                                     </button>
                                 </div>
+                                {#if openWirePoint === key}
+                                    <div class="ml-8 grid grid-cols-2 gap-2 border-l pl-3">
+                                        <label
+                                            class="col-span-2 flex items-center gap-2 text-xs"
+                                            title={wire.straight
+                                                ? 'A stretch stands for the points at $u along its range, its coordinates formulas in $u'
+                                                : 'Only a straight wire takes stretches: one along the axes would make a curve a staircase'}>
+                                            <input
+                                                type="checkbox"
+                                                checked={!!point.u}
+                                                disabled={!wire.straight && !point.u}
+                                                onchange={() =>
+                                                    attempt(() => toggleWireStretch(wire, k))} />
+                                            Stretch in $u
+                                        </label>
+                                        {#if point.u}
+                                            {@const setRange =
+                                                (key: 'from' | 'to') => (expression: string) => {
+                                                    const path = pathOf(wire);
+                                                    const u = { ...path[k].u };
+                                                    if (expression.trim()) u[key] = expression;
+                                                    else delete u[key];
+                                                    path[k] = { ...path[k], u };
+                                                    return patch(wire.id, { path });
+                                                }}
+                                            <ExprInput
+                                                label="$u from"
+                                                info={point.u.from ?? absent}
+                                                commit={setRange('from')} />
+                                            <ExprInput
+                                                label="$u to"
+                                                info={point.u.to ?? absent}
+                                                commit={setRange('to')} />
+                                            <label
+                                                class="col-span-2 flex items-center gap-2 text-xs">
+                                                Segments
+                                                <input
+                                                    type="number"
+                                                    class="input w-24"
+                                                    min="1"
+                                                    max="4096"
+                                                    value={point.u.segments ?? 32}
+                                                    onchange={(event) => {
+                                                        const n = Number(event.currentTarget.value);
+                                                        if (
+                                                            !Number.isInteger(n) ||
+                                                            n < 1 ||
+                                                            n > 4096
+                                                        )
+                                                            return;
+                                                        const path = pathOf(wire);
+                                                        path[k] = {
+                                                            ...path[k],
+                                                            u: { ...path[k].u, segments: n }
+                                                        };
+                                                        attempt(() => patch(wire.id, { path }));
+                                                    }} />
+                                            </label>
+                                        {/if}
+                                    </div>
+                                {/if}
                             {/each}
                         </div>
                         <div>

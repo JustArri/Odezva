@@ -28,6 +28,7 @@
         type PlaneShapeType
     } from '$lib/shapes';
     import { solid, solidBounds } from '$lib/solids';
+    import { entryStarts, linearInU } from '$lib/stretches';
     import ExprInput from './ExprInput.svelte';
     import Help from './Help.svelte';
 
@@ -36,10 +37,13 @@
         unit,
         space = false,
         axes = { x: 'x', z: 'z' },
+        sampled = null,
         commit
     }: {
         /** A shape as the server last reported it. */
         shape: ShapeExprInfo;
+        /** The shape with its stretches sampled, when it has any. */
+        sampled?: ShapeExprInfo | null;
         /** The project's length unit. */
         unit: string;
         /** 3D, where boxes are solids and keep their type. */
@@ -101,6 +105,19 @@
         return commit(copy);
     }
 
+    /** The sampled points of the point list at `path`: `points`, or `holes.h`. */
+    function samplesAt(path: string): VertexExprInfo[] | null {
+        if (sampled?.type !== 'polygon' && sampled?.type !== 'path') return null;
+        if (path === 'points') return sampled.points;
+        return sampled.type === 'polygon'
+            ? (sampled.holes?.[Number(path.split('.')[1])] ?? null)
+            : null;
+    }
+
+    /** Values of the point list at `path`, a stretch's where it starts, `null` where one is missing. */
+    const valuesAt = (path: string, infos: VertexExprInfo[]) =>
+        valuesOf(entryStarts(infos, samplesAt(path)));
+
     /** Values of a point list, `null` where one is missing. */
     const valuesOf = (infos: VertexExprInfo[]) =>
         infos.map((v) => {
@@ -109,7 +126,7 @@
         });
 
     function addPoint(path: string, infos: VertexExprInfo[], closed: boolean) {
-        const values = valuesOf(infos);
+        const values = valuesAt(path, infos);
         const [last, before, first] = [
             values[values.length - 1],
             values[values.length - 2],
@@ -131,7 +148,7 @@
      * next point to start from, or a plain point again at where it starts.
      */
     function toggleStretch(path: string, infos: VertexExprInfo[], index: number) {
-        const values = valuesOf(infos);
+        const values = valuesAt(path, infos);
         const [a, b] = [values[index], values[(index + 1) % values.length]];
         return editList(path, (points) =>
             points.map((point, i) => {
@@ -141,13 +158,11 @@
                     return a ? { ...plain, x: fmt(a[0]), z: fmt(a[1]) } : plain;
                 }
                 if (!a || !b) return point;
-                const run = (from: number, to: number) => {
-                    const step = to - from;
-                    if (step === 0) return fmt(from);
-                    if (from === 0) return `${fmt(step)} * $u`;
-                    return `${fmt(from)} ${step < 0 ? '-' : '+'} ${fmt(Math.abs(step))} * $u`;
+                return {
+                    x: linearInU(a[0], b[0]),
+                    z: linearInU(a[1], b[1]),
+                    u: { segments: 32 }
                 };
-                return { x: run(a[0], b[0]), z: run(a[1], b[1]), u: { segments: 32 } };
             })
         );
     }
@@ -165,7 +180,7 @@
      * its length off its middle, or straight again.
      */
     function toggleArc(path: string, infos: VertexExprInfo[], index: number) {
-        const values = valuesOf(infos);
+        const values = valuesAt(path, infos);
         const [a, b] = [values[(index + values.length - 1) % values.length], values[index]];
         return editList(path, (points) =>
             points.map((point, i) => {

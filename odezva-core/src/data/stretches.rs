@@ -61,8 +61,8 @@ pub fn sampled(
     }
 }
 
-/// [`sampled`] for the shape a node kind holds: an object's, a sheet's
-/// profile.
+/// [`sampled`] for the points a node kind holds: an object's shape, a
+/// sheet's profile, a wire's path.
 pub fn sampled_kind(
     stored: &NodeKind<ExprField>,
     values: NodeKind<ExpressionValue>,
@@ -94,6 +94,20 @@ pub fn sampled_kind(
             material,
             profile: sampled(stored, profile, engine, length, copy),
             thickness,
+        },
+        (
+            NodeKind::Wire { path: stored, .. },
+            NodeKind::Wire {
+                material,
+                path,
+                radius,
+                straight,
+            },
+        ) => NodeKind::Wire {
+            material,
+            path: sampled_list(stored, path, engine, length, copy),
+            radius,
+            straight,
         },
         (_, values) => values,
     }
@@ -172,6 +186,41 @@ pub fn sampled_info(
     }))
 }
 
+/// A wire's path with its stretches sampled, as [`sampled_info`] gives a
+/// shape's; `None` for other nodes and paths without stretches.
+pub fn sampled_path_info(
+    kind: &NodeKind<ExprField>,
+    engine: &Engine,
+    copy: CopyIndex,
+) -> Option<Vec<Vertex<ExprInfo>>> {
+    let NodeKind::Wire { path, .. } = kind else {
+        return None;
+    };
+    if path.iter().all(|vertex| vertex.u.is_none()) {
+        return None;
+    }
+    let NodeKind::Wire { path: values, .. } = sampled_kind(
+        kind,
+        field_values_at(kind, engine, |_| 1.0, copy),
+        engine,
+        1.0,
+        copy,
+    ) else {
+        unreachable!("a wire");
+    };
+    Some(
+        values
+            .into_iter()
+            .map(|vertex| {
+                vertex.map(&mut |_, value| ExprInfo {
+                    expression: String::new(),
+                    value,
+                })
+            })
+            .collect(),
+    )
+}
+
 /// `shape` with each stretch as many copies of its entry, without its
 /// range, as it has samples: the shape's points where its values do not
 /// matter, as in checking a feature's name.
@@ -213,15 +262,6 @@ pub struct Layout {
 
 /// The [`Layout`] of a shape as stored.
 pub fn layout<F>(shape: &Shape<F>) -> Option<Layout> {
-    let counts = |points: &[Vertex<F>]| -> Vec<usize> {
-        points
-            .iter()
-            .map(|vertex| match &vertex.u {
-                Some(stretch) => samples(stretch),
-                None => 1,
-            })
-            .collect()
-    };
     let has = |points: &[Vertex<F>]| points.iter().any(|vertex| vertex.u.is_some());
     match shape {
         Shape::Polygon { points, holes } if has(points) || holes.iter().any(|h| has(h)) => {
@@ -236,6 +276,11 @@ pub fn layout<F>(shape: &Shape<F>) -> Option<Layout> {
         }),
         _ => None,
     }
+}
+
+/// How many points each entry of `points` stands for.
+pub fn counts<F>(points: &[Vertex<F>]) -> Vec<usize> {
+    points.iter().map(Vertex::samples).collect()
 }
 
 fn samples<F>(stretch: &Stretch<F>) -> usize {

@@ -362,7 +362,8 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   a [stretch](project/geometry.md): *Stretch in $u* turns it into a
   straight run in `$u` to the next point, to reshape with formulas, with
   `$u`'s range and its segments beside; its row's number is marked ∿.
-  The views draw a stretch's points as the editor samples them.
+  The views draw a stretch's points as the editor samples them. A
+  straight wire's points have the same ⋯ menu.
 
 1D projects keep the strip above the editors; objects there take their
 transforms too, and an object moved by a transform is edited in its form.

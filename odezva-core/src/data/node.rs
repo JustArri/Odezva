@@ -34,7 +34,7 @@ use crate::{
         },
         geometry::{Axis, Point},
         material::MaterialId,
-        object::Shape,
+        object::{Shape, Vertex},
         project::ProjectError,
         transform::Transform,
     },
@@ -255,10 +255,10 @@ pub enum NodeKind<F> {
     /// along x, then y, then z from each point to the next, as an element's
     /// edge path does, or `straight` from each point to the next, at any
     /// angle and off the mesh lines. Its `material` is PEC or a lossy
-    /// metal.
+    /// metal. A straight wire's points may be stretches.
     Wire {
         material: MaterialId,
-        path: Vec<Point<F>>,
+        path: Vec<Vertex<F>>,
         radius: F,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         straight: bool,
@@ -938,7 +938,7 @@ pub struct NodePatch {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub thickness: Option<Option<String>>,
     /// A wire's; replaces it whole.
-    pub path: Option<Vec<Point<String>>>,
+    pub path: Option<Vec<Vertex<String>>>,
     /// A wire's.
     pub radius: Option<String>,
     /// A wire's: straight from each point to the next rather than along
@@ -986,6 +986,10 @@ pub struct NodeInfo {
     /// to draw; only when it has stretches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled: Option<Shape<ExprInfo>>,
+    /// A wire's path with each stretch as its points, values only, to
+    /// draw; only when it has stretches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_path: Option<Vec<Vertex<ExprInfo>>>,
 }
 
 /// A tag of the geometry, and what has it.
@@ -1036,6 +1040,9 @@ pub struct NodeCopy {
     /// As [`NodeInfo::sampled`], for this copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled: Option<Shape<ExprInfo>>,
+    /// As [`NodeInfo::sampled_path`], for this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_path: Option<Vec<Vertex<ExprInfo>>>,
 }
 
 /// An array whose cells have states: each copy's state.
@@ -1271,7 +1278,7 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
             check_origin(origin)?;
         }
         NodeKind::Sheet { axis, profile, .. } => check_sheet(*axis, profile, dimension)?,
-        NodeKind::Wire { path, .. } => check_wire(path, dimension)?,
+        NodeKind::Wire { path, straight, .. } => check_wire(path, *straight, dimension)?,
         NodeKind::Board { .. } | NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
             if dimension != Dimension::Three =>
         {
@@ -1369,22 +1376,39 @@ fn check_sheet(
 }
 
 /// Checks a wire's path: 3D only, two points or more, each with x, y and z.
-fn check_wire(path: &[Point<String>], dimension: Dimension) -> Result<(), ProjectError> {
+fn check_wire(
+    path: &[Vertex<String>],
+    straight: bool,
+    dimension: Dimension,
+) -> Result<(), ProjectError> {
     if dimension != Dimension::Three {
         return Err(ProjectError::DimensionMismatch(format!(
             "wires need a 3D project; {} has none",
             dimension.label()
         )));
     }
-    if path.len() < 2 {
+    let count: usize = path.iter().map(Vertex::samples).sum();
+    if count < 2 {
         return Err(ProjectError::InvalidNode(
             "a wire's path takes two points or more".into(),
         ));
     }
     for (k, point) in path.iter().enumerate() {
-        point
-            .check_plain_axes(dimension, &format!("path[{k}]"))
-            .map_err(ProjectError::DimensionMismatch)?;
+        let what = format!("path[{k}]");
+        if point.through.is_some() || point.fillet.is_some() || point.chamfer.is_some() {
+            return Err(ProjectError::InvalidNode(format!(
+                "{what}: a wire's points take no through, fillet or chamfer"
+            )));
+        }
+        if point.u.is_some() && !straight {
+            return Err(ProjectError::InvalidNode(format!(
+                "{what} is a stretch, which only a straight wire takes: a wire along the \
+                 axes would turn it into a staircase"
+            )));
+        }
+        point.check(&what, false, &|point, what| {
+            point.check_axes(dimension, what)
+        })?;
     }
     Ok(())
 }
@@ -1598,6 +1622,11 @@ impl Nodes {
                 engine,
                 crate::expressions::CopyIndex::ZERO,
             ),
+            sampled_path: crate::data::stretches::sampled_path_info(
+                &node.kind,
+                engine,
+                crate::expressions::CopyIndex::ZERO,
+            ),
         })
     }
 
@@ -1730,6 +1759,11 @@ impl Nodes {
                         kind: field_infos_at(&node.kind, engine, binding.copy),
                         transform: field_infos_at(&node.transform, engine, binding.copy),
                         sampled: crate::data::stretches::sampled_info(
+                            &node.kind,
+                            engine,
+                            binding.copy,
+                        ),
+                        sampled_path: crate::data::stretches::sampled_path_info(
                             &node.kind,
                             engine,
                             binding.copy,

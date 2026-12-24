@@ -1720,3 +1720,17 @@ absent, 0.
 **Fix.** Corners and centers are read in the profile's own plane axes,
 those across the extrusion's axis. Guarded by
 `extrudes_and_revolves_sweep_their_sheet_into_a_solid`.
+
+## A stretch turned back into a point kept its formulas
+
+**Symptom.** Unticking *Stretch in $u* on a point failed with
+"path[1].x may not use $u".
+
+**Cause.** The form put the point back where its fields' values said, but
+a stretch's coordinates are formulas in `$u`, whose values come back as
+varying, not as numbers. With no number to take, the form kept the
+formulas on a plain point, which the editor refuses.
+
+**Fix.** The forms read a stretch's start from the sampled shape or path
+the editor sends to draw (`entryStarts` in `stretches.ts`): an entry's
+first sample is where it starts, whatever `from` says.
