@@ -259,6 +259,134 @@ pub struct PartStateInfo {
     pub band: [f64; 2],
 }
 
+/// A Touchstone file to read as a block, without changing the project.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockReadInput {
+    pub file_name: String,
+    /// The file's text.
+    pub content: String,
+    /// The file's ports to keep, from 1, in the block's order; absent, all.
+    /// The others are left matched: the block is the file's S with their
+    /// rows and columns taken out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminals: Option<Vec<usize>>,
+}
+
+/// A file read as a block: its circuit, ready for an element, and how it
+/// fits.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlockRead {
+    pub circuit: crate::data::element::Circuit<String>,
+    pub fit: crate::data::touchstone_block::BlockFit,
+    /// What the reading changed or found, and what may mislead.
+    pub notes: Vec<String>,
+    /// The largest |Sᵢⱼ − Sⱼᵢ|: above 0.01 the block is not reciprocal.
+    pub nonreciprocity: f64,
+}
+
+/// Reads a Touchstone file as a block of the ports `terminals` names, and
+/// fits it, its passivity enforced.
+pub fn read_block(input: &BlockReadInput) -> Result<BlockRead, String> {
+    use crate::data::touchstone_block::RECIPROCITY;
+
+    let (network, mut notes) = read_touchstone_noted(&input.content, &input.file_name)?;
+    let mut block = network.block();
+    block.source = Some(input.file_name.clone());
+    if let Some(terminals) = &input.terminals {
+        let n = block.ports;
+        if terminals.is_empty() {
+            return Err("keep one terminal at least".into());
+        }
+        if let Some(&bad) = terminals.iter().find(|&&t| !(1..=n).contains(&t)) {
+            return Err(format!("the file has no port {bad}: it has {n}"));
+        }
+        if (1..terminals.len()).any(|k| terminals[..k].contains(&terminals[k])) {
+            return Err("a terminal is kept twice".into());
+        }
+        if terminals.len() < n {
+            // Taking ports out of S leaves them matched, not open or short.
+            let reflections = block.reflections();
+            block.values = reflections
+                .iter()
+                .flat_map(|s| {
+                    terminals
+                        .iter()
+                        .flat_map(move |&i| terminals.iter().map(move |&j| s[(i - 1) * n + j - 1]))
+                })
+                .collect();
+            block.parameter = crate::data::touchstone_block::BlockParameter::S;
+            if !block.port_names.is_empty() {
+                block.port_names = terminals
+                    .iter()
+                    .map(|&t| block.port_names[t - 1].clone())
+                    .collect();
+            }
+            let dropped: Vec<String> = (1..=n)
+                .filter(|t| !terminals.contains(t))
+                .map(|t| t.to_string())
+                .collect();
+            notes.push(format!(
+                "port {} left matched, out of the block",
+                dropped.join(", ")
+            ));
+        } else if terminals.iter().enumerate().any(|(k, &t)| t != k + 1) {
+            // All of them, in another order.
+            let names = block.port_names.clone();
+            let values = block.values.clone();
+            let per = n * n;
+            for (point, matrix) in block.values.chunks_mut(per).enumerate() {
+                for (k, value) in matrix.iter_mut().enumerate() {
+                    let (i, j) = (terminals[k / n] - 1, terminals[k % n] - 1);
+                    *value = values[point * per + i * n + j];
+                }
+            }
+            if !names.is_empty() {
+                block.port_names = terminals.iter().map(|&t| names[t - 1].clone()).collect();
+            }
+        }
+        block.ports = terminals.len();
+    }
+    for (k, name) in block.port_names.iter().enumerate() {
+        let mode = name
+            .rsplit_once(" mode ")
+            .and_then(|(_, mode)| mode.trim().parse::<usize>().ok());
+        if mode.is_some_and(|mode| mode >= 2) {
+            notes.push(format!(
+                "port {} is {name}: a block's port is a voltage across a path, which stands for \
+                 one TEM-like wave, and a higher mode has none",
+                k + 1
+            ));
+        }
+    }
+    block.check()?;
+    let fit = block.fit()?;
+    if fit.error > block.error_limit {
+        notes.push(format!(
+            "the best fit, of order {}, misses S by {:.3e}, over the limit of {}",
+            fit.order, fit.error, block.error_limit
+        ));
+    }
+    let nonreciprocity = match block.ports {
+        1 => 0.0,
+        _ => block.nonreciprocity(),
+    };
+    if nonreciprocity > RECIPROCITY {
+        notes.push(format!(
+            "its S is not reciprocal, Sᵢⱼ and Sⱼᵢ differing by up to {nonreciprocity:.3}: it is \
+             fitted as it is"
+        ));
+    }
+    Ok(BlockRead {
+        circuit: crate::data::element::Circuit::Touchstone(Box::new(block)),
+        fit,
+        notes,
+        nonreciprocity,
+    })
+}
+
 /// How a model's measurement was made.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1119,15 +1247,19 @@ mod tests {
         product_n(&minus, &inverse_n(&plus, n).unwrap(), n)
     }
 
-    /// A lossy, reciprocal n-port's Z at f GHz.
+    /// A lossy, reciprocal n-port's Z at f GHz: R + jωL + K/(jω), R, L and
+    /// K positive definite, so it is passive.
     fn network_z(n: usize, f: f64) -> Vec<Complex> {
         (0..n * n)
             .map(|k| {
                 let (i, j) = (k / n, k % n);
                 let (i, j) = (i.min(j), i.max(j));
                 match i == j {
-                    true => Complex::new(40.0 + 10.0 * i as f64, 30.0 * f - 5.0 * i as f64),
-                    false => Complex::new(8.0 + 2.0 * (i + j) as f64, -12.0 / f + j as f64),
+                    true => Complex::new(
+                        40.0 + 10.0 * i as f64,
+                        (30.0 + 5.0 * i as f64) * f - 20.0 / f,
+                    ),
+                    false => Complex::new(8.0 + 2.0 * (i + j) as f64, 5.0 * f - 3.0 / f),
                 }
             })
             .collect()
@@ -1196,6 +1328,88 @@ mod tests {
         assert!(read_touchstone(&uneven, "pair.ts").is_err());
         // Mixed-mode Y is refused.
         assert!(read_touchstone(&text.replace("S RI", "Y RI"), "pair.ts").is_err());
+    }
+
+    #[test]
+    fn a_file_reads_as_a_block_of_the_terminals_kept_with_notes() {
+        use crate::data::element::Circuit;
+
+        let matrices: Vec<_> = (1..=40)
+            .map(|k| s_of(&network_z(4, 0.5 + k as f64 * 0.05), 4, &[50.0; 4]))
+            .collect();
+        let comments = [
+            "Port 1: in",
+            "Port 2: through",
+            "Port 3: coupled",
+            "Port 4: isolated mode 2",
+            "Warning: run 1: the spectra are of a truncated signal",
+        ];
+        let content = version2(4, &[50.0; 4], None, &comments, &matrices);
+        let read = |terminals: Option<Vec<usize>>| {
+            read_block(&BlockReadInput {
+                file_name: "coupler.ts".into(),
+                content: content.clone(),
+                terminals,
+            })
+        };
+        // All four: the higher mode and the early end are noted.
+        let all = read(None).unwrap();
+        let Circuit::Touchstone(block) = &all.circuit else {
+            panic!("a block");
+        };
+        assert_eq!(block.ports, 4);
+        assert_eq!(block.source.as_deref(), Some("coupler.ts"));
+        // The fit's accuracy is the matrix fit's tests'; here it holds.
+        assert!(all.fit.error < 0.05, "{}", all.fit.error);
+        assert!(all.nonreciprocity < 1e-12);
+        let notes = all.notes.join("\n");
+        assert!(notes.contains("port 4 is isolated mode 2"), "{notes}");
+        assert!(notes.contains("before its energy decayed"), "{notes}");
+        // Three kept, in another order: S's rows and columns of those, the
+        // fourth matched.
+        let kept = read(Some(vec![3, 1, 2])).unwrap();
+        let Circuit::Touchstone(three) = &kept.circuit else {
+            panic!("a block");
+        };
+        assert_eq!(three.ports, 3);
+        assert_eq!(three.port_names, ["coupled", "in", "through"]);
+        for (point, s) in matrices.iter().enumerate() {
+            let order = [2, 0, 1];
+            for k in 0..9 {
+                let want = s[order[k / 3] * 4 + order[k % 3]];
+                assert!((three.values[point * 9 + k] - want).abs() < 1e-12);
+            }
+        }
+        assert!(kept.notes.iter().any(|n| n.contains("port 4 left matched")));
+        assert!(!kept.notes.iter().any(|n| n.contains("mode 2")));
+        // All of them reordered.
+        let swapped = read(Some(vec![2, 1, 3, 4])).unwrap();
+        let Circuit::Touchstone(swapped) = &swapped.circuit else {
+            panic!("a block");
+        };
+        assert_eq!(swapped.values[0], matrices[0][5]);
+        assert_eq!(swapped.values[1], matrices[0][4]);
+        // Terminals the file lacks, or twice, are refused.
+        assert!(read(Some(vec![5])).is_err());
+        assert!(read(Some(vec![1, 1])).is_err());
+        assert!(read(Some(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn an_active_one_port_is_refused_or_noted_as_missed() {
+        let text = "# GHz S RI R 50\n1 1.5 0\n2 1.5 0.1\n3 1.5 0.2\n";
+        match read_block(&BlockReadInput {
+            file_name: "gain.s1p".into(),
+            content: text.into(),
+            terminals: None,
+        }) {
+            Err(error) => assert!(error.contains("passive"), "{error}"),
+            Ok(read) => assert!(
+                read.notes.iter().any(|n| n.contains("misses S")),
+                "{:?}",
+                read.notes
+            ),
+        }
     }
 
     #[test]

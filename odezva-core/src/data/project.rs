@@ -3313,6 +3313,32 @@ impl Project {
             .collect()
     }
 
+    /// Reads a Touchstone file as a block for an element of this project,
+    /// fitted, without changing the project. A project in 1D or 2D takes
+    /// one-port blocks only.
+    pub fn read_block(
+        &self,
+        input: &crate::data::part_model::BlockReadInput,
+    ) -> Result<crate::data::part_model::BlockRead, ProjectError> {
+        let read = crate::data::part_model::read_block(input).map_err(|error| {
+            ProjectError::InvalidElement(format!("'{}': {error}", input.file_name))
+        })?;
+        let dimension = self.definition.domain.dimension();
+        if read.fit.ports > 1 && dimension != Dimension::Three {
+            return Err(ProjectError::InvalidElement(format!(
+                "'{}' has {} ports, and a {} project takes one-port blocks only: keep one \
+                 terminal",
+                input.file_name,
+                read.fit.ports,
+                match dimension {
+                    Dimension::One => "1D",
+                    _ => "2D",
+                }
+            )));
+        }
+        Ok(read)
+    }
+
     /// Keeps a Touchstone file as part number `number`'s model, replacing
     /// the one it had.
     pub fn set_part_model(
@@ -10384,6 +10410,78 @@ mod tests {
             .unwrap();
         let unusable = warnings(&mut project, IssueCode::PartModelUnusable).join("\n");
         assert!(unusable.contains("it is no diode"), "{unusable}");
+    }
+
+    #[test]
+    fn a_file_read_as_a_block_places_in_3d_and_warns_of_its_band() {
+        use crate::data::{
+            element::{ElementInput, ElementPort},
+            model::IssueCode,
+            part_model::BlockReadInput,
+        };
+
+        // A matched attenuator's two-port over 1 to 2 GHz.
+        let mut content = "! Port 1: in\n! Port 2: out\n# GHz S RI R 50\n".to_owned();
+        for f in [1.0, 1.5, 2.0] {
+            content += &format!("{f} 0 0 0.5 0 0.5 0 0 0\n");
+        }
+        let input = BlockReadInput {
+            file_name: "pad.s2p".into(),
+            content,
+            terminals: None,
+        };
+        let new = |dimension| {
+            Project::new(
+                "blocks".into(),
+                dimension,
+                Units::default(),
+                Interval::new("1".into(), "3".into()),
+            )
+            .unwrap()
+        };
+        // 1D and 2D take one port.
+        let flat = new(Dimension::Two);
+        let error = flat.read_block(&input).unwrap_err().to_string();
+        assert!(error.contains("one-port blocks only"), "{error}");
+        let one = BlockReadInput {
+            terminals: Some(vec![2]),
+            ..input.clone()
+        };
+        assert_eq!(flat.read_block(&one).unwrap().fit.ports, 1);
+        // In 3D it becomes an element as it is.
+        let mut project = new(Dimension::Three);
+        let read = project.read_block(&input).unwrap();
+        let point = |x: &str, z: &str| Point::new(Some(x.into()), Some("0".into()), Some(z.into()));
+        project
+            .create_element(ElementInput {
+                name: "pad".into(),
+                position: point("0", "0"),
+                end: Some(point("0", "1")),
+                ports: vec![ElementPort {
+                    position: point("2", "0"),
+                    end: point("2", "1"),
+                }],
+                circuit: read.circuit,
+                model: None,
+                state: None,
+                placing: Default::default(),
+            })
+            .unwrap();
+        let model = project.update_model();
+        let band: Vec<&str> = model
+            .warnings
+            .iter()
+            .filter(|w| w.code == IssueCode::BlockBand)
+            .map(|w| w.message.as_str())
+            .collect();
+        assert_eq!(band.len(), 1, "{:?}", model.warnings);
+        assert!(
+            band[0].contains("past them the fit is extrapolated"),
+            "{}",
+            band[0]
+        );
+        let built = model.elements.iter().find(|e| e.name == "pad").unwrap();
+        assert_eq!(built.block_fit.as_ref().unwrap().ports, 2);
     }
 
     #[test]

@@ -850,6 +850,9 @@ pub enum IssueCode {
     /// A warning: a multiport block whose S is not reciprocal, fitted as it
     /// is.
     NonreciprocalBlock,
+    /// A warning: a Touchstone block whose data don't cover the
+    /// frequencies of interest, so the fit is extrapolated past them.
+    BlockBand,
     /// A warning: an element that names no state of its part model, or one
     /// it lacks, and runs as its first.
     PartModelState,
@@ -5698,6 +5701,26 @@ fn build_elements(
                 (circuit, _) => match circuit {
                     Circuit::Touchstone(block) => match block.fit() {
                         Ok(fit) => {
+                            let data = &block.frequencies;
+                            let covered = Interval::new(data[0], data[data.len() - 1]);
+                            if let Some(band) = part_models.band {
+                                let tolerance = 1e-6 * band.end;
+                                if covered.start > band.start + tolerance
+                                    || covered.end < band.end - tolerance
+                                {
+                                    warnings.push(ModelIssue {
+                                        target,
+                                        field: Some("circuit".into()),
+                                        code: IssueCode::BlockBand,
+                                        message: format!(
+                                            "{what}: its data cover {}, not all the frequencies \
+                                             of interest, {}: past them the fit is extrapolated",
+                                            span(covered, part_models.unit),
+                                            span(band, part_models.unit)
+                                        ),
+                                    });
+                                }
+                            }
                             let off = block.nonreciprocity();
                             if block.ports > 1 && off > RECIPROCITY {
                                 warnings.push(ModelIssue {

@@ -36,6 +36,7 @@ mod setups;
 mod signals;
 mod sweeps;
 mod tables;
+mod touchstone_blocks;
 
 const VERSION: &str = env!("APP_VERSION");
 
@@ -144,6 +145,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(tagged(sweeps::router(), "sweeps"))
                 .merge(tagged(optimizations::router(), "optimizations"))
                 .merge(tagged(part_models::router(), "part_models"))
+                .merge(tagged(touchstone_blocks::router(), "elements"))
                 .merge(tagged(model::router(), "model")),
         );
 
