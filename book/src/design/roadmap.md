@@ -148,8 +148,11 @@ Left from the [conversion results](conversion.md):
     element in one step: the Touchstone data with each port's reference
     impedance, name and order, the frequencies it is valid over, and
     whether it is passive and causal enough to fit. Needs multiport
-    blocks first; the design picks between a Touchstone file with
-    our own comments and a small file format of our own around it.
+    blocks first. Accepted 2026-12-24 ([proposal](result-blocks.md)): Touchstone
+    2.0 with our comments as the format, mixed-mode files read back to
+    single-ended, a read-and-check request on the editor that keeps the
+    terminals asked for, and *Use as a block…* in the S-parameters view.
+    Later: modal blocks that couple through a waveguide port's modes.
 - **Circuits**: done for one pin ([design](circuits.md)): a netlist of
   our own solved by modified nodal analysis inside the field's step, from
   its DC operating point. Multipin circuits, with ports on element
@@ -333,7 +336,9 @@ Left from the [conversion results](conversion.md):
 - **Far field**, beyond its first step ([design](far-fields.md)): axial
   ratio and polarization bases, side lobes, far fields of combined runs
   and of periodic structures.
-- **Mixed-mode S-parameters**, with multi-conductor ports.
+- **Mixed-mode S-parameters**, with multi-conductor ports: S_dd, S_cc
+  and S_cd for port pairs you name, a view and export of the same S;
+  reading mixed-mode files comes with [result blocks](result-blocks.md).
 - **Behavioral elements**, only if users need them: one element type
   whose current and charge are expressions of its voltage (`$v`), like
   SPICE's B sources. It alone would need voltage-dependent expressions:
