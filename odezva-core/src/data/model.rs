@@ -29,6 +29,7 @@ use crate::{
         node::{NodeId, NodeKind, Nodes, Operation},
         object::Shape,
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
+        part_model::{Measured, PartModels},
         placing::{Placer, move_excitation, move_spots},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{
@@ -37,7 +38,7 @@ use crate::{
         },
         shapes::{Outline, ShapeError, Solid, constant_shape},
         signal::{SignalId, SignalKind, Signals},
-        touchstone_block::BlockFit,
+        touchstone_block::{BlockFit, TouchstoneBlock},
         transform::{Affine, constant_transform},
         units::{FrequencyUnit, Interval, Units},
     },
@@ -48,7 +49,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     f64::consts::{FRAC_PI_2, PI},
 };
 
@@ -829,6 +830,21 @@ pub enum IssueCode {
     /// A warning: a tube whose line comes back within twice its radius of
     /// itself, so that its parts overlap.
     TubeCrossing,
+    /// A warning: a board's parts that run on their ideal values, with no
+    /// measured model, or an element that names a part model the project
+    /// doesn't have.
+    IdealParts,
+    /// A warning: a part model whose frequencies don't cover the
+    /// frequencies of interest.
+    ModelBand,
+    /// A warning: a part model of two ports that look like neither a part
+    /// in series nor one in shunt, which is not used.
+    PartModelUnusable,
+    /// A warning: a part model measured in shunt, used as a series element.
+    ShuntModel,
+    /// A warning: a sweep or optimization varies a value of an element
+    /// that runs as a part model, which the model doesn't use.
+    ModelIgnoresValue,
     /// A point that cannot be placed: its anchor names a feature the shape
     /// does not have, a transform turns a box or a port's face off the
     /// axes, or a gap's faces do not face each other.
@@ -1637,6 +1653,24 @@ impl Model {
             (engine, si),
             &mut issues,
         );
+        let varied: Vec<(String, String)> = definition
+            .sweeps
+            .iter()
+            .flat_map(|(_, sweep)| {
+                sweep
+                    .parameters
+                    .iter()
+                    .map(|swept| (format!("sweep '{}'", sweep.name), swept.parameter.clone()))
+            })
+            .chain(definition.optimizations.iter().flat_map(|(_, study)| {
+                study.parameters.iter().map(|optimized| {
+                    (
+                        format!("optimization '{}'", study.name),
+                        optimized.parameter.clone(),
+                    )
+                })
+            }))
+            .collect();
         let model_elements = build_elements(
             (elements, &placer),
             (&definition.geometry, &model_copies),
@@ -1645,6 +1679,12 @@ impl Model {
             si,
             (&mut issues, &mut geometry_warnings),
             &mut patterned,
+            PartModelUse {
+                models: &definition.part_models,
+                band,
+                unit: units.frequency,
+                varied: &varied,
+            },
         );
         for copies in &mut model_copies {
             copies.pattern = patterned.contains(&copies.id);
@@ -5328,9 +5368,103 @@ fn check_capabilities(
     }
 }
 
+/// What elements that name part models need: the models, the band they
+/// should cover, and the parameters sweeps and optimizations vary, each
+/// with who varies it.
+struct PartModelUse<'a> {
+    models: &'a PartModels,
+    band: Option<Interval<Real>>,
+    unit: FrequencyUnit,
+    varied: &'a [(String, String)],
+}
+
+/// Part number `number`'s block for an element and its fit, when the
+/// project has a model of it that can be used; warns, on the first element
+/// that names it, how it was used or why not.
+fn part_model_block(
+    number: &str,
+    known: &PartModelUse,
+    (target, what): (IssueTarget, &str),
+    (issues, warnings): (&mut Vec<ModelIssue>, &mut Vec<ModelIssue>),
+) -> Option<(TouchstoneBlock, Option<BlockFit>)> {
+    let model = known.models.get(number)?;
+    let warn = |code, message: String| ModelIssue {
+        target,
+        field: Some("model".into()),
+        code,
+        message,
+    };
+    let named = format!("part model '{number}' ('{}')", model.file_name);
+    let (mut block, measured) = match model.network.element_block() {
+        Ok(found) => found,
+        Err(problem) => {
+            warnings.push(warn(
+                IssueCode::PartModelUnusable,
+                format!("{named}: {problem}: its elements run as their circuits"),
+            ));
+            return None;
+        }
+    };
+    block.source = Some(model.file_name.clone());
+    if measured == Measured::Shunt {
+        warnings.push(warn(
+            IssueCode::ShuntModel,
+            format!(
+                "{named} was measured in shunt: it runs as a series element, with the \
+                 ground path of its test fixture in it"
+            ),
+        ));
+    }
+    let frequencies = &block.frequencies;
+    let covered = Interval::new(frequencies[0], *frequencies.last().expect("two at least"));
+    if let Some(band) = known.band {
+        let tolerance = 1e-6 * band.end;
+        if covered.start > band.start + tolerance || covered.end < band.end - tolerance {
+            warnings.push(warn(
+                IssueCode::ModelBand,
+                format!(
+                    "{named} covers {}, not all the frequencies of interest, {}: past its data \
+                     the fit is extrapolated",
+                    span(covered, known.unit),
+                    span(band, known.unit)
+                ),
+            ));
+        }
+    }
+    let fit = match block.fit() {
+        Ok(fit) => Some(fit),
+        Err(error) => {
+            issues.push(ModelIssue {
+                target,
+                field: Some("model".into()),
+                code: IssueCode::OutOfRange,
+                message: format!("{what}: {named}: {error}"),
+            });
+            None
+        }
+    };
+    Some((block, fit))
+}
+
+/// The board whose part node `part` is.
+fn board_of_part(nodes: &Nodes, part: NodeId) -> Option<NodeId> {
+    let is = |id: NodeId, kind: fn(&NodeKind<ExprField>) -> bool| {
+        nodes.get(id).is_some_and(|node| kind(node.kind()))
+    };
+    if !is(part, |kind| matches!(kind, NodeKind::BoardPart)) {
+        return None;
+    }
+    let parts = nodes.parent(part)?;
+    let board = nodes.parent(parts)?;
+    is(board, |kind| matches!(kind, NodeKind::Board { .. })).then_some(board)
+}
+
 /// The model's elements, each checked: its fields, a position strictly
 /// inside the extent, and no other element at the same place. An element
-/// in copy nodes is one per copy, its values for that copy's indices.
+/// in copy nodes is one per copy, its values for that copy's indices. An
+/// element that names a part model the project has runs as the model's
+/// block; a board's part that doesn't is listed in a warning on its board.
+#[allow(clippy::too_many_arguments)]
 fn build_elements(
     (elements, placer): (&Elements, &Placer),
     (nodes, copies): (&Nodes, &[ModelCopies]),
@@ -5339,14 +5473,69 @@ fn build_elements(
     si: impl Fn(Quantity) -> Real + Copy,
     (issues, warnings): (&mut Vec<ModelIssue>, &mut Vec<ModelIssue>),
     patterned: &mut BTreeSet<NodeId>,
+    part_models: PartModelUse,
 ) -> Vec<ModelElement> {
     let mut model = Vec::new();
+    let mut blocks: HashMap<String, Option<(TouchstoneBlock, Option<BlockFit>)>> = HashMap::new();
+    let mut ideal: BTreeMap<NodeId, Vec<String>> = BTreeMap::new();
     for (id, element) in elements.iter() {
         if left_out.contains(&id) {
             continue;
         }
         let target = IssueTarget::Element { id };
         let what = format!("element '{}'", element.name());
+        let measured = element.model().and_then(|number| {
+            if !blocks.contains_key(number) {
+                let block =
+                    part_model_block(number, &part_models, (target, &what), (issues, warnings));
+                blocks.insert(number.to_owned(), block);
+            }
+            blocks[number].clone()
+        });
+        let board = element
+            .placing()
+            .parent()
+            .and_then(|part| board_of_part(nodes, part));
+        match (&measured, element.model(), board) {
+            (None, _, Some(board)) => ideal
+                .entry(board)
+                .or_default()
+                .push(element.name().to_owned()),
+            (None, Some(number), None) if !part_models.models.contains_key(number) => warnings
+                .push(ModelIssue {
+                    target,
+                    field: Some("model".into()),
+                    code: IssueCode::IdealParts,
+                    message: format!(
+                        "the project has no model of part number '{number}': it runs as its circuit"
+                    ),
+                }),
+            (Some(_), Some(number), _) => {
+                let feeding: HashSet<String> = element
+                    .circuit()
+                    .fields()
+                    .into_iter()
+                    .flat_map(|(_, _, field)| field.parameters(engine))
+                    .filter_map(|parameter| {
+                        engine.parameter(parameter).map(|p| p.name().to_owned())
+                    })
+                    .collect();
+                for (who, parameter) in part_models.varied {
+                    if feeding.contains(parameter) {
+                        warnings.push(ModelIssue {
+                            target,
+                            field: Some("model".into()),
+                            code: IssueCode::ModelIgnoresValue,
+                            message: format!(
+                                "it runs as part model '{number}', so {who} varying \
+                                 '{parameter}' changes nothing in it"
+                            ),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
         let start = issues.len();
         let places = copy_places(element.placing().parent(), nodes, copies, false);
         let mut used = copy_variables(element.circuit(), engine);
@@ -5372,8 +5561,14 @@ fn build_elements(
         }
         for place in &places {
             let at = place.binding.copy.restricted(used);
-            let circuit = field_values_at(element.circuit(), engine, si, at);
+            let circuit = match &measured {
+                Some((block, _)) => Circuit::Touchstone(Box::new(block.clone())),
+                None => field_values_at(element.circuit(), engine, si, at),
+            };
             let block_fit = match &circuit {
+                Circuit::Touchstone(_) if measured.is_some() => {
+                    measured.as_ref().and_then(|(_, fit)| fit.clone())
+                }
                 Circuit::Touchstone(block) => match block.fit() {
                     Ok(fit) => Some(fit),
                     Err(error) => {
@@ -5426,6 +5621,24 @@ fn build_elements(
             }
         }
         dedup_from(issues, start);
+    }
+    for (board, parts) in ideal {
+        warnings.push(ModelIssue {
+            target: IssueTarget::Node { id: board },
+            field: None,
+            code: IssueCode::IdealParts,
+            message: format!(
+                "{}: no measured model, so {} on {} ideal value{}",
+                parts.join(", "),
+                if parts.len() == 1 {
+                    "it runs"
+                } else {
+                    "they run"
+                },
+                if parts.len() == 1 { "its" } else { "their" },
+                if parts.len() == 1 { "" } else { "s" },
+            ),
+        });
     }
     model
 }

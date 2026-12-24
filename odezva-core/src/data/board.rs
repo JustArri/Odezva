@@ -523,6 +523,8 @@ pub struct Component {
     pub kind: char,
     pub value: Real,
     pub pads: [String; 2],
+    /// Its maker's part number, when the footprint gives one.
+    pub part_number: Option<String>,
 }
 
 /// The board's two-pad R, L and C components; the rest, with why, as
@@ -570,6 +572,7 @@ pub fn components(board: &kicad::Board) -> (Vec<Component>, Vec<String>) {
                 format!("{}.{}", footprint.reference, numbers[0]),
                 format!("{}.{}", footprint.reference, numbers[1]),
             ],
+            part_number: footprint.part_number.clone(),
         });
     }
     (found, notes)

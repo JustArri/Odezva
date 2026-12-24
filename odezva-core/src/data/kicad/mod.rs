@@ -97,6 +97,14 @@ pub struct Pad {
     pub net: String,
 }
 
+/// The fields a footprint's part number may be in, first found first.
+pub const PART_NUMBER_FIELDS: [&str; 4] = [
+    "MPN",
+    "Manufacturer Part Number",
+    "Manufacturer_Part_Number",
+    "PartNumber",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Footprint {
     pub reference: String,
@@ -104,6 +112,9 @@ pub struct Footprint {
     /// Its `Sim.Device` and `Sim.Params` fields, when it has them.
     pub sim_device: Option<String>,
     pub sim_params: Option<String>,
+    /// Its maker's part number: its first field of [`PART_NUMBER_FIELDS`]
+    /// that isn't empty.
+    pub part_number: Option<String>,
     /// Do not place.
     pub dnp: bool,
     pub pads: Vec<Pad>,
@@ -821,6 +832,11 @@ fn read_footprint(
         value: property("Value").unwrap_or_default(),
         sim_device: property("Sim.Device"),
         sim_params: property("Sim.Params"),
+        part_number: PART_NUMBER_FIELDS.iter().find_map(|name| {
+            property(name)
+                .map(|number| number.trim().to_owned())
+                .filter(|number| !number.is_empty() && number != "~")
+        }),
         dnp,
         pads,
     });

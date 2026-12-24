@@ -738,6 +738,10 @@ rf               board { source: "6f1c…" }
   (`10pF`, `2.2nH`, `4k7`) and reference (R, L, C). A 0 Ω resistor
   becomes 1 mΩ; parts marked do-not-place are left out. The notes name
   each two-pad part left out and why, such as a value that doesn't read.
+  Its element's `model` is its part number, from the footprint's first
+  field of `MPN`, `Manufacturer Part Number`, `Manufacturer_Part_Number`
+  or `PartNumber`: with a [part model](elements.md#part-models) of that
+  number, it runs as its maker measured it.
 - **Re-import**, `PUT …/geometry/{node}/board` with `file_name` and
   `content`, reads the new file and keeps its nodes by name: a layer,
   net or part still there keeps whether it is enabled, its tags, and a
@@ -750,7 +754,8 @@ rf               board { source: "6f1c…" }
   - **A part keeps its element**, the one on its part node named by its
     reference: its topology, other values, whether it is enabled and its
     setups stay; its pads and value follow the file, the value as a
-    board parameter does. A part that changed kind gets a new element,
+    board parameter does. Its part number stays unless the file gives
+    another. A part that changed kind gets a new element,
     with a note, and a gone part's element goes. An element deleted by
     hand comes back; to leave a part out, disable it, or mark it
     do-not-place in KiCad.

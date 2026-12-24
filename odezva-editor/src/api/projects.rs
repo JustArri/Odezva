@@ -124,6 +124,8 @@ pub struct ProjectDetails {
     pub tables: Vec<odezva_core::data::table::TableInfo>,
     pub sweeps: Vec<SweepInfo>,
     pub optimizations: Vec<OptimizationInfo>,
+    /// Networks makers measured, by part number, that elements run as.
+    pub part_models: Vec<odezva_core::data::part_model::PartModelInfo>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -274,6 +276,7 @@ async fn project(
         tables: project.tables(),
         sweeps: project.sweeps(),
         optimizations: project.optimizations(),
+        part_models: project.part_models(),
     }))
 }
 

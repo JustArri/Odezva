@@ -375,17 +375,16 @@ Left from the [conversion results](conversion.md):
      optimizer can retune a match; each part's choices (model, file,
      value) kept by reference across re-imports.
   2. Real parts from their makers' S-parameter files
-     ([proposal](board-part-models.md)): a two-pad part
-     measured in series (`.s2p`) becomes its impedance between its
-     pads, a one-port Touchstone block. A part gets its file from a
-     footprint or symbol field (such as `Sim.SParameters`) or in the
-     GUI, kept in a project library by part number, so identical parts
-     share it. A part without a file falls back to its ideal value,
-     with a warning that lists every such part; a file that looks
-     measured otherwise than in series (S11 far from S22), or that does
-     not cover the simulated band, is warned of too. Tuning a part with
-     a file picks among part numbers, which needs an optimizer over
-     discrete values, such as a user-defined resistor series.
+     ([design](board-part-models.md); done 2026-12-24): a project
+     library of makers' Touchstone files by part number, the part
+     number from the footprint's `MPN` field or typed in the GUI. A
+     two-pad part measured in series or in shunt becomes its impedance
+     between its pads, a one-port Touchstone block. A part without a
+     model falls back to its ideal value, with a warning that lists
+     every such part; a model short of the band is warned of too.
+     Tuning a part with a model picks among part numbers, which needs
+     an optimizer over discrete values, such as a user-defined resistor
+     series.
   3. Diodes (ESD protection, varactors, PIN switches) from `Sim.Device`
      D and its parameters, onto the SPICE level-1 diode element.
   4. Parts of more than two pads (baluns, filters, RF switches, chip

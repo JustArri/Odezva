@@ -163,6 +163,8 @@
     } from '$lib/generated/editor/models';
     import OptionalExpr from './OptionalExpr.svelte';
     import Help from './Help.svelte';
+    import BoardParts from './BoardParts.svelte';
+    import { modelState } from '$lib/partModels';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -2753,6 +2755,7 @@
                                 </Help>
                             </div>
                         {/if}
+                        <BoardParts projectId={store.id} {details} {board} {view} />
                     </section>
                 {:else}
                     {@const wire = target}
@@ -3064,6 +3067,21 @@
                         </p>
                     {/if}
                     {@const loads = loadsIn(details, target.id)}
+                    {@const element = details.elements.find(
+                        (element) => element.parent === target.id && element.name === target.name
+                    )}
+                    {#if element}
+                        {@const state = modelState(element, details.part_models ?? [])}
+                        <p class="text-sm">
+                            {element.model ? `Part number ${element.model}: ` : 'No part number: '}
+                            {state.kind === 'measured'
+                                ? `runs as its maker's measurement, ${state.model.file_name}.`
+                                : state.kind === 'unusable'
+                                  ? `its model, ${state.model.file_name}, can't be used, so it runs on its ideal value.`
+                                  : 'no measured model, so it runs on its ideal value.'}
+                            The board's Parts list sets part numbers and models.
+                        </p>
+                    {/if}
                     <p class="text-muted text-xs">
                         {loads.length
                             ? `Its element: ${loads.map((load) => load.name).join(', ')}.`

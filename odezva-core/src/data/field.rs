@@ -315,6 +315,14 @@ impl ExprField {
     }
 
     /// The copy indices it uses, through parameters too.
+    /// The parameters its value comes from, through other parameters too.
+    pub fn parameters(self, engine: &Engine) -> Vec<crate::expressions::ParameterId> {
+        engine
+            .dependencies(self.0)
+            .map(|found| found.parameters)
+            .unwrap_or_default()
+    }
+
     pub fn copy_variables(self, engine: &Engine) -> VariableDependencies {
         engine
             .expression(self.0)

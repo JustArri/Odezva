@@ -239,6 +239,52 @@ passive admittance Y = G + jωC + Σ r/(jω − p):
   **Touchstone block** kind loads a file, version 1 or 2.0, in MA, DB or
   RI. See [the design](../design/touchstone-blocks.md).
 
+## Part models
+
+A part its maker measured runs as the measurement: the project keeps
+makers' Touchstone files by part number, and an element whose `model` is
+a part number runs as that model in place of its circuit.
+
+```
+PUT /api/projects/{id}/part-models/GRM1555C1H100JA01
+{ "file_name": "GRM1555C1H100JA01.s2p", "content": "! …\n# GHz S MA R 50\n…" }
+```
+
+```json
+{ "name": "C1", "position": …, "end": …, "model": "GRM1555C1H100JA01",
+  "circuit": { "type": "rlc", "topology": "series", "capacitance": "pcb_c1" } }
+```
+
+- The server reads the file: version 1 or 2.0, one or two ports, S, Y or
+  Z, in MA, DB or RI and any frequency unit. The project keeps the
+  network and the file's name, not the file. A second file for a part
+  number replaces the first. `GET …/part-models` lists them, each with
+  the elements that name it; `DELETE …/part-models/{number}` removes
+  one.
+- The element is one impedance between its two ends. A one-port is that
+  impedance. A two-port measured with the part in series (S₂₁ ≈ 1 − S₁₁)
+  gives Z = 2Z₀(1 − S₂₁)/S₂₁; one measured in shunt to ground (S₂₁ ≈
+  1 + S₁₁) gives Y = 2(1 − S₂₁)/(Z₀S₂₁), with a `shunt_model` warning,
+  since the test fixture's ground path is in it. A two-port that is
+  neither, within 0.05, is kept but not used: its `problem` says why, and
+  `part_model_unusable` warns.
+- The impedance is fitted as a [Touchstone block](#touchstone-blocks)
+  (order up to 10, error 0.01), and the model lists the element as a
+  `touchstone` circuit with its `block_fit`.
+- The circuit stays as the stand-in: an element whose part number has
+  no model, or an unusable one, runs as its circuit. A board's parts
+  that run so are listed in an `ideal_parts` warning on the board; any
+  other element naming a model the project doesn't have gets its own.
+- `model_band` warns of a model whose data don't cover the frequencies
+  of interest; past them the fit is extrapolated.
+- A sweep or optimization varying a parameter in the circuit of an
+  element that runs as a model changes nothing there:
+  `model_ignores_value` warns on the element.
+- In the GUI, a board's panel lists its parts with their part numbers
+  and models: a part number is typed there, a file picked for it, or
+  several files picked at once, each matched to the part number its
+  name is. See [the design](../design/board-part-models.md).
+
 ## Circuits
 
 A `netlist` element is a circuit between its pin, node `1`, and its

@@ -147,6 +147,10 @@ pub enum ProjectChangeKind {
         updated: Vec<OptimizationInfo>,
         deleted: Vec<OptimizationId>,
     },
+    /// The part models after one was set or removed, all of them.
+    PartModels {
+        part_models: Vec<odezva_core::data::part_model::PartModelInfo>,
+    },
     Model {
         model: Model,
     },

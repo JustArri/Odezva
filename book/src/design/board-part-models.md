@@ -1,7 +1,10 @@
 # A board's RF parts: measured models
 
-*Proposal, accepted 2026-12-24.* Step 2 of [a board's RF parts](roadmap.md) on
-the roadmap, after [part values as parameters](board-rf-parts.md): a
+*Proposal, accepted and built 2026-12-24*; [part
+models](../project/elements.md#part-models) documents it as built. One
+change: a sweep or optimization varying a value that a model makes unused
+warns on the element (`model_ignores_value`), not on the sweep or study.
+Step 2 of [a board's RF parts](roadmap.md) on the roadmap, after [part values as parameters](board-rf-parts.md): a
 board's two-pad parts simulate as their makers measured them, from the
 S-parameter files the makers publish, and fall back to their ideal value,
 with a warning, when there is no file.
