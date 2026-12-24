@@ -37,6 +37,7 @@ pub mod signal;
 pub mod stretches;
 pub mod sweep;
 pub mod swept;
+pub mod table;
 pub mod touchstone_block;
 pub mod transform;
 pub mod units;

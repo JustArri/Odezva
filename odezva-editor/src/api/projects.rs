@@ -121,6 +121,7 @@ pub struct ProjectDetails {
     pub outputs: Vec<OutputInfo>,
     pub setups: Vec<SetupInfo>,
     pub masks: Vec<MaskInfo>,
+    pub tables: Vec<odezva_core::data::table::TableInfo>,
     pub sweeps: Vec<SweepInfo>,
     pub optimizations: Vec<OptimizationInfo>,
 }
@@ -270,6 +271,7 @@ async fn project(
         outputs: project.outputs(),
         setups: project.setups(),
         masks: project.masks(),
+        tables: project.tables(),
         sweeps: project.sweeps(),
         optimizations: project.optimizations(),
     }))

@@ -1,20 +1,24 @@
 use crate::api::projects::ProjectSummary;
-use odezva_core::data::{
-    domain::DomainInfo,
-    element::{ElementId, ElementInfo},
-    excitation::{ExcitationId, ExcitationInfo},
-    field::ExprInfo,
-    mask::{MaskId, MaskInfo},
-    material::{MaterialId, MaterialInfo},
-    model::Model,
-    node::{NodeId, NodeInfo},
-    optimization::{OptimizationId, OptimizationInfo},
-    output::{OutputId, OutputInfo},
-    project::{ParameterChanges, ProjectId},
-    setup::{SetupId, SetupInfo},
-    signal::{SignalId, SignalInfo},
-    sweep::{SweepId, SweepInfo},
-    units::{Interval, Units},
+use odezva_core::{
+    data::{
+        domain::DomainInfo,
+        element::{ElementId, ElementInfo},
+        excitation::{ExcitationId, ExcitationInfo},
+        field::ExprInfo,
+        mask::{MaskId, MaskInfo},
+        material::{MaterialId, MaterialInfo},
+        model::Model,
+        node::{NodeId, NodeInfo},
+        optimization::{OptimizationId, OptimizationInfo},
+        output::{OutputId, OutputInfo},
+        project::{ParameterChanges, ProjectId},
+        setup::{SetupId, SetupInfo},
+        signal::{SignalId, SignalInfo},
+        sweep::{SweepId, SweepInfo},
+        table::TableInfo,
+        units::{Interval, Units},
+    },
+    expressions::TableId,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -124,6 +128,13 @@ pub enum ProjectChangeKind {
     Masks {
         updated: Vec<MaskInfo>,
         deleted: Vec<MaskId>,
+    },
+    /// Tables created or changed, with their full new state, and deleted.
+    /// A parameter edit can change their cells' values too: clients
+    /// refetch them on `Parameters`.
+    Tables {
+        updated: Vec<TableInfo>,
+        deleted: Vec<TableId>,
     },
     /// Sweeps created or changed, with their full new state, and deleted.
     Sweeps {

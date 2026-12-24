@@ -201,6 +201,12 @@ export class ProjectStore {
                 void this.refreshCells();
                 if (details.graded_copies?.length) void this.refreshCopies();
                 break;
+            case 'Tables':
+                details.tables = apply(details.tables, change.data.updated, change.data.deleted);
+                // The fields that read them were re-evaluated; the event
+                // does not carry them.
+                void this.load();
+                break;
             case 'Sweeps':
                 details.sweeps = apply(details.sweeps, change.data.updated, change.data.deleted);
                 break;

@@ -35,11 +35,13 @@ use crate::{
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
         sweep::{Sweep, SweepId, SweepInfo, SweepPatch, Sweeps},
+        table::{TableInfo, TableInput, TablePatch},
         units::{Interval, Units},
     },
     expressions::{
-        ExpressionId, ParameterId,
-        engine::{ChangeSet, Engine, EngineError, ExpressionValue},
+        ExpressionId, ParameterId, TableId,
+        engine::{ChangeSet, Engine, EngineError, ExpressionValue, TableEdit},
+        numeric::check_key_column,
     },
 };
 use odezva_migrations_derive::Migrations;
@@ -163,6 +165,13 @@ pub enum ProjectError {
 
     #[error("mask {0} not found")]
     MaskNotFound(MaskId),
+
+    #[error("table {0} not found")]
+    TableNotFound(TableId),
+
+    /// Deleting a table that expressions read.
+    #[error("table '{name}' is used by {}", .users.join(", "))]
+    TableUsed { name: String, users: Vec<String> },
 
     #[error("{0}")]
     InvalidMask(String),
@@ -1819,7 +1828,11 @@ impl ProjectDefinition {
         let unowned: Vec<_> = self
             .expressions
             .expressions()
-            .filter(|(id, expression)| expression.parameter_id().is_none() && !owned.contains(id))
+            .filter(|(id, expression)| {
+                expression.parameter_id().is_none()
+                    && expression.table_id().is_none()
+                    && !owned.contains(id)
+            })
             .map(|(id, _)| id)
             .collect();
         for id in unowned {
@@ -1847,6 +1860,9 @@ impl ProjectDefinition {
         for (_, mask) in self.masks.iter() {
             if self.expressions.parameter_id(&mask.name).is_some() {
                 return Err(format!("mask '{}' has the name of a parameter", mask.name));
+            }
+            if self.expressions.table_id(&mask.name).is_some() {
+                return Err(format!("mask '{}' has the name of a table", mask.name));
             }
         }
         self.sweeps.validate()?;
@@ -1994,13 +2010,19 @@ impl ProjectDefinition {
                 .expressions
                 .expression(id)
                 .ok_or_else(|| format!("{section} refers to missing expression {id}"))?;
-            if expression.parameter_id().is_some() || !owned.insert(id) {
+            if expression.parameter_id().is_some()
+                || expression.table_id().is_some()
+                || !owned.insert(id)
+            {
                 return Err(format!("{section} expression {id} has more than one owner"));
             }
         }
 
         for (id, expression) in self.expressions.expressions() {
-            if expression.parameter_id().is_none() && !owned.contains(&id) {
+            if expression.parameter_id().is_none()
+                && expression.table_id().is_none()
+                && !owned.contains(&id)
+            {
                 return Err(format!("expression {id} belongs to nothing"));
             }
         }
@@ -2388,7 +2410,7 @@ impl Project {
         Ok(self.finish_parameter_edit(changes))
     }
 
-    /// A parameter's name must not be a mask's.
+    /// A parameter's or table's name must not be a mask's.
     fn check_parameter_name(&self, name: &str) -> Result<(), ProjectError> {
         if self.definition.masks.by_name(name.trim()).is_some() {
             return Err(ProjectError::DuplicateName {
@@ -3466,19 +3488,146 @@ impl Project {
     }
 
     /// A mask's name must not be a parameter's: sweeps and optimizations
-    /// name both alike.
+    /// name both alike. Nor a table's, which shares their names.
     fn check_mask_name(&self, name: &str) -> Result<(), ProjectError> {
-        if self
+        let expressions = &self.definition.expressions;
+        for (collection, taken) in [
+            ("parameter", expressions.parameter_id(name.trim()).is_some()),
+            ("table", expressions.table_id(name.trim()).is_some()),
+        ] {
+            if taken {
+                return Err(ProjectError::DuplicateName {
+                    collection,
+                    name: name.trim().to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tables(&self) -> Vec<TableInfo> {
+        let mut ids: Vec<_> = self
             .definition
             .expressions
-            .parameter_id(name.trim())
-            .is_some()
-        {
-            return Err(ProjectError::DuplicateName {
-                collection: "parameter",
-                name: name.trim().to_owned(),
+            .tables()
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        ids.into_iter().filter_map(|id| self.table(id)).collect()
+    }
+
+    pub fn table(&self, id: TableId) -> Option<TableInfo> {
+        let engine = &self.definition.expressions;
+        let table = engine.table(id)?;
+        let rows: Vec<Vec<ExprInfo>> = table
+            .rows()
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&cell| ExprInfo {
+                        expression: engine
+                            .expression(cell)
+                            .expect("a table's cell exists")
+                            .source()
+                            .to_owned(),
+                        value: engine
+                            .expression_value(cell)
+                            .expect("a table's cell exists"),
+                    })
+                    .collect()
+            })
+            .collect();
+        let keys = (0..table.columns().len())
+            .map(|c| {
+                let values: Option<Vec<_>> =
+                    rows.iter().map(|row| row[c].value.constant()).collect();
+                values.is_some_and(|values| check_key_column(&values).is_ok())
+            })
+            .collect();
+        Some(TableInfo {
+            id,
+            name: table.name().to_owned(),
+            description: table.description().to_owned(),
+            columns: table.columns().to_vec(),
+            rows,
+            keys,
+        })
+    }
+
+    pub fn create_table(&mut self, table: TableInput) -> Result<TableId, ProjectError> {
+        self.check_parameter_name(&table.name)?;
+        let (id, changes) = self.definition.expressions.create_table(
+            table.name.trim(),
+            table.description,
+            table.columns,
+            table.rows,
+        )?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing. A rename, of the table or of
+    /// its columns in place, follows into the expressions that read it.
+    pub fn update_table(&mut self, id: TableId, patch: TablePatch) -> Result<(), ProjectError> {
+        if self.definition.expressions.table(id).is_none() {
+            return Err(ProjectError::TableNotFound(id));
+        }
+        if let Some(name) = &patch.name {
+            self.check_parameter_name(name)?;
+        }
+        let changes = self.definition.expressions.update_table(
+            id,
+            TableEdit {
+                name: patch.name.map(|name| name.trim().to_owned()),
+                description: patch.description,
+                columns: patch.columns,
+                rows: patch.rows,
+            },
+        )?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    /// Deletes table `id`; refused while expressions read it.
+    pub fn delete_table(&mut self, id: TableId) -> Result<(), ProjectError> {
+        let engine = &self.definition.expressions;
+        let table = engine.table(id).ok_or(ProjectError::TableNotFound(id))?;
+        let readers: HashSet<_> = engine.references_to_table(id).into_iter().collect();
+        let mut users: Vec<String> = Vec::new();
+        let mut add = |user: String| {
+            if !users.contains(&user) {
+                users.push(user);
+            }
+        };
+        for (_, parameter) in engine.parameters() {
+            if readers.contains(&parameter.expression_id()) {
+                add(format!("parameter '{}'", parameter.name()));
+            }
+        }
+        for (other, table) in engine.tables() {
+            if other != id
+                && table
+                    .rows()
+                    .iter()
+                    .flatten()
+                    .any(|cell| readers.contains(cell))
+            {
+                add(format!("table '{}'", table.name()));
+            }
+        }
+        for (expression_id, owner) in self.definition.expression_owners() {
+            if readers.contains(&expression_id) {
+                add(owner);
+            }
+        }
+        if !users.is_empty() {
+            return Err(ProjectError::TableUsed {
+                name: table.name().to_owned(),
+                users,
             });
         }
+        let changes = self.definition.expressions.delete_table(id)?;
+        self.finish_entity_edit(&changes);
         Ok(())
     }
 
@@ -9765,6 +9914,103 @@ mod tests {
             { "x": "1", "y": "0", "z": "0", "fillet": "0.1" },
             { "x": "1", "y": "1", "z": "0" } ]);
         assert!(project.create_node(wire(true, beveled)).is_err());
+    }
+
+    #[test]
+    fn a_tables_spline_draws_a_wire_and_the_table_follows_renames() {
+        use crate::data::{
+            node::NodeKind,
+            table::{TableInput, TablePatch},
+        };
+
+        let mut project = Project::new(
+            "horn".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        project
+            .create_parameter("top".into(), String::new(), "4".into())
+            .unwrap();
+        let table: TableInput = serde_json::from_value(serde_json::json!({
+            "name": "flare", "columns": ["z", "r"],
+            "rows": [[0, 1], [5, 2], [10, "top"]] }))
+        .unwrap();
+        let id = project.create_table(table).unwrap();
+        assert_eq!(project.table(id).unwrap().keys, vec![true, true]);
+
+        // A wire whose radius out from the axis follows the table's spline.
+        let path = serde_json::json!([
+            { "x": "spline(10 * $u, flare.z, flare.r)", "y": "0", "z": "10 * $u",
+              "u": { "segments": 4 } } ]);
+        let wire = project
+            .create_node(NodeInput::new(
+                "profile",
+                NodeKind::Wire {
+                    material: PEC,
+                    path: serde_json::from_value(path).unwrap(),
+                    radius: "0.1".into(),
+                    straight: true,
+                },
+            ))
+            .unwrap();
+        let x_at = |project: &mut Project, k: usize| project.update_model().wires[0].points[k][0];
+        assert!((x_at(&mut project, 2) - 2e-3).abs() < 1e-12);
+        assert!((x_at(&mut project, 4) - 4e-3).abs() < 1e-12);
+
+        // A cell's parameter reaches the geometry.
+        let top = project.definition.expressions.parameter_id("top").unwrap();
+        project
+            .update_parameter(
+                top,
+                ParameterUpdate {
+                    expression: Some("6".into()),
+                    ..ParameterUpdate::default()
+                },
+            )
+            .unwrap();
+        assert!((x_at(&mut project, 4) - 6e-3).abs() < 1e-12);
+
+        // Renames follow into the path; a read table is not deleted.
+        project
+            .update_table(
+                id,
+                TablePatch {
+                    name: Some("horn".into()),
+                    columns: Some(vec!["z".into(), "radius".into()]),
+                    ..TablePatch::default()
+                },
+            )
+            .unwrap();
+        let NodeKind::Wire { path, .. } = &project.node(wire).unwrap().kind else {
+            panic!("a wire");
+        };
+        assert_eq!(
+            path[0].x.as_ref().unwrap().expression,
+            "spline(10 * $u, horn.z, horn.radius)"
+        );
+        assert!(matches!(
+            project.delete_table(id),
+            Err(ProjectError::TableUsed { ref users, .. }) if users == &["wire 'profile'"]
+        ));
+
+        // Names are shared with parameters and masks.
+        let clash: TableInput = serde_json::from_value(serde_json::json!({
+            "name": "top", "columns": ["a"], "rows": [[1], [2]] }))
+        .unwrap();
+        assert!(project.create_table(clash).is_err());
+        let mask = crate::data::mask::Mask {
+            name: "horn".into(),
+            ..serde_json::from_value(serde_json::json!({ "name": "m", "size": [2] })).unwrap()
+        };
+        assert!(project.create_mask(mask).is_err());
+
+        // A saved project keeps the table.
+        let saved = serde_json::to_string(&project).unwrap();
+        let mut loaded: Project = serde_json::from_str(&saved).unwrap();
+        assert!((x_at(&mut loaded, 4) - 6e-3).abs() < 1e-12);
+        assert_eq!(loaded.tables().len(), 1);
     }
 
     #[test]

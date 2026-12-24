@@ -15,7 +15,7 @@ use super::{
     engine::{DependencyClass, Engine, EngineError},
     numeric::NumericalError,
 };
-pub use bytecode::{Instruction, Program, Register, RuntimeEntry, RuntimeId};
+pub use bytecode::{Instruction, LookupTable, Program, Register, RuntimeEntry, RuntimeId};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Coordinate {

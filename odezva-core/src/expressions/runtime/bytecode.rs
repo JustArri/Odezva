@@ -1,6 +1,6 @@
 use crate::expressions::{
     Real,
-    ast::{BinOpKind, MathFunction},
+    ast::{BinOpKind, LookupKind, MathFunction},
     engine::DependencyClass,
     numeric::NumericalError,
 };
@@ -36,20 +36,36 @@ impl RuntimeEntry {
 pub struct Program {
     dependency_class: DependencyClass,
     instructions: Box<[Instruction]>,
+    /// The columns [`Instruction::Lookup`] reads, by index.
+    lookups: Box<[LookupTable]>,
     result: Register,
+}
+
+/// `interp` or `spline` over a key column checked to be monotone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LookupTable {
+    pub kind: LookupKind,
+    pub keys: std::sync::Arc<[Real]>,
+    pub values: std::sync::Arc<[Real]>,
 }
 
 impl Program {
     pub(super) fn new(
         dependency_class: DependencyClass,
         instructions: Vec<Instruction>,
+        lookups: Vec<LookupTable>,
         result: Register,
     ) -> Self {
         Self {
             dependency_class,
             instructions: instructions.into_boxed_slice(),
+            lookups: lookups.into_boxed_slice(),
             result,
         }
+    }
+
+    pub fn lookups(&self) -> &[LookupTable] {
+        &self.lookups
     }
 
     pub fn dependency_class(&self) -> DependencyClass {
@@ -115,6 +131,9 @@ pub enum Instruction {
     Min(Register, Register),
     Max(Register, Register),
     Log(Register, Register),
+
+    /// The program's lookup table at the index, at the register's value.
+    Lookup(u16, Register),
 }
 
 impl Instruction {
@@ -163,7 +182,8 @@ impl Instruction {
             | Self::LoadX
             | Self::LoadY
             | Self::LoadZ
-            | Self::Neg(_) => NumericalError::NonFiniteValue,
+            | Self::Neg(_)
+            | Self::Lookup(_, _) => NumericalError::NonFiniteValue,
         }
     }
 }

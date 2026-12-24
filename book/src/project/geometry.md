@@ -99,6 +99,8 @@ range).
   { "x": "L * $u", "z": "w0 / 2 * exp(a * L * $u)", "u": { "segments": 64 } }
   ```
 
+  A curve through control points reads them from a
+  [table](parameters.md#tables): `"z": "spline(40 * $u, horn.x, horn.w)"`.
   `$u` is refused anywhere else. A stretch takes no `through`, `fillet` or
   `chamfer`; the point after it may bevel its own corner. Polygons, holes
   and paths take stretches, so do sheets' profiles and with them extrudes

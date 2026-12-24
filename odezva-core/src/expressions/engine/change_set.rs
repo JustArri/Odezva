@@ -1,4 +1,4 @@
-use super::{ChangeSet, Engine};
+use super::{ChangeSet, Engine, table::lookup_columns};
 use crate::expressions::{ExpressionId, ParameterId};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -123,6 +123,7 @@ impl Engine {
             .collect();
 
         let mut dependants: HashMap<ParameterId, Vec<ExpressionId>> = HashMap::new();
+        let mut readers: HashMap<&str, Vec<ExpressionId>> = HashMap::new();
         for (&expression_id, expression) in &self.expressions {
             if deleted_expression_set.contains(&expression_id) {
                 continue;
@@ -131,6 +132,15 @@ impl Engine {
             let Ok(parsed) = &expression.parsed else {
                 continue;
             };
+
+            let mut columns = Vec::new();
+            lookup_columns(&parsed.ast_root, &mut columns);
+            for column in columns {
+                readers
+                    .entry(column.table.as_str())
+                    .or_default()
+                    .push(expression_id);
+            }
 
             for parameter_id in parsed
                 .references
@@ -147,6 +157,7 @@ impl Engine {
         let mut expression_queue: VecDeque<_> = invalidated_expressions.iter().copied().collect();
         let mut parameter_queue = VecDeque::new();
         let mut visited_parameters = HashSet::new();
+        let mut visited_tables = HashSet::new();
 
         for parameter_id in invalidated_parameters
             .iter()
@@ -160,6 +171,21 @@ impl Engine {
 
         while !expression_queue.is_empty() || !parameter_queue.is_empty() {
             while let Some(expression_id) = expression_queue.pop_front() {
+                // A cell's table: everything that reads it.
+                if let Some(table) = self
+                    .expressions
+                    .get(&expression_id)
+                    .and_then(|expression| expression.table)
+                    .and_then(|id| self.tables.get(&id))
+                    && visited_tables.insert(table.name.as_str())
+                {
+                    for &reader in readers.get(table.name.as_str()).into_iter().flatten() {
+                        if invalidated_expressions.insert(reader) {
+                            expression_queue.push_back(reader);
+                        }
+                    }
+                }
+
                 let Some(parameter_id) = self
                     .expressions
                     .get(&expression_id)

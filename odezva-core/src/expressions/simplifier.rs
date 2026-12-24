@@ -1,7 +1,10 @@
 use super::{
     Real,
-    ast::{AstNode, Atom, BinOpKind, MathFunction, UnaryOpKind},
-    numeric::{NumericalError, checked_binary, checked_function, checked_unary, checked_value},
+    ast::{AstNode, Atom, BinOpKind, Lookup, MathFunction, UnaryOpKind},
+    numeric::{
+        NumericalError, check_key_column, checked_binary, checked_function, checked_lookup,
+        checked_unary, checked_value,
+    },
 };
 
 pub fn simplify(node: AstNode) -> Result<AstNode, NumericalError> {
@@ -71,6 +74,27 @@ pub fn simplify(node: AstNode) -> Result<AstNode, NumericalError> {
             }
 
             Ok(AstNode::Function { kind, arguments })
+        }
+        AstNode::Lookup(lookup) => {
+            let Lookup {
+                kind,
+                argument,
+                key,
+                value,
+            } = *lookup;
+            let argument = simplify(argument)?;
+            if let (Some(x), Some(keys), Some(values)) =
+                (constant_value(&argument), &key.data, &value.data)
+            {
+                check_key_column(keys)?;
+                return Ok(constant(checked_lookup(kind, x, keys, values)?));
+            }
+            Ok(AstNode::Lookup(Box::new(Lookup {
+                kind,
+                argument,
+                key,
+                value,
+            })))
         }
     }
 }

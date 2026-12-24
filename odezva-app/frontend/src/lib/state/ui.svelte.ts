@@ -15,7 +15,7 @@ import {
  * structure shows over 2D field maps, their color maps, and per project the 2D grid, the
  * mesh shown and the geometry clicks pass through.
  */
-type BottomTab = 'issues' | 'jobs' | 'parameters' | 'masks';
+type BottomTab = 'issues' | 'jobs' | 'parameters' | 'masks' | 'tables';
 
 /** The categories the geometry tree can list or leave out. */
 export type TreeFilters = {

@@ -1,7 +1,10 @@
 pub use super::lexer::MAX_SOURCE_BYTES;
 use super::{
     Span,
-    ast::{AstNode, Atom, BinOpKind, BuiltinConst, MathFunction, UnaryOpKind, VarKind},
+    ast::{
+        AstNode, Atom, BinOpKind, BuiltinConst, Column, Lookup, LookupKind, MathFunction,
+        UnaryOpKind, VarKind,
+    },
     lexer::{self, LexerError, Token, TokenKind, lex},
 };
 use std::str::FromStr;
@@ -159,14 +162,14 @@ fn parse_bp(
 
             node
         }
-        TokenKind::RParen | TokenKind::Comma => {
+        TokenKind::RParen | TokenKind::Comma | TokenKind::Dot => {
             return Err(token_err(
                 token.span,
                 input.source,
-                if token.kind == TokenKind::RParen {
-                    "unexpected closing parenthesis"
-                } else {
-                    "unexpected comma"
+                match token.kind {
+                    TokenKind::RParen => "unexpected closing parenthesis",
+                    TokenKind::Comma => "unexpected comma",
+                    _ => "unexpected `.`",
                 },
             ));
         }
@@ -186,6 +189,13 @@ fn parse_bp(
             TokenKind::Slash => BinOpKind::Div,
             TokenKind::Caret => BinOpKind::Pow,
             TokenKind::RParen | TokenKind::Comma => break,
+            TokenKind::Dot => {
+                return Err(token_err(
+                    op_token.span,
+                    input.source,
+                    "a table's column is read only through `interp` or `spline`",
+                ));
+            }
             _ => {
                 return Err(token_err(
                     op_token.span,
@@ -243,7 +253,76 @@ fn parse_identifier(
     }
 
     *pos = opening_pos + 1;
+    if let Ok(kind) = LookupKind::from_str(token.str_from(input.source)) {
+        return parse_lookup(kind, token, pos, input, state, recursion_depth);
+    }
     parse_function(token, pos, input, state, recursion_depth)
+}
+
+/// `interp(x, t.key, t.value)` or `spline(…)`, after the opening
+/// parenthesis.
+fn parse_lookup(
+    kind: LookupKind,
+    name_token: &Token,
+    pos: &mut usize,
+    input: &ParserInput,
+    state: &mut ParseState,
+    recursion_depth: usize,
+) -> Result<ParsedNode, ParserError> {
+    let name = kind.as_str();
+    let usage =
+        format!("`{name}` takes a value and two columns: `{name}(x, table.key, table.value)`");
+    let argument = parse_bp(pos, input, state, 0, recursion_depth + 1)?;
+    let mut columns = Vec::new();
+    for closing in [TokenKind::Comma, TokenKind::RParen] {
+        consume_whitespaces(pos, input);
+        let delimiter = next(pos, input, || usage.as_str())?;
+        if delimiter.kind != TokenKind::Comma {
+            return Err(token_err(delimiter.span, input.source, &usage));
+        }
+        consume_whitespaces(pos, input);
+        let tokens = [
+            next(pos, input, || usage.as_str())?,
+            next(pos, input, || usage.as_str())?,
+            next(pos, input, || usage.as_str())?,
+        ];
+        let [table, dot, column] = tokens;
+        if table.kind != TokenKind::Ident
+            || dot.kind != TokenKind::Dot
+            || column.kind != TokenKind::Ident
+            || table.span.end != dot.span.start
+            || dot.span.end != column.span.start
+        {
+            return Err(token_err(table.span, input.source, &usage));
+        }
+        register_node(state, input, table.span, 1)?;
+        columns.push(Column {
+            table: table.str_from(input.source).to_owned(),
+            column: column.str_from(input.source).to_owned(),
+            span: table.span,
+            data: None,
+        });
+        if closing == TokenKind::RParen {
+            consume_whitespaces(pos, input);
+            let end = next(pos, input, || usage.as_str())?;
+            if end.kind != TokenKind::RParen {
+                return Err(token_err(end.span, input.source, &usage));
+            }
+        }
+    }
+
+    let depth = argument.depth + 1;
+    register_node(state, input, name_token.span, depth)?;
+    let [key, value] = <[Column; 2]>::try_from(columns).expect("two columns");
+    Ok(ParsedNode {
+        node: AstNode::Lookup(Box::new(Lookup {
+            kind,
+            argument: argument.node,
+            key,
+            value,
+        })),
+        depth,
+    })
 }
 
 fn parse_function(

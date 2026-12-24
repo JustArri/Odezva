@@ -82,7 +82,8 @@ returns `{ "expression": "2*w", "value": … }`.
 `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`,
 `asinh`, `acosh`, `atanh`, `floor`, `ceil`, `round`, `trunc`, `fract`,
 `signum`, and with two arguments `atan2`, `hypot`, `min`, `max`, `pow` and
-`log(x, base)`.
+`log(x, base)`. `interp(x, t.key, t.value)` and `spline(x, t.key, t.value)`
+look a value up in a [table](parameters.md#tables).
 
 **Constants** (SI values): `PI`, `TAU`, `E`, `C_0` (speed of light, m/s),
 `EPSILON_0` (F/m), `MU_0` (H/m) and `Z_0` (vacuum impedance, Ω).

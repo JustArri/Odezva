@@ -1,4 +1,4 @@
-use super::{Engine, ExpressionStatus, VariableDependencies};
+use super::{Engine, ExpressionStatus, NumericalError, VariableDependencies};
 use crate::expressions::{ExpressionId, Real};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,11 @@ pub enum ExpressionErrorKind {
     Invalid,
     /// The value depends on an application variable the field may not use.
     VariableNotAllowed,
+    /// `interp` or `spline` looked up a value outside its key column's range.
+    OutsideTable,
+    /// A table it reads is missing, or has a cell without a constant value,
+    /// or a key column that is not strictly rising or falling.
+    Table,
 }
 
 impl ExpressionValue {
@@ -97,8 +102,19 @@ impl Engine {
                     format!("circular dependency: {}", names.join(" -> ")),
                 )
             }
+            ExpressionStatus::NumericalError(NumericalError::OutsideTable) => error(
+                ExpressionErrorKind::OutsideTable,
+                NumericalError::OutsideTable.to_string(),
+            ),
+            ExpressionStatus::NumericalError(NumericalError::KeyNotMonotone) => error(
+                ExpressionErrorKind::Table,
+                NumericalError::KeyNotMonotone.to_string(),
+            ),
             ExpressionStatus::NumericalError(numerical) => {
                 error(ExpressionErrorKind::Numerical, numerical.to_string())
+            }
+            ExpressionStatus::TableError(message) => {
+                error(ExpressionErrorKind::Table, message.to_owned())
             }
             ExpressionStatus::InvalidEvaluation => {
                 error(ExpressionErrorKind::Invalid, "invalid expression".into())

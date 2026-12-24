@@ -1,6 +1,6 @@
 # Tables, `interp` and `spline`
 
-*Proposal, accepted 2026-12-24.* Phase 3 of [curves in point lists](curves.md),
+*Proposal, accepted and built 2026-12-24.* Phase 3 of [curves in point lists](curves.md),
 and item 3 of the [geometry review](geometry-review.md): splines come as
 an expression function over a table, not as a second kind of curve.
 
@@ -104,8 +104,11 @@ Here `lens_phase` is a parameter in `$i` and `$j`.
   a row is the difference across its neighbors, `(v₊ − v₋) / (k₊ − k₋)`,
   one-sided at the ends (Catmull–Rom, for keys that aren't evenly
   spaced). It is smooth to the first derivative, passes through each
-  row and is local: moving one row changes only the spans next to it.
-  With two rows it is the straight line.
+  row and is local: moving one row changes only the two spans on each
+  side of it. Like any cubic it may overshoot a little where the values
+  turn: after rows 3 and 5, two rows of 5 rise slightly above 5 between
+  them. Rows closer together hold it tighter. With two rows it is the
+  straight line.
 - **The first argument may vary**, with `$u`, the copy indices, `$t` or
   the coordinates, wherever the field allows them. The functions add no
   variables of their own. Varying fields are sampled by the editor
@@ -132,9 +135,9 @@ Here `lens_phase` is a parameter in `$i` and `$j`.
 - **No closed (periodic) spline.** A closed outline is a stretch plus
   the polygon's straight closing side, or two stretches. It can come
   later, when asked.
-- **No smooth spline that overshoots** (natural or not-a-knot cubic).
-  These move the whole curve when one point moves, and they overshoot
-  between points. Catmull–Rom is local and is the one form.
+- **No global spline** (natural or not-a-knot cubic). It is smoother,
+  but moving one point moves the whole curve, and it overshoots more.
+  Catmull–Rom is local and is the one form.
 - **No two-dimensional tables** (lookup over two keys). A unit cell
   varied in size and rotation is two tables or a later proposal.
 - **No per-copy columns.** Item 9 of the review, copies from a point

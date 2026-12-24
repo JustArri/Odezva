@@ -1,6 +1,6 @@
 # Curves in point lists
 
-*Proposal, 2026-12-24; phases 1 and 2 built, with wires.* Item 3 of the [geometry review](geometry-review.md),
+*Proposal, 2026-12-24; phases 1 to 3 built, with wires.* Item 3 of the [geometry review](geometry-review.md),
 and the decision of 2026-12-24 that a curve lives inside a point list
 rather than as a node of its own.
 
