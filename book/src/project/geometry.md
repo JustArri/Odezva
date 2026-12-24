@@ -754,6 +754,14 @@ rf               board { source: "6f1c…" }
   out, with a note. A SPICE part model of its part number gives its
   parameters in their place. `Sim.Library` files are not read: load the
   `.model` as a part model, under the `Sim.Name`.
+- **Parts of more pads**: a footprint of more than two pads, not a
+  diode, whose part number has a [part model](elements.md#part-models)
+  of two ports or more with `pads`, becomes a [multiport
+  block](elements.md#multiport-blocks) on its part node, named by its
+  reference: each port from its pad to the reference pad. A model
+  without `pads`, or naming a pad the part lacks, places nothing, with
+  a note; a part without a model gets nothing and no note, as
+  connectors and ICs. Changing the model places its parts again.
 - **Re-import**, `PUT …/geometry/{node}/board` with `file_name` and
   `content`, reads the new file and keeps its nodes by name: a layer,
   net or part still there keeps whether it is enabled, its tags, and a
@@ -769,7 +777,8 @@ rf               board { source: "6f1c…" }
     board parameter does. Its part number stays unless the file gives
     another. A diode's parameters that hold plain numbers follow the
     file, one you made an expression keeps it, with a note; its bias and
-    the rest you set stay. A part that changed kind gets a new element,
+    the rest you set stay. A multiport block's ports follow its pads,
+    and its state stays. A part that changed kind gets a new element,
     with a note, and a gone part's element goes. An element deleted by
     hand comes back; to leave a part out, disable it, or mark it
     do-not-place in KiCad.

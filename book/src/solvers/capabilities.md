@@ -91,6 +91,7 @@ memory.
 | `lumped_elements` | [Lumped elements](../project/elements.md) |
 | `diodes` | [Diode elements](../project/elements.md#diodes), with `lumped_elements` |
 | `touchstone_blocks` | [Touchstone blocks](../project/elements.md#touchstone-blocks), one-port, with `lumped_elements`, by their fitted admittance |
+| `multiport_blocks` | [Multiport blocks](../project/elements.md#multiport-blocks), 2 to 8 ports on paths of edges, with `touchstone_blocks` |
 | `circuits` | [Circuits](../project/elements.md#circuits), netlists with one pin, with `lumped_elements` |
 | `simultaneous` | [Excitations solved together](../project/setups.md#solving-excitations-together) in one run |
 | `mesh_rules` | [Mesh rules](../project/setups.md#mesh-rules): local refinement over selected geometry |

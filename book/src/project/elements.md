@@ -1,16 +1,18 @@
 # Lumped elements
 
 A lumped element is a circuit at one place in the domain: a resistor, an
-inductor and a capacitor, in series or in parallel, a diode, a one-port
-from a Touchstone file, or a netlist of many components (`elements` in
+inductor and a capacitor, in series or in parallel, a diode, a block
+from a Touchstone file, of one port or more, or a netlist of many components (`elements` in
 projects and models). Elements hold no material and fill no volume.
 
 ```
-Element { name, position, end?, parent?, gap?, enabled?, tags?, circuit }
+Element { name, position, end?, ports?, parent?, gap?, enabled?, tags?,
+          circuit, model?, state? }
 
 position: Point                 { z } in 1D, { x, z } in 2D, { x, y, z } in 3D
 end: Point                      2D: the other end of an edge in the plane;
                                 3D, required: the other end of the path
+ports: [{ position, end }]      3D, a multiport block's ports after the first
 
 circuit
 ├── rlc   { topology, resistance?, inductance?, capacitance? }
@@ -18,8 +20,8 @@ circuit
 │           series_resistance?, junction_capacitance?, junction_potential?,
 │           grading_coefficient?, depletion_coefficient?, transit_time?,
 │           breakdown_voltage?, breakdown_current? }
-├── touchstone { parameter, reference_impedance?, frequencies, values,
-│                max_order?, error_limit?, source? }
+├── touchstone { parameter, ports?, reference_impedance?, frequencies,
+│                values, max_order?, error_limit?, source? }
 └── netlist { angle, pitch, components }
 ```
 
@@ -239,6 +241,42 @@ passive admittance Y = G + jωC + Σ r/(jω − p):
   **Touchstone block** kind loads a file, version 1 or 2.0, in MA, DB or
   RI. See [the design](../design/touchstone-blocks.md).
 
+### Multiport blocks
+
+A block of N ports, 2 to 8, couples N paths, as a filter, a balun or an
+RF switch does between its pads. In 3D only, solvers declaring
+`multiport_blocks`:
+
+```json
+{ "name": "FL1",
+  "position": { "anchor": { "node": "rf", "at": "FL1.1" } },
+  "end": { "anchor": { "node": "rf", "at": "FL1.2" } },
+  "ports": [ { "position": { "anchor": { "node": "rf", "at": "FL1.3" } },
+               "end": { "anchor": { "node": "rf", "at": "FL1.2" } } } ],
+  "circuit": { "type": "touchstone", "parameter": "s", "ports": 2,
+    "reference_impedance": 50, "frequencies": […], "values": […] } }
+```
+
+- Port 1 is `position` to `end`, and `ports` holds the others, in the
+  file's port order, each a path of edges with its device on its middle
+  edge. `values` hold an N×N matrix per frequency, row by row. A block
+  of N ports needs N − 1 `ports`; any other element takes none
+  (`invalid_shape`). Ports may share an end, as a part's ports share
+  its ground pad, but no device edge.
+- Y(s) = G + sC + Σ R/(s − p) is fitted with poles shared by every
+  entry, its order searched as a one-port's by the RMS error in S over
+  all entries. Passivity is enforced: G and C made positive
+  semidefinite, then the residues moved least, as S sees it, until
+  Re Y(jω) has no negative eigenvalue from far below the band to far
+  above it. `block_fit` holds `ports`, and `conductance`, `capacitance`
+  and each pole's `residues` as N×N matrices row by row.
+- A file that is not reciprocal (Sᵢⱼ ≠ Sⱼᵢ beyond 0.01) is fitted as it
+  is, with a `nonreciprocal_block` warning. S whose I + S is singular,
+  two ports joined by a short, is refused.
+- Each step solves the N ports' edges together, an N×N system; on the
+  GPU the CPU solves it from the E the GPU left, as for a diode.
+  See [the design](../design/multiport-blocks.md).
+
 ## Part models
 
 A part its maker measured runs as the measurement: the project keeps
@@ -256,13 +294,14 @@ PUT /api/projects/{id}/part-models/GRM1555C1H100JA01
   "circuit": { "type": "rlc", "topology": "series", "capacitance": "pcb_c1" } }
 ```
 
-- The server reads the file: version 1 or 2.0, one or two ports, S, Y or
-  Z, in MA, DB or RI and any frequency unit. The project keeps the
+- The server reads the file: version 1 or 2.0, 1 to 8 ports (a version
+  1 file's by its extension, `.s3p`), S, Y or Z, in MA, DB or RI and any
+  frequency unit. The project keeps the
   network and the file's name, not the file. A second file for a part
   number replaces the first. `GET …/part-models` lists them, each with
   the elements that name it; `DELETE …/part-models/{number}` removes
   one.
-- The element is one impedance between its two ends. A one-port is that
+- A two-pad element is one impedance between its two ends. A one-port is that
   impedance. A two-port measured with the part in series (S₂₁ ≈ 1 − S₁₁)
   gives Z = 2Z₀(1 − S₂₁)/S₂₁; one measured in shunt to ground (S₂₁ ≈
   1 + S₁₁) gives Y = 2(1 − S₂₁)/(Z₀S₂₁), with a `shunt_model` warning,
@@ -295,10 +334,28 @@ PUT /api/projects/{id}/part-models/GRM1555C1H100JA01
 - A sweep or optimization varying a parameter in the circuit of an
   element that runs as a model changes nothing there:
   `model_ignores_value` warns on the element.
+- **Pads**: a network for a board's part of more than two pads takes
+  `pads`, the pad of each port in the file's order, and `reference`,
+  the pad they are measured against; without `reference`, the part's
+  pad on a net whose name holds `GND`. Every part of that number then
+  becomes a [multiport block](#multiport-blocks), each port from its
+  pad to the reference (see [boards](geometry.md#kicad-boards)). `PATCH
+  …/part-models/{number}` with `pads` or `reference` changes them
+  alone.
+- **Named states**: a part with settings, as an RF switch, has a file
+  per state. `PUT …/part-models/{number}/states/{name}` keeps a file as
+  that state, the first making the model; every state has the first's
+  ports and shares its pads. `DELETE …/states/{name}` removes one, the
+  last the model. A model has its plain file or states, not both. An
+  element picks its state by `state` (`"RF2"`); one without, or naming a
+  state the model lacks, runs the first, with a `part_model_state`
+  warning.
 - In the GUI, a board's panel lists its parts with their part numbers
   and models: a part number is typed there, a file picked for it, or
   several files picked at once, each matched to the part number its
-  name is. See [the design](../design/board-part-models.md).
+  name is. A part of more pads gets a choice of pad per port, the
+  reference pad and a state. See [the
+  design](../design/board-part-models.md).
 
 ## Circuits
 

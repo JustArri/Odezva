@@ -140,8 +140,9 @@ Left from the [conversion results](conversion.md):
   ([design](nonlinear-materials.md)) are done; a full tensor waits for 2D,
   dispersive Kerr and Raman responses can follow.
 - **Touchstone blocks**: done for one-ports ([design](touchstone-blocks.md)),
-  sharing the vector fitting of dispersion tables. Multiport blocks come
-  with ports on element terminals and with 2D.
+  sharing the vector fitting of dispersion tables, and for 2 to 8 ports
+  in 3D ([design](multiport-blocks.md); done 2026-12-24). 2D's in-plane
+  elements can take multiport blocks with a use.
   - **A result as a block** (asked 2026-12-23): a job's S-parameters
     exported so that another project imports them as a multiport lumped
     element in one step: the Touchstone data with each port's reference
@@ -388,8 +389,10 @@ Left from the [conversion results](conversion.md):
   3. Diodes (ESD protection, varactors, PIN switches) from `Sim.Device`
      D and its parameters, onto the SPICE level-1 diode element
      ([design](board-diodes.md); done 2026-12-24).
-  4. Parts of more than two pads (baluns, filters, RF switches, chip
-     antennas) with multiport blocks ([proposal](multiport-blocks.md)).
+  4. Parts of more than two pads (baluns, filters, RF switches) with
+     multiport blocks, their pads and reference given on the part model,
+     and named states for switches ([design](multiport-blocks.md); done
+     2026-12-24). Chip antennas stay geometry.
 - **Reusable geometry components** (asked 2026-12-23): a piece of
   geometry defined once, with parameters of its own, and placed many
   times in a project or across projects, each placement giving its own

@@ -1,6 +1,7 @@
 # A board's RF parts: multiport blocks
 
-*Proposal, accepted 2026-12-24*, with named states added. Step 4 of [a board's RF parts](roadmap.md) on
+*Proposal, accepted 2026-12-24*, with named states added; built
+2026-12-24. Step 4 of [a board's RF parts](roadmap.md) on
 the roadmap, after [values](board-rf-parts.md), [measured
 models](board-part-models.md) and [diodes](board-diodes.md): parts of
 more than two pads (baluns, filters, diplexers, couplers, RF switches)
