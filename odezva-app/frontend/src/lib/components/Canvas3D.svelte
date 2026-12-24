@@ -522,7 +522,11 @@
                             transparent: true,
                             opacity: 0.45,
                             depthWrite: false,
-                            side: THREE.DoubleSide
+                            side: THREE.DoubleSide,
+                            // Its faces share planes with the copper: drawn behind it.
+                            polygonOffset: true,
+                            polygonOffsetFactor: 2,
+                            polygonOffsetUnits: 2
                         })
                     );
                     slab.matrixAutoUpdate = false;
@@ -566,7 +570,11 @@
                         emissiveIntensity: isSelected ? 0.8 : 0,
                         side: THREE.DoubleSide,
                         roughness: 0.6,
-                        metalness: 0.2
+                        metalness: 0.2,
+                        // In front of the solid faces it lies on, as a board's substrate.
+                        polygonOffset: true,
+                        polygonOffsetFactor: -1,
+                        polygonOffsetUnits: -1
                     })
                 );
                 sheet.userData.id = node.id;
