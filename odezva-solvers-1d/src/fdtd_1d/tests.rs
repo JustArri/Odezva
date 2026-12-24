@@ -2752,6 +2752,7 @@ fn loads_graded_by_their_copy_act_as_the_loads_written_out() {
                 placing: Placing {
                     parent: Some(row.into()),
                     gap: false,
+                    ..Placing::default()
                 },
                 name: "sheet".into(),
                 position: Point::z("40".into()),
@@ -2841,6 +2842,7 @@ fn copied_ports_and_probes_act_as_the_ones_written_out() {
     let inside = Placing {
         parent: Some(row.into()),
         gap: false,
+        ..Placing::default()
     };
     let feed = copied
         .create_excitation(ExcitationInput {

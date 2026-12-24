@@ -1338,6 +1338,7 @@ fn a_mirror_copies_a_port_to_the_opposite_face() {
             placing: Placing {
                 parent: Some(pair.into()),
                 gap: false,
+                ..Placing::default()
             },
             name: "port".into(),
             signal: None,
