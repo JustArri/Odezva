@@ -271,8 +271,11 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   nodes, the others at the bottom of the tree, each with its kind's icon
   (a bolt, a tower, a scan line). A click on one shows its form on the
   right and marks it in the views; a click on its symbol in a view does
-  the same. Its row's eye hides it in the views (and in results' views)
-  and its pointer lets clicks pass through it. **Delete** deletes the
+  the same. Its row's eye hides it in the views (and in results' views),
+  its pointer lets clicks pass through it, and its power button disables
+  it (struck through, left out of the model and the views). Picking with
+  Ctrl and Shift reaches loads too, so the bar above the tree hides,
+  disables or deletes nodes and loads together. **Delete** deletes the
   selected one. The buttons beside the filters add an element, an
   excitation of a kind, or an output of a kind. **Drag** one onto a node
   to put it in that node, or onto the empty space below the rows to take

@@ -547,6 +547,13 @@ export const ui = {
         state.treeFilters = { ...state.treeFilters, [filter]: !this.treeShows(filter) };
         remember();
     },
+    setHiddenDevices(projectId: string, keys: string[], hidden: boolean) {
+        const rest = (state.hiddenDevices[projectId] ?? []).filter((key) => !keys.includes(key));
+        const next = hidden ? [...rest, ...keys] : rest;
+        if (next.length) state.hiddenDevices[projectId] = next;
+        else delete state.hiddenDevices[projectId];
+        remember();
+    },
     toggleHiddenDevice(projectId: string, key: string) {
         const keys = state.hiddenDevices[projectId] ?? [];
         const next = keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key];

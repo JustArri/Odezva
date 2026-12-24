@@ -23,7 +23,8 @@ kind
 A probe's point, a voltage's ends and a region's corners may
 [anchor](geometry.md#anchors) at a node's feature, and an output may
 sit in a node (`parent`), moving with it. A voltage may span the `gap`
-between two flat faces.
+between two flat faces. `"enabled": false` leaves an output out of the
+model.
 
 ## Field probe
 

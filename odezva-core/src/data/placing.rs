@@ -33,6 +33,8 @@ pub(crate) struct Load {
     /// `element 'feed'`.
     pub label: String,
     pub parent: Option<NodeId>,
+    /// Whether it is itself enabled.
+    pub enabled: bool,
     /// The nodes its points anchor to.
     pub anchors: BTreeSet<NodeId>,
 }
@@ -150,6 +152,7 @@ impl ProjectDefinition {
                 entity: Switchable::Element(id),
                 label: format!("element '{}'", element.name()),
                 parent: element.placing().parent(),
+                enabled: element.placing().enabled,
                 anchors: anchored(spots),
             });
         }
@@ -159,6 +162,7 @@ impl ProjectDefinition {
                 entity: Switchable::Excitation(id),
                 label: format!("excitation '{}'", excitation.name()),
                 parent: excitation.placing().parent(),
+                enabled: excitation.placing().enabled,
                 anchors: anchored(kind.spots(dimension)),
             });
         }
@@ -168,6 +172,7 @@ impl ProjectDefinition {
                 entity: Switchable::Output(id),
                 label: format!("output '{}'", output.name()),
                 parent: output.placing().parent(),
+                enabled: output.placing().enabled,
                 anchors: anchored(kind.spots(dimension)),
             });
         }

@@ -1,6 +1,6 @@
 # Elements, excitations and outputs in the geometry tree
 
-*Proposal, 2026-12-24; option B chosen, phases 1 and 2 built.* A KiCad board's parts now hold their lumped
+*Proposal, 2026-12-24; option B chosen, phases 1 to 3 built.* A KiCad board's parts now hold their lumped
 elements, and the question is how far to take that: should elements,
 excitations and outputs ("loads") become nodes of the geometry tree?
 

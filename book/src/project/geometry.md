@@ -776,6 +776,10 @@ moves and turns with it; it is left out when the node is disabled or a
 setup leaves it out, and it is deleted with the node's contents. An
 anchored point uses its anchor's frame instead.
 
+**Enabled.** `"enabled": false` leaves an element, excitation or output
+out of the model on its own, as it does a node, keeping its settings;
+it is stored only while false.
+
 **A gap**, `"gap": true`, spans an element, a discrete port, a source or a voltage
 output across the gap between two faces. Both ends anchor at flat faces
 (box faces, polygon sides, extrusion sides and caps) and give no

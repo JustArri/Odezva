@@ -168,7 +168,10 @@ pub fn part_references(board: &kicad::Board) -> Vec<String> {
 
 /// A reference's key for sorting `C2` before `C10`.
 fn natural(reference: &str) -> (String, u64, String) {
-    let letters: String = reference.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let letters: String = reference
+        .chars()
+        .take_while(|c| !c.is_ascii_digit())
+        .collect();
     let rest = &reference[letters.len()..];
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     let number = digits.parse().unwrap_or(0);

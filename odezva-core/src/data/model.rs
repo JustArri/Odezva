@@ -1212,12 +1212,13 @@ impl Model {
         let band = check_frequencies_of_interest(&frequencies_of_interest, &mut issues);
 
         let dimension = domain.dimension();
-        // What sits in a node out of the model goes with it.
+        // A disabled load is out of the model, and what sits in a node out
+        // of the model goes with it.
         let placer = Placer::new(definition, &si);
         let gone = Placer::gone(definition, &left_out.geometry);
         let mut excluded = left_out.clone();
         for load in definition.loads() {
-            if load.parent.is_none_or(|parent| !gone.contains(&parent)) {
+            if load.enabled && load.parent.is_none_or(|parent| !gone.contains(&parent)) {
                 continue;
             }
             match load.entity {

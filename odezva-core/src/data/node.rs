@@ -1844,7 +1844,11 @@ impl Nodes {
             (patch.end_angle.is_some(), "end_angle", &["revolve"]),
             (patch.at.is_some(), "at", &["sheet"]),
             (patch.profile.is_some(), "profile", &["sheet"]),
-            (patch.thickness.is_some(), "thickness", &["sheet", "board_layer"]),
+            (
+                patch.thickness.is_some(),
+                "thickness",
+                &["sheet", "board_layer"],
+            ),
             (patch.path.is_some(), "path", &["wire"]),
             (patch.radius.is_some(), "radius", &["wire"]),
             (patch.scale.is_some(), "scale", &["mesh"]),
@@ -1875,14 +1879,19 @@ impl Nodes {
         if conductor && !sheet && patch.material == Some(None) {
             return refuse("empty material: it is a conductor");
         }
-        if matches!(node.kind, NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. })
-            && patch.material == Some(None)
+        if matches!(
+            node.kind,
+            NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+        ) && patch.material == Some(None)
         {
             return refuse("empty material: it fills one");
         }
         let copying = (node.kind.copies()
             || conductor
-            || matches!(node.kind, NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. })
+            || matches!(
+                node.kind,
+                NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+            )
             || node.kind.sweeps()
             || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {

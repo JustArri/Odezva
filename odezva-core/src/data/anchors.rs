@@ -23,7 +23,7 @@ pub const MEET: char = '·';
 
 /// Where an element, excitation or output sits in the geometry tree.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placing {
     /// The node it belongs to, by id or path (stored by id): its points
     /// are in that node's frame, and it goes where the node goes, out of
@@ -35,6 +35,28 @@ pub struct Placing {
     /// the other, rather than between those points.
     #[serde(default, skip_serializing_if = "is_false")]
     pub gap: bool,
+    /// Whether it is in the model; a disabled one is left out, as a
+    /// disabled node is, while its settings stay.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+impl Default for Placing {
+    fn default() -> Self {
+        Self {
+            parent: None,
+            gap: false,
+            enabled: true,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn is_false(value: &bool) -> bool {
@@ -64,11 +86,12 @@ pub struct PlacingPatch {
     #[cfg_attr(feature = "openapi", schema(nullable))]
     pub parent: Option<Option<NodeRef>>,
     pub gap: Option<bool>,
+    pub enabled: Option<bool>,
 }
 
 impl PlacingPatch {
     pub fn is_empty(&self) -> bool {
-        self.parent.is_none() && self.gap.is_none()
+        self.parent.is_none() && self.gap.is_none() && self.enabled.is_none()
     }
 
     /// `placing` with the patch applied.
@@ -79,6 +102,7 @@ impl PlacingPatch {
                 None => placing.parent.clone(),
             },
             gap: self.gap.unwrap_or(placing.gap),
+            enabled: self.enabled.unwrap_or(placing.enabled),
         }
     }
 }

@@ -7,6 +7,7 @@
 import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
 import type {
+    NodeRef,
     CreateParameter,
     RescaleUnitsSettingQuantities,
     DomainPatch,
@@ -422,6 +423,16 @@ export async function setTagEnabled(target: Target, tag: string, enabled: boolea
     });
 }
 
+/**
+ * Where an element, excitation or output sits, in full, so undo puts it
+ * back in its node, enabled as it was.
+ */
+const placingState = (info: { parent?: NodeRef | null; gap?: boolean; enabled?: boolean }) => ({
+    parent: info.parent ?? null,
+    gap: info.gap ?? false,
+    enabled: info.enabled ?? true
+});
+
 export const elements = collection<ProjectDetails['elements'][number], ElementInput, ElementPatch>(
     'elements',
     {
@@ -430,7 +441,9 @@ export const elements = collection<ProjectDetails['elements'][number], ElementIn
         state: (info) => ({
             name: info.name,
             position: toSource(info.position) as PointString,
-            circuit: toSource(info.circuit) as CircuitString
+            end: info.end ? (toSource(info.end) as PointString) : null,
+            circuit: toSource(info.circuit) as CircuitString,
+            ...placingState(info)
         }),
         create: async (project, input) => ok(await api.createElement(project, input)).data.id,
         update: (project, id, patch) => api.updateElement(project, id, patch),
@@ -481,7 +494,8 @@ export const excitations = collection<
     state: (info) => ({
         name: info.name,
         signal: info.signal,
-        kind: toSource(info.kind) as ExcitationKindString
+        kind: toSource(info.kind) as ExcitationKindString,
+        ...placingState(info)
     }),
     create: async (project, input) => ok(await api.createExcitation(project, input)).data.id,
     update: (project, id, patch) => api.updateExcitation(project, id, patch),
@@ -493,7 +507,11 @@ export const outputs = collection<ProjectDetails['outputs'][number], OutputInput
     {
         noun: 'output',
         list: (details) => details.outputs,
-        state: (info) => ({ name: info.name, kind: toSource(info.kind) as OutputKindString }),
+        state: (info) => ({
+            name: info.name,
+            kind: toSource(info.kind) as OutputKindString,
+            ...placingState(info)
+        }),
         create: async (project, input) => ok(await api.createOutput(project, input)).data.id,
         update: (project, id, patch) => api.updateOutput(project, id, patch),
         remove: (project, id) => api.deleteOutput(project, id)
