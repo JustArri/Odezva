@@ -1,6 +1,7 @@
 # A result as a block
 
-*Proposal, accepted 2026-12-24.* Asked on 2026-12-23: a job's S-parameters
+*Proposal, accepted 2026-12-24; built 2026-12-24*, as [the
+elements chapter](../project/elements.md#reading-a-file) describes. Asked on 2026-12-23: a job's S-parameters
 brought into another project as a lumped element in one step, so a
 simulated filter, matching network or antenna feed becomes one part of
 a larger design. [Multiport blocks](multiport-blocks.md) are built, so
@@ -96,7 +97,7 @@ POST /api/projects/{id}/touchstone-blocks/read
 → { "circuit": { "type": "touchstone", "ports": 2, "port_names": [ "in", "out" ], … },
     "fit": { "order": 6, "error": 0.004, … },
     "notes": [ "S renormalized from 50 Ω, 100 Ω to 50 Ω" ],
-    "nonreciprocal": false }
+    "nonreciprocity": 0.0 }
 ```
 
 The editor reads, fits and enforces passivity, and changes nothing in
@@ -176,6 +177,25 @@ reader.
    end: a strip-line filter simulated, used as a block in a second
    project between two discrete ports, and that project's S compared
    with the first's.
+
+## As built
+
+- The answer gives `nonreciprocity`, the largest |Sᵢⱼ − Sⱼᵢ|, rather
+  than a flag, so the GUI can say how far off a file is.
+- *How the run stopped* is told only when it matters: a run whose
+  energy had not decayed to the stop's level when it ended has a
+  `! Warning:` comment, and reading it gives a note. A run that decayed
+  adds nothing.
+- *Use as a block…* makes the element in the other project at once,
+  named *block N*, with the file waiting in its form for the ports to
+  be ticked; until then it is a 50 Ω resistor. The new ports start a
+  millimeter apart along x, to be placed.
+- A multiport file in a 1D or 2D project reads with a note, not a
+  refusal, so the GUI can still show its ports and keep one.
+- Tried end to end: a strip line with a parallel 100 Ω, 0.5 pF element
+  between two discrete ports, its S used as a two-port block between
+  the same ports in a second project. The second run's S matched the
+  line model with the first run's S as the block within 0.0012.
 
 ## Not proposed
 

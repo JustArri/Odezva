@@ -184,7 +184,10 @@ GET /api/jobs/{id}/results/{output_id}/touchstone?parameters=z&format=ri&frequen
 The answer is the file as `text/plain`, its `Content-Disposition` naming
 it after the output: `S.s2p` for version 1, `S.ts` for version 2.0. Its
 `!` comments name the job, project and output, the reference impedances,
-and each port mode in matrix order with its reference plane. Version 2.0
+and each port mode in matrix order with its reference plane; a run
+stopped before its energy decayed adds a `! Warning:` line. These are
+what the editor reads when the file comes back [as a
+block](project/elements.md#reading-a-file). Version 2.0
 gives `[Reference]` with an impedance per port, and Z and Y in Ω and S.
 Numbers have ten significant digits; a NaN entry is written `NaN`.
 
@@ -211,7 +214,8 @@ Points that did not finish are named in the comments. In the GUI the
 number format starts as dB and angle for S and as real and imaginary
 parts for Z and Y, each kept as chosen; a
 sweep point's S-parameters view has an **MDIF** button beside
-**Touchstone**.
+**Touchstone**, and **Use as a block…** takes the S shown into an open
+project as a Touchstone block.
 
 ```
 ! Project: RFID tag, dual band (Claude)
