@@ -19,8 +19,15 @@
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
     import { constant } from '$lib/geometry';
-    import { axesOf, boxRegion, domainRanges, middlePoint } from '$lib/points';
-    import { formatNumber, frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
+    import {
+        axesOf,
+        boxRegion,
+        domainRanges,
+        middlePoint,
+        originPoint,
+        regionAroundMiddle
+    } from '$lib/points';
+    import { formatNumber, frequencyUnits, lengthScale, lengthUnits, timeUnits } from '$lib/units';
     import AnchorField from './AnchorField.svelte';
     import ExprInput from './ExprInput.svelte';
     import Help from './Help.svelte';
@@ -38,8 +45,15 @@
     let {
         store,
         part,
-        id = null
-    }: { store: ProjectStore; part: 'form' | 'add'; id?: number | null } = $props();
+        id = null,
+        inside = null
+    }: {
+        store: ProjectStore;
+        part: 'form' | 'add';
+        id?: number | null;
+        /** The node a new one goes in, if any. */
+        inside?: number | null;
+    } = $props();
 
     const details = $derived(store.details!);
     const outputs = $derived(details.outputs);
@@ -82,10 +96,22 @@
         return start != null && end != null ? formatNumber((start + end) / 2) : '1';
     }
 
+    /** Where a new one starts: in the node it goes in, at its origin; else the objects' middle. */
+    const start = () => (inside != null ? originPoint(details) : middlePoint(details));
+    /** Where a new path or loop spans: 1 mm around the node's origin, or the objects' box. */
+    const span = () =>
+        inside != null
+            ? regionAroundMiddle(
+                  details,
+                  0.5e-3 / lengthScale[details.units.length],
+                  originPoint(details)
+              )
+            : boxRegion(details);
+
     function defaults(type: OutputType): OutputKindString {
         switch (type) {
             case 'field_probe':
-                return { type, field: 'e', component: 'x', position: middlePoint(details) };
+                return { type, field: 'e', component: 'x', position: start() };
             case 'field_monitor':
                 return {
                     type,
@@ -95,14 +121,14 @@
             case 'far_field':
                 return { type, frequency: centerFrequency() };
             case 'voltage': {
-                const { min, max } = boxRegion(details);
+                const { min, max } = span();
                 return { type, position: min, end: max };
             }
             case 'current': {
                 // In 3D a rectangle flat along z through the middle.
-                const { min, max } = boxRegion(details);
+                const { min, max } = span();
                 if (dimension === 'three') {
-                    const z = middlePoint(details).z;
+                    const z = start().z;
                     return { type, region: { min: { ...min, z }, max: { ...max, z } } };
                 }
                 return { type, region: { min, max } };
@@ -162,9 +188,12 @@
                 port_signals: 'ports',
                 far_field: 'far field'
             }[type];
+            const kind = defaults(type);
             const created = await edits.outputs.create(store, {
                 name: freshName(base, outputs),
-                kind: defaults(type)
+                kind,
+                // Only what has points sits in a node.
+                parent: 'position' in kind || 'region' in kind ? inside : null
             });
             await select(store.id, 'outputs', created);
         });
@@ -913,7 +942,9 @@ domain along are marked, as what the monitor records leaves part of the domain o
 {#if part === 'form'}
     {@render form()}
 {:else}
-    <span class="btn btn-ghost btn-sm text-accent relative size-7 px-0" title="Add an output">
+    <span
+        class="btn btn-ghost btn-sm text-accent relative size-7 px-0"
+        title={inside != null ? 'Add an output in the selected node' : 'Add an output'}>
         <span class="relative">
             <Icon icon={addIcon} class="size-3.5" />
             <Icon

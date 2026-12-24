@@ -13,7 +13,7 @@
         ElementPatch,
         Topology
     } from '$lib/generated/editor/models';
-    import { middlePoint, pathEnd } from '$lib/points';
+    import { middlePoint, originPoint, pathEnd } from '$lib/points';
     import { freshName } from '$lib/materials';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select } from '$lib/selection';
@@ -45,8 +45,15 @@
     let {
         store,
         part,
-        id = null
-    }: { store: ProjectStore; part: 'form' | 'add'; id?: number | null } = $props();
+        id = null,
+        inside = null
+    }: {
+        store: ProjectStore;
+        part: 'form' | 'add';
+        id?: number | null;
+        /** The node a new one goes in, if any. */
+        inside?: number | null;
+    } = $props();
 
     const details = $derived(store.details!);
     const dimension = $derived(details.domain.dimension);
@@ -77,13 +84,17 @@
         }
     }
 
+    /** Where a new one starts: in the node it goes in, at its origin; else the objects' middle. */
+    const start = () => (inside != null ? originPoint(details) : middlePoint(details));
+
     function add() {
         return attempt(async () => {
             const id = await edits.elements.create(store, {
                 name: freshName('element', elements),
-                position: middlePoint(details),
-                end: pathEnd(details),
-                circuit: { type: 'rlc', topology: 'parallel', resistance: '50' }
+                position: start(),
+                end: pathEnd(details, start()),
+                circuit: { type: 'rlc', topology: 'parallel', resistance: '50' },
+                parent: inside
             });
             await select(store.id, 'elements', id);
         });
@@ -600,7 +611,9 @@
     <button
         type="button"
         class="btn btn-ghost btn-sm text-accent size-7 px-0"
-        title="Add a lumped element"
+        title={inside != null
+            ? 'Add a lumped element in the selected node'
+            : 'Add a lumped element'}
         aria-label="Add an element"
         onclick={add}>
         <span class="relative">

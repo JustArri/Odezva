@@ -1,6 +1,6 @@
 # Elements, excitations and outputs in the geometry tree
 
-*Proposal, 2026-12-24; option B chosen, phases 1 to 4 built.* A KiCad board's parts now hold their lumped
+*Proposal, 2026-12-24; option B chosen, all five phases built.* A KiCad board's parts now hold their lumped
 elements, and the question is how far to take that: should elements,
 excitations and outputs ("loads") become nodes of the geometry tree?
 
@@ -107,3 +107,6 @@ and `GET …/geometry?tag=` lists the loads of a tag as well.
   name their anchors, which a rewrite in another frame could not keep.
 - A node's loads keep their collections' order; there is no Alt+↑/↓
   among them.
+- *Add here* puts a new load with points in the selected node at the
+  node's origin, rather than on an anchor: which feature suits depends
+  on the kind of node and load, and the form anchors it in one step.

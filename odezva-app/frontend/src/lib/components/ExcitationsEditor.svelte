@@ -18,7 +18,7 @@
     import { faceTangents, faces, isSpan, systems, waveField } from '$lib/excitations';
     import { extent2d } from '$lib/shapes';
     import { extent3d } from '$lib/solids';
-    import { axesOf, middlePoint, pathEnd, regionAroundMiddle } from '$lib/points';
+    import { axesOf, middlePoint, originPoint, pathEnd, regionAroundMiddle } from '$lib/points';
     import { formatNumber, frequencyScale, frequencyUnits, lengthUnits, unitOf } from '$lib/units';
     import TouchstoneFields from './TouchstoneFields.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -42,8 +42,15 @@
     let {
         store,
         part,
-        id = null
-    }: { store: ProjectStore; part: 'form' | 'add'; id?: number | null } = $props();
+        id = null,
+        inside = null
+    }: {
+        store: ProjectStore;
+        part: 'form' | 'add';
+        id?: number | null;
+        /** The node a new one goes in, if any. */
+        inside?: number | null;
+    } = $props();
 
     const details = $derived(store.details!);
     const excitations = $derived(details.excitations);
@@ -92,6 +99,9 @@
     const eigenmode = (number: number, system?: System): ModeString =>
         system ? { type: 'eigenmode', system, number } : { type: 'eigenmode', number };
 
+    /** Where a new one starts: in the node it goes in, at its origin; else the objects' middle. */
+    const start = () => (inside != null ? originPoint(details) : middlePoint(details));
+
     function defaults(type: ExcitationKindString['type']): ExcitationKindString {
         if (type === 'waveguide_port') {
             // The first face no port uses yet.
@@ -110,8 +120,8 @@
         if (type === 'discrete_port') {
             return {
                 type,
-                position: middlePoint(details),
-                end: pathEnd(details),
+                position: start(),
+                end: pathEnd(details, start()),
                 modes: [tem('0')]
             };
         }
@@ -119,7 +129,7 @@
             // No fields yet: two samples of nothing, until some are imported.
             return {
                 type,
-                position: middlePoint(details),
+                position: start(),
                 direction: { theta: '0', phi: '0' },
                 data: {
                     start: 0,
@@ -139,15 +149,15 @@
             // 1 mm around the middle, carrying 1 A/m as 1000 A/m².
             return {
                 type,
-                region: regionAroundMiddle(details, 0.5e-3 / length.scale),
+                region: regionAroundMiddle(details, 0.5e-3 / length.scale, start()),
                 polarization: { angle: '0' },
                 density: '1000'
             };
         }
         if (type === 'voltage_source' || type === 'current_source') {
             const source = {
-                position: middlePoint(details),
-                end: pathEnd(details),
+                position: start(),
+                end: pathEnd(details, start()),
                 polarization: { angle: '0' },
                 // 1 mm, 1 V and 1 A in the project's units.
                 pitch: formatNumber(1e-3 / length.scale)
@@ -214,10 +224,13 @@
     const add = (type: ExcitationKindString['type']) =>
         run(async () => {
             const builtin = details.signals.find((s) => s.builtin) ?? details.signals[0];
+            const kind = defaults(type);
             const created = await edits.excitations.create(store, {
                 name: freshName(newNames[type], excitations),
                 signal: builtin.id,
-                kind: defaults(type)
+                kind,
+                // Only what has points sits in a node.
+                parent: 'position' in kind || 'region' in kind ? inside : null
             });
             await select(store.id, 'excitations', created);
         });
@@ -1221,7 +1234,9 @@
 {#if part === 'form'}
     {@render form()}
 {:else}
-    <span class="btn btn-ghost btn-sm text-accent relative size-7 px-0" title="Add an excitation">
+    <span
+        class="btn btn-ghost btn-sm text-accent relative size-7 px-0"
+        title={inside != null ? 'Add an excitation in the selected node' : 'Add an excitation'}>
         <span class="relative">
             <Icon icon={addIcon} class="size-3.5" />
             <Icon

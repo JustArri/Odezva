@@ -1748,9 +1748,9 @@
                 </button>
             {/each}
             <span class="bg-line mx-1 h-4 w-px"></span>
-            <ElementsEditor {store} part="add" />
-            <ExcitationsEditor {store} part="add" />
-            <OutputsEditor {store} part="add" />
+            <ElementsEditor {store} part="add" inside={selectedNodeId} />
+            <ExcitationsEditor {store} part="add" inside={selectedNodeId} />
+            <OutputsEditor {store} part="add" inside={selectedNodeId} />
         </div>
         {#if selectionCount > 1}
             {@const anyShown =
