@@ -96,6 +96,7 @@
 - [Shell and offset (proposal)](design/shell-offset.md)
 - [Tube and loft (proposal)](design/tube-loft.md)
 - [A board as a node tree](design/board-tree.md)
+- [A board's RF parts: values (proposal)](design/board-rf-parts.md)
 - [Loads in the geometry tree (proposal)](design/loads-in-tree.md)
 - [2D FDTD](design/fdtd-2d.md)
 - [2D FDTD materials](design/fdtd-2d-materials.md)

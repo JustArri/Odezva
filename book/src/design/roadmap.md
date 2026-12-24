@@ -369,7 +369,8 @@ Left from the [conversion results](conversion.md):
 - **A board's RF parts** (asked 2026-12-24): so that a matching network
   or anything else on a board's RF path comes in with the board and
   counts in the simulation. In this order:
-  1. Component values as `pcb_` parameters (`pcb_c1`, `pcb_l2`), a box
+  1. Component values as `pcb_` parameters (`pcb_c1`, `pcb_l2`)
+     ([proposal](board-rf-parts.md)), a box
      in the import dialog like the stackup's, so sweeps and the
      optimizer can retune a match; each part's choices (model, file,
      value) kept by reference across re-imports, where today the
