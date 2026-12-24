@@ -45,7 +45,8 @@ anchors that become frames.
    booleans. Gives offset, shell, thicken and rim bevels, and better
    conformal fill fractions and normals in the 3D solver. No model
    change.
-2. **Anchors as frames, and placing nodes on them.** Every anchor gives
+2. **Anchors as frames, and placing nodes on them**
+   ([proposal](anchor-frames.md)). Every anchor gives
    origin, normal and spin. A transform may say `at: { anchor, own
    anchor }`, then offset and turn in that frame (BOSL2 `attach`, Onshape
    mate connectors, HFSS face coordinate systems). Every node gets
