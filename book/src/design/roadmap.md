@@ -389,7 +389,7 @@ Left from the [conversion results](conversion.md):
      D and its parameters, onto the SPICE level-1 diode element
      ([design](board-diodes.md); done 2026-12-24).
   4. Parts of more than two pads (baluns, filters, RF switches, chip
-     antennas) with multiport blocks.
+     antennas) with multiport blocks ([proposal](multiport-blocks.md)).
 - **Reusable geometry components** (asked 2026-12-23): a piece of
   geometry defined once, with parameters of its own, and placed many
   times in a project or across projects, each placement giving its own
