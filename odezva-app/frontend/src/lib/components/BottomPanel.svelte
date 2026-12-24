@@ -295,7 +295,8 @@
             {:else if ui.bottomTab === 'tables'}
                 <TablesEditor {store} />
             {:else if jobs.length === 0}
-                <p class="text-muted">No jobs for this project yet.</p>
+                <!-- The jobs tab pads by 1 for its table; its message takes the rest. -->
+                <p class="text-muted px-2">No jobs for this project yet.</p>
             {:else}
                 <!-- Fixed widths, so a job starting or finishing moves no column. -->
                 <table class="w-full table-fixed text-left">
