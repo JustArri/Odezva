@@ -2624,6 +2624,7 @@ fn a_switched_slab_halves_the_frequency_of_what_it_lets_through() {
 fn element(project: &mut Project, name: &str, z: &str, circuit: Circuit<String>) {
     project
         .create_element(ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: name.into(),
@@ -2750,6 +2751,7 @@ fn loads_graded_by_their_copy_act_as_the_loads_written_out() {
             .unwrap();
         project
             .create_element(ElementInput {
+                ports: Vec::new(),
                 model: None,
                 placing: Placing {
                     parent: Some(row.into()),
@@ -2984,6 +2986,7 @@ fn a_touchstone_block_acts_as_the_circuit_it_was_measured_from() {
             Circuit::Touchstone(Box::new(TouchstoneBlock {
                 parameter,
                 reference_impedance: 50.0,
+                ports: 1,
                 frequencies,
                 values,
                 max_order: 10,

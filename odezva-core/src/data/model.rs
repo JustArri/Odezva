@@ -13,7 +13,7 @@ use crate::{
         capability::Capabilities,
         copies::{Binding, PointGroup},
         domain::{Boundary, Dimension, Face, Faces},
-        element::{Circuit, ElementId, Elements},
+        element::{Circuit, ElementId, ElementPort, Elements},
         excitation::{
             ExcitationCopy, ExcitationId, ExcitationKind, Excitations, Mode, PortRegion, System,
             Terminal,
@@ -38,7 +38,7 @@ use crate::{
         },
         shapes::{Outline, ShapeError, Solid, constant_shape},
         signal::{SignalId, SignalKind, Signals},
-        touchstone_block::{BlockFit, TouchstoneBlock},
+        touchstone_block::{BlockFit, RECIPROCITY, TouchstoneBlock},
         transform::{Affine, constant_transform},
         units::{FrequencyUnit, Interval, Units},
     },
@@ -642,6 +642,9 @@ pub struct ModelElement {
     /// In 2D, the other end of the edge it spans in the plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<ExpressionValue>>,
+    /// A multiport block's ports past the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<ElementPort<ExpressionValue>>,
     pub circuit: Circuit<ExpressionValue>,
     /// Which copy it is, when it sits in copy nodes: their indices, the
     /// outermost node's first. Its name ends in them, as `load[2][1,0]`.
@@ -844,6 +847,9 @@ pub enum IssueCode {
     ShuntModel,
     /// A warning: a diode that runs as a measured network, linear.
     DiodeLinearized,
+    /// A warning: a multiport block whose S is not reciprocal, fitted as it
+    /// is.
+    NonreciprocalBlock,
     /// A warning: a sweep or optimization varies a value of an element
     /// that runs as a part model, which the model doesn't use.
     ModelIgnoresValue,
@@ -5308,6 +5314,12 @@ fn check_capabilities(
                 None,
                 format!("Touchstone blocks ('{}')", element.name),
             );
+        } else if element.circuit.ports() > 1 && !capabilities.multiport_blocks {
+            unsupported(
+                target,
+                None,
+                format!("multiport blocks ('{}')", element.name),
+            );
         }
     }
 
@@ -5593,7 +5605,15 @@ fn build_elements(
         let start = issues.len();
         let places = copy_places(element.placing().parent(), nodes, copies, false);
         let mut used = copy_variables(element.circuit(), engine);
-        for point in std::iter::once(element.position()).chain(element.end()) {
+        let further: Vec<&Point<ExprField>> = element
+            .ports()
+            .iter()
+            .flat_map(|port| [&port.position, &port.end])
+            .collect();
+        for point in std::iter::once(element.position())
+            .chain(element.end())
+            .chain(further)
+        {
             let more = copy_variables(point, engine);
             used = VariableDependencies {
                 i: used.i || more.i,
@@ -5630,7 +5650,22 @@ fn build_elements(
                 (Circuit::Touchstone(_), Some(Resolved::Block(_, fit))) => fit.clone(),
                 (circuit, _) => match circuit {
                     Circuit::Touchstone(block) => match block.fit() {
-                        Ok(fit) => Some(fit),
+                        Ok(fit) => {
+                            let off = block.nonreciprocity();
+                            if block.ports > 1 && off > RECIPROCITY {
+                                warnings.push(ModelIssue {
+                                    target,
+                                    field: Some("circuit".into()),
+                                    code: IssueCode::NonreciprocalBlock,
+                                    message: format!(
+                                        "{what}: its S is not reciprocal, Sᵢⱼ and Sⱼᵢ differing \
+                                         by up to {off:.3}: it is fitted as it is, as an active \
+                                         part's or a measurement's error"
+                                    ),
+                                });
+                            }
+                            Some(fit)
+                        }
                         Err(error) => {
                             issues.push(ModelIssue {
                                 target,
@@ -5651,6 +5686,7 @@ fn build_elements(
                 end: element
                     .end()
                     .map(|end| field_values_at(end, engine, si, at)),
+                ports: field_values_at(&element.ports().to_vec(), engine, si, at),
                 circuit,
                 index: Vec::new(),
                 indices: at,
@@ -5661,16 +5697,18 @@ fn build_elements(
             if let Some(end) = &built.end {
                 check_fields(target, "end.", end, issues);
             }
+            check_fields(target, "ports.", &built.ports, issues);
             check_fields(target, "circuit.", &built.circuit, issues);
             if places.len() == 1 {
                 model.push(built);
                 continue;
             }
             match moved(&built, &place.map) {
-                Some((position, end)) => model.push(ModelElement {
+                Some((position, end, ports)) => model.push(ModelElement {
                     name: format!("{}{}", built.name, place.suffix),
                     position,
                     end,
+                    ports,
                     index: place.index.clone(),
                     ..built
                 }),
@@ -5763,8 +5801,13 @@ fn copy_places(
     places
 }
 
-/// An element's points moved by `map`; `None` while they have no value.
-type Points = (Point<ExpressionValue>, Option<Point<ExpressionValue>>);
+/// An element's points moved by `map`: its position, end and further
+/// ports; `None` while they have no value.
+type Points = (
+    Point<ExpressionValue>,
+    Option<Point<ExpressionValue>>,
+    Vec<ElementPort<ExpressionValue>>,
+);
 
 fn moved(element: &ModelElement, map: &Affine) -> Option<Points> {
     let point = |p: &Point<ExpressionValue>| crate::data::copies::constant_point(p);
@@ -5782,11 +5825,19 @@ fn moved(element: &ModelElement, map: &Affine) -> Option<Points> {
             like.z.as_ref().map(|_| value(z)),
         )
     };
+    let mut ports = Vec::new();
+    for port in &element.ports {
+        ports.push(ElementPort {
+            position: moved(&point(&port.position)?, &port.position),
+            end: moved(&point(&port.end)?, &port.end),
+        });
+    }
     Some((
         moved(&position, &element.position),
         end.as_ref()
             .zip(element.end.as_ref())
             .map(|(p, like)| moved(p, like)),
+        ports,
     ))
 }
 
@@ -5800,13 +5851,23 @@ fn check_sheets(
     extent: Option<Bounds>,
     issues: &mut Vec<ModelIssue>,
 ) {
-    let elements = elements.iter().map(|element| {
-        (
-            IssueTarget::Element { id: element.id },
+    let elements = elements.iter().flat_map(|element| {
+        let target = IssueTarget::Element { id: element.id };
+        let further = element.ports.iter().enumerate().map(move |(k, port)| {
+            (
+                target,
+                format!("element '{}', port {}", element.name, k + 2),
+                &port.position,
+                Some(&port.end),
+            )
+        });
+        std::iter::once((
+            target,
             format!("element '{}'", element.name),
             &element.position,
             element.end.as_ref(),
-        )
+        ))
+        .chain(further)
     });
     let ports = excitations.iter().filter_map(|excitation| {
         let what = match &excitation.kind {

@@ -1437,6 +1437,7 @@ impl ProjectDefinition {
             }
             None => {
                 let input = ElementInput {
+                    ports: Vec::new(),
                     model: component.part_number.clone(),
                     name: component.reference.clone(),
                     position: anchor(&component.pads[0]),
@@ -3104,7 +3105,7 @@ impl Project {
         let data = if spice {
             read_spice_diode(&input.content, number).map(PartData::Diode)
         } else {
-            read_touchstone(&input.content).map(PartData::Network)
+            read_touchstone(&input.content, &input.file_name).map(PartData::Network)
         }
         .map_err(|error| {
             ProjectError::InvalidPartModel(format!("'{}': {error}", input.file_name))
@@ -6558,6 +6559,7 @@ mod tests {
 
     fn element(name: &str, z: &str, circuit: Circuit<String>) -> ElementInput {
         ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: name.into(),
@@ -6962,6 +6964,7 @@ mod tests {
             nonlinear_materials: false,
             dispersion_tables: false,
             touchstone_blocks: false,
+            multiport_blocks: false,
             circuits: false,
             output_bands: false,
             conversion: false,
@@ -7382,6 +7385,7 @@ mod tests {
         );
         assert_eq!(
             refused(project.create_element(ElementInput {
+                ports: Vec::new(),
                 model: None,
                 placing: Default::default(),
                 name: "flat".into(),
@@ -10639,6 +10643,7 @@ mod tests {
         // A pad that is not there; a board in 2D.
         let error = project
             .create_element(ElementInput {
+                ports: Vec::new(),
                 model: None,
                 name: "bad".into(),
                 position: Point {
@@ -10711,6 +10716,7 @@ mod tests {
         let bar = project.resolve_node(&"row/bar".into()).unwrap();
         project
             .create_element(ElementInput {
+                ports: Vec::new(),
                 model: None,
                 placing: Placing {
                     parent: Some(row.into()),
@@ -10901,6 +10907,7 @@ mod tests {
             .unwrap();
         project
             .create_element(ElementInput {
+                ports: Vec::new(),
                 model: None,
                 placing: Placing {
                     parent: Some(grid.into()),
@@ -11057,6 +11064,7 @@ mod tests {
         let arm = project.resolve_node(&"cell/arm".into()).unwrap();
         project
             .create_element(ElementInput {
+                ports: Vec::new(),
                 model: None,
                 placing: Placing {
                     parent: Some(cell.into()),
@@ -12109,6 +12117,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str)>| {
             project
                 .create_element(ElementInput {
+                    ports: Vec::new(),
                     model: None,
                     placing: Default::default(),
                     name: name.into(),
@@ -12141,6 +12150,7 @@ mod tests {
         assert!(
             project
                 .create_element(ElementInput {
+                    ports: Vec::new(),
                     model: None,
                     placing: Default::default(),
                     name: "flat".into(),
@@ -12236,6 +12246,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str, &str)>| {
             project
                 .create_element(ElementInput {
+                    ports: Vec::new(),
                     model: None,
                     placing: Default::default(),
                     name: name.into(),
@@ -12753,6 +12764,7 @@ mod tests {
 
     fn load(name: &str, position: Point<String>, end: Option<Point<String>>) -> ElementInput {
         ElementInput {
+            ports: Vec::new(),
             model: None,
             name: name.into(),
             position,

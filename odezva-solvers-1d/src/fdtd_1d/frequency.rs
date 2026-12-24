@@ -68,6 +68,7 @@ impl Solver for Fdfd1d {
                 nonlinear_materials: false,
                 dispersion_tables: true,
                 touchstone_blocks: false,
+                multiport_blocks: false,
                 circuits: false,
                 output_bands: false,
                 conversion: false,

@@ -1519,7 +1519,19 @@ impl Placeable for ModelElement {
             spots.push(Spot::Point {
                 path: "end".into(),
                 point: end,
-                axes,
+                axes: axes.clone(),
+            });
+        }
+        for (k, port) in self.ports.iter_mut().enumerate() {
+            spots.push(Spot::Point {
+                path: format!("ports.{k}.position"),
+                point: &mut port.position,
+                axes: axes.clone(),
+            });
+            spots.push(Spot::Point {
+                path: format!("ports.{k}.end"),
+                point: &mut port.end,
+                axes: axes.clone(),
             });
         }
         spots

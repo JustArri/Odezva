@@ -527,6 +527,14 @@ impl<F> Circuit<F> {
     pub fn is_touchstone(&self) -> bool {
         matches!(self, Circuit::Touchstone(_))
     }
+
+    /// Its ports: a Touchstone block's, 1 for the rest.
+    pub fn ports(&self) -> usize {
+        match self {
+            Circuit::Touchstone(block) => block.ports,
+            _ => 1,
+        }
+    }
 }
 
 impl Circuit<String> {
@@ -541,11 +549,46 @@ impl Circuit<String> {
     }
 }
 
-/// The element's fields: its position, prefixed `position.`, and its
-/// circuit, prefixed `circuit.`.
+/// A multiport block's port past the first: the path its device spans, as
+/// the element's own `position` and `end` span its first port's.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ElementPort<F> {
+    pub position: Point<F>,
+    pub end: Point<F>,
+}
+
+impl<F> FieldSet<F> for Vec<ElementPort<F>> {
+    type With<G> = Vec<ElementPort<G>>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        self.iter()
+            .enumerate()
+            .flat_map(|(k, port)| {
+                let mut fields = port.position.prefixed_fields(&format!("{k}.position."));
+                fields.extend(port.end.prefixed_fields(&format!("{k}.end.")));
+                fields
+            })
+            .collect()
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Vec<ElementPort<G>> {
+        self.into_iter()
+            .map(|port| ElementPort {
+                position: port.position.map(f),
+                end: port.end.map(f),
+            })
+            .collect()
+    }
+}
+
+/// The element's fields: its position, prefixed `position.`, its further
+/// ports, `ports.`, and its circuit, `circuit.`.
 struct Parts<F> {
     position: Point<F>,
     end: Option<Point<F>>,
+    ports: Vec<ElementPort<F>>,
     circuit: Circuit<F>,
 }
 
@@ -557,6 +600,12 @@ impl<F> FieldSet<F> for Parts<F> {
         if let Some(end) = &self.end {
             fields.extend(end.prefixed_fields("end."));
         }
+        fields.extend(
+            self.ports
+                .fields()
+                .into_iter()
+                .map(|(path, spec, value)| (format!("ports.{path}"), spec, value)),
+        );
         fields.extend(
             self.circuit
                 .fields()
@@ -570,6 +619,7 @@ impl<F> FieldSet<F> for Parts<F> {
         Parts {
             position: self.position.map(f),
             end: self.end.map(|end| end.map(f)),
+            ports: self.ports.map(f),
             circuit: self.circuit.map(f),
         }
     }
@@ -586,6 +636,10 @@ pub struct ElementInput {
     /// z; absent, it spans an edge along y through `position`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<String>>,
+    /// A multiport Touchstone block's ports past the first, in its file's
+    /// order: 3D only, `position` and `end` being port 1's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<ElementPort<String>>,
     pub circuit: Circuit<String>,
     /// The part number of a [part model](crate::data::part_model) it runs
     /// as, when the project has one; its circuit is the stand-in otherwise.
@@ -604,6 +658,8 @@ pub struct ElementPatch {
     /// A point sets the end, `null` removes it.
     #[serde(default, deserialize_with = "some_or_null")]
     pub end: Option<Option<Point<String>>>,
+    /// Replaces the ports past the first.
+    pub ports: Option<Vec<ElementPort<String>>>,
     pub circuit: Option<Circuit<String>>,
     /// A part number sets the model, `null` removes it.
     #[serde(default, deserialize_with = "some_or_null")]
@@ -622,6 +678,8 @@ pub struct ElementInfo {
     pub position: Point<ExprInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<ExprInfo>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<ElementPort<ExprInfo>>,
     pub circuit: Circuit<ExprInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -636,6 +694,8 @@ pub struct Element {
     position: Point<ExprField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<Point<ExprField>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<ElementPort<ExprField>>,
     circuit: Circuit<ExprField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
@@ -664,6 +724,11 @@ impl Element {
         self.end.as_ref()
     }
 
+    /// A multiport block's ports past the first.
+    pub fn ports(&self) -> &[ElementPort<ExprField>] {
+        &self.ports
+    }
+
     pub fn circuit(&self) -> &Circuit<ExprField> {
         &self.circuit
     }
@@ -685,6 +750,7 @@ impl Element {
         Parts {
             position: self.position.clone(),
             end: self.end.clone(),
+            ports: self.ports.clone(),
             circuit: self.circuit.clone(),
         }
     }
@@ -695,6 +761,7 @@ impl Element {
             name: self.name.clone(),
             position: field_infos(&self.position, engine),
             end: self.end.as_ref().map(|end| field_infos(end, engine)),
+            ports: field_infos(&self.ports, engine),
             circuit: field_infos(&self.circuit, engine),
             model: self.model.clone(),
             placing: self.placing.clone(),
@@ -757,6 +824,7 @@ impl Elements {
         check_parts(
             &input.position,
             input.end.as_ref(),
+            &input.ports,
             &input.circuit,
             dimension,
         )?;
@@ -764,6 +832,7 @@ impl Elements {
             Parts {
                 position: input.position,
                 end: input.end,
+                ports: input.ports,
                 circuit: input.circuit,
             },
             engine,
@@ -772,6 +841,7 @@ impl Elements {
             name,
             position: parts.position,
             end: parts.end,
+            ports: parts.ports,
             circuit: parts.circuit,
             model: check_model(input.model)?,
             placing: input.placing,
@@ -817,6 +887,29 @@ impl Elements {
                 error.at(path)
             })?;
         }
+        if let Some(ports) = &patch.ports {
+            for port in ports {
+                check_end(&port.position, dimension)?;
+                check_end(&port.end, dimension)?;
+            }
+            check_fields(ports).map_err(|error| {
+                let path = format!("ports.{}", error.field);
+                error.at(path)
+            })?;
+        }
+        {
+            let stored = self.items.get(id).expect("checked");
+            let count = patch.ports.as_ref().map_or(stored.ports.len(), Vec::len);
+            let ports = patch
+                .circuit
+                .as_ref()
+                .map_or(stored.circuit.ports(), Circuit::ports);
+            let has_end = match &patch.end {
+                Some(end) => end.is_some(),
+                None => stored.end.is_some(),
+            };
+            check_port_count(ports, count, has_end)?;
+        }
 
         let model = patch.model.map(check_model).transpose()?;
         let element = self.items.get_mut(id).expect("checked");
@@ -846,6 +939,9 @@ impl Elements {
                 }
             }
             (None, _) => {}
+        }
+        if let Some(ports) = patch.ports {
+            changes.merge(replace_fields(&mut element.ports, ports, engine)?);
         }
         if let Some(circuit) = patch.circuit {
             changes.merge(replace_fields(&mut element.circuit, circuit, engine)?);
@@ -894,6 +990,7 @@ impl Elements {
             check_parts(
                 &element.position,
                 element.end.as_ref(),
+                &element.ports,
                 &element.circuit,
                 dimension,
             )
@@ -906,6 +1003,7 @@ impl Elements {
 fn check_parts<F>(
     position: &Point<F>,
     end: Option<&Point<F>>,
+    ports: &[ElementPort<F>],
     circuit: &Circuit<F>,
     dimension: Dimension,
 ) -> Result<(), ProjectError> {
@@ -915,7 +1013,29 @@ fn check_parts<F>(
     if let Some(end) = end {
         check_end(end, dimension)?;
     }
-    circuit.check_shape()
+    for port in ports {
+        check_end(&port.position, dimension)?;
+        check_end(&port.end, dimension)?;
+    }
+    circuit.check_shape()?;
+    check_port_count(circuit.ports(), ports.len(), end.is_some())
+}
+
+/// A block of N ports takes `end` and N − 1 further ports; the rest none.
+fn check_port_count(ports: usize, further: usize, has_end: bool) -> Result<(), ProjectError> {
+    if ports == 1 && further > 0 {
+        return Err(ProjectError::InvalidElement(
+            "ports: only a Touchstone block of more than one port takes further ports".into(),
+        ));
+    }
+    if ports > 1 && (further != ports - 1 || !has_end) {
+        return Err(ProjectError::InvalidElement(format!(
+            "a block of {ports} ports spans a path per port: `position` and `end` for port 1 \
+             and {} more in `ports`, not {further}",
+            ports - 1
+        )));
+    }
+    Ok(())
 }
 
 /// Checks an edge's other end: 2D and 3D only, in its axes.

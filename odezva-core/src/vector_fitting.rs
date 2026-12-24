@@ -15,6 +15,8 @@
 //! Re h for an admittance. Where it is, the residues are fitted again with
 //! those frequencies held at zero loss, until none is left.
 
+pub mod matrix;
+
 use crate::jobs::{
     resonances::{least_squares, roots},
     results::Complex,
@@ -258,7 +260,7 @@ struct Point {
 
 /// Complex pairs spread over `low..high` (normalized rad/s), lightly
 /// damped, and a real pole in the middle for an odd order.
-fn starting_poles(order: usize, low: f64, high: f64) -> Vec<Complex> {
+pub(crate) fn starting_poles(order: usize, low: f64, high: f64) -> Vec<Complex> {
     let pairs = order / 2;
     let mut poles = Vec::new();
     for k in 0..pairs {
@@ -278,7 +280,7 @@ fn starting_poles(order: usize, low: f64, high: f64) -> Vec<Complex> {
 
 /// The real basis of a pole set at `s`: 1/(s − p) for a real pole, and for
 /// a pair 1/(s − p) + 1/(s − p*) and j/(s − p) − j/(s − p*).
-fn basis(poles: &[Complex], s: Complex) -> Vec<Complex> {
+pub(crate) fn basis(poles: &[Complex], s: Complex) -> Vec<Complex> {
     let mut functions = Vec::new();
     let one = Complex::new(1.0, 0.0);
     let j = Complex::new(0.0, 1.0);
@@ -348,7 +350,12 @@ fn relocate(points: &[Point], poles: &[Complex], extras: Extras) -> Result<Vec<C
     }
     let x = solve_real(&rows, &rhs, &[]);
     let n = basis(poles, Complex::new(0.0, 1.0)).len();
-    let tilde = &x[n + extras.count()..];
+    sigma_zeros(poles, &x[n + extras.count()..])
+}
+
+/// The next poles: the zeros of σ = 1 + Σ r̃/(s − p), `tilde` its real
+/// coefficients in the order of [`basis`].
+pub(crate) fn sigma_zeros(poles: &[Complex], tilde: &[f64]) -> Result<Vec<Complex>, String> {
     // σ = 1 + Σ r̃/(s − p) over every pole, conjugates included.
     let mut all = Vec::new();
     let mut weights = Vec::new();

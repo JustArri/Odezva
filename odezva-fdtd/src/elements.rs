@@ -30,6 +30,12 @@
 //! circuit to split delivered energy into heat and storage, so they count
 //! what C does not hold as dissipated: exact once the block has let go.
 //!
+//! A multiport block's ports are sheets of their own, one per port's
+//! edge, coupled by its fitted admittance matrix: Ī = Y E over its ports'
+//! E, each pole's state a vector. Its ports solve together, when the
+//! engine reaches its first: (I + diag(cb) α) E⁺ = free − cb β, an N×N
+//! system. Its books are a one-port block's, per port.
+//!
 //! A circuit is a square array of a netlist of period p along a direction,
 //! as a diode sheet is: each copy sees V₁ − V₀ = ±E·p and carries ±J·p. Its
 //! modified nodal analysis ([`circuit`]) takes the node as a Thévenin
@@ -102,7 +108,24 @@ enum Kind {
     Source(SourceSheet),
     Surface(Vec<Branch>),
     Block(Box<BlockSheet>),
+    /// Port `port` of multiport block `block` of [`Elements::multiports`].
+    Port {
+        block: usize,
+        port: usize,
+    },
     Circuit(Box<circuit::Netlist>),
+}
+
+/// A multiport block's fitted admittance, its matrices N×N row by row.
+struct MultiportSheet {
+    /// Its ports' sheets, in port order, one after another.
+    sheets: Vec<usize>,
+    /// S.
+    conductance: Vec<f64>,
+    /// F.
+    capacitance: Vec<f64>,
+    /// Pole and residues, rad/s, and how many it stands for: 2 for a pair.
+    poles: Vec<(Complex, Vec<Complex>, f64)>,
 }
 
 /// A Touchstone block's fitted admittance per square.
@@ -125,6 +148,113 @@ impl BlockSheet {
             residue * (dt / 2.0) / denominator,
         )
     }
+}
+
+/// Steps a multiport block's ports together, from their free E in `e` and
+/// their E before the step, and keeps each port's E⁺ and mean current in
+/// `run.solved`.
+///
+/// J̄ = G (E⁺ + E)/2 + C (E⁺ − E)/Δt + Σ w Re (iₖ⁺ + iₖ)/2, with
+/// iₖ⁺ = a iₖ + Bₖ (E⁺ + E) per pole, is α E⁺ + β; each port's
+/// E⁺ᵢ = freeᵢ − cbᵢ J̄ᵢ.
+fn step_multiport(
+    sheet: &MultiportSheet,
+    run: &mut MultiportRun,
+    dt: f64,
+    cb: &[f64],
+    e: &[f64],
+    before: &[f64],
+) {
+    let n = sheet.sheets.len();
+    let e0: Vec<f64> = sheet.sheets.iter().map(|&k| before[k]).collect();
+    let free: Vec<f64> = sheet.sheets.iter().map(|&k| e[k]).collect();
+    let mut alpha: Vec<f64> = (0..n * n)
+        .map(|k| sheet.conductance[k] / 2.0 + sheet.capacitance[k] / dt)
+        .collect();
+    let mut beta: Vec<f64> = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| {
+                    (sheet.conductance[i * n + j] / 2.0 - sheet.capacitance[i * n + j] / dt) * e0[j]
+                })
+                .sum()
+        })
+        .collect();
+    let one = Complex::new(1.0, 0.0);
+    let factors: Vec<(Complex, Complex)> = sheet
+        .poles
+        .iter()
+        .map(|&(pole, _, _)| BlockSheet::coefficients(pole, one, dt))
+        .collect();
+    for ((&(_, ref residues, weight), &(a, b)), states) in
+        sheet.poles.iter().zip(&factors).zip(&run.states)
+    {
+        for i in 0..n {
+            let mut sum = (a + one) * states[i];
+            for j in 0..n {
+                let bij = b * residues[i * n + j];
+                alpha[i * n + j] += weight * bij.re / 2.0;
+                sum += bij * e0[j];
+            }
+            beta[i] += weight * sum.re / 2.0;
+        }
+    }
+    // (I + diag(cb) α) E⁺ = free − cb β.
+    let mut matrix: Vec<f64> = (0..n * n)
+        .map(|k| {
+            let (i, j) = (k / n, k % n);
+            (i == j) as u8 as f64 + cb[sheet.sheets[i]] * alpha[k]
+        })
+        .collect();
+    let mut rhs: Vec<f64> = (0..n)
+        .map(|i| free[i] - cb[sheet.sheets[i]] * beta[i])
+        .collect();
+    let e1 = solve_dense(&mut matrix, &mut rhs, n);
+    for ((&(_, ref residues, _), &(a, b)), states) in
+        sheet.poles.iter().zip(&factors).zip(&mut run.states)
+    {
+        let next: Vec<Complex> = (0..n)
+            .map(|i| {
+                (0..n).fold(a * states[i], |sum, j| {
+                    sum + b * residues[i * n + j] * (e1[j] + e0[j])
+                })
+            })
+            .collect();
+        *states = next;
+    }
+    for i in 0..n {
+        let current: f64 = (0..n).map(|j| alpha[i * n + j] * e1[j]).sum::<f64>() + beta[i];
+        run.solved[i] = (e1[i], current);
+    }
+}
+
+/// Solves the dense n × n system in place by Gaussian elimination with
+/// partial pivoting.
+fn solve_dense(a: &mut [f64], b: &mut [f64], n: usize) -> Vec<f64> {
+    for c in 0..n {
+        let pivot = (c..n)
+            .max_by(|&i, &j| a[i * n + c].abs().total_cmp(&a[j * n + c].abs()))
+            .expect("a row");
+        if pivot != c {
+            for k in 0..n {
+                a.swap(c * n + k, pivot * n + k);
+            }
+            b.swap(c, pivot);
+        }
+        for i in c + 1..n {
+            let f = a[i * n + c] / a[c * n + c];
+            for k in c..n {
+                a[i * n + k] -= f * a[c * n + k];
+            }
+            b[i] -= f * b[c];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for i in (0..n).rev() {
+        let sum: f64 = (i + 1..n).map(|k| a[i * n + k] * x[k]).sum();
+        x[i] = (b[i] - sum) / a[i * n + i];
+    }
+    x
 }
 
 /// A sheet of ideal sources.
@@ -155,6 +285,9 @@ impl Lumped {
     pub fn what(&self) -> String {
         let noun = match (&self.owner, &self.kind) {
             (Owner::Element(_), Kind::Block(_)) => "Touchstone block",
+            (Owner::Element(_), Kind::Port { port, .. }) => {
+                return format!("Touchstone block '{}', port {}", self.name, port + 1);
+            }
             (Owner::Element(_), Kind::Circuit(_)) => "circuit",
             (Owner::Element(_), _) => "element",
             (Owner::Surface(_), _) => "lossy metal",
@@ -191,7 +324,7 @@ impl Lumped {
             Kind::Diode(sheet) => Some(sheet.angle),
             Kind::Source(sheet) => Some(sheet.angle),
             Kind::Circuit(netlist) => Some(netlist.angle),
-            Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) => None,
+            Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) | Kind::Port { .. } => None,
         }
     }
 
@@ -203,7 +336,15 @@ impl Lumped {
             Kind::Diode(sheet) => sheet.pitch,
             Kind::Source(sheet) => sheet.pitch,
             Kind::Circuit(netlist) => netlist.pitch,
-            Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) => 1.0,
+            Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) | Kind::Port { .. } => 1.0,
+        }
+    }
+
+    /// The multiport block it is a port of, if any.
+    pub fn block(&self) -> Option<usize> {
+        match self.kind {
+            Kind::Port { block, .. } => Some(block),
+            _ => None,
         }
     }
 
@@ -265,6 +406,7 @@ impl RlcValues {
 /// The project's elements, with a runtime for their time-varying values.
 pub struct Elements {
     pub list: Vec<Lumped>,
+    multiports: Vec<MultiportSheet>,
     /// Each with the copy indices of the element that uses it.
     expressions: Vec<(ExpressionId, CopyIndex)>,
     /// Project time units per second, for `$t`.
@@ -292,13 +434,14 @@ impl Elements {
                 .any(Property::is_varying),
             Kind::Diode(sheet) => sheet.parameters.iter().flatten().any(Property::is_varying),
             Kind::Circuit(_) => true,
-            Kind::Source(_) | Kind::Surface(_) | Kind::Block(_) => false,
+            Kind::Source(_) | Kind::Surface(_) | Kind::Block(_) | Kind::Port { .. } => false,
         }
     }
 
     /// The length of a linear sheet's state in its [`Affine`] step: E
     /// before the step, then its own; `None` for a diode or a circuit,
-    /// whose step is not linear.
+    /// whose step is not linear, and a multiport block's port, which
+    /// solves with its others.
     pub fn affine_size(&self, index: usize) -> Option<usize> {
         match &self.list[index].kind {
             Kind::Rlc {
@@ -312,7 +455,7 @@ impl Elements {
             Kind::Source(_) => Some(1),
             Kind::Surface(branches) => Some(1 + branches.len()),
             Kind::Block(sheet) => Some(1 + 2 * sheet.poles.len()),
-            Kind::Diode(_) | Kind::Circuit(_) => None,
+            Kind::Diode(_) | Kind::Circuit(_) | Kind::Port { .. } => None,
         }
     }
 
@@ -321,6 +464,7 @@ impl Elements {
         let definitions = input.project.definition().elements();
         let mut expressions: Vec<(ExpressionId, CopyIndex)> = Vec::new();
         let mut list = Vec::new();
+        let mut multiports = Vec::new();
         for element in &model.elements {
             let defined = definitions
                 .get(element.id)
@@ -494,28 +638,83 @@ impl Elements {
                         .map_err(|error| format!("circuit '{}': {error}", element.name))?,
                     ))
                 }
-                (Circuit::Touchstone(_), Circuit::Touchstone(_)) => {
+                (Circuit::Touchstone(_), Circuit::Touchstone(_)) if element.ports.is_empty() => {
                     let fit = element
                         .block_fit
                         .as_ref()
                         .ok_or_else(|| format!("Touchstone block '{}' has no fit", element.name))?;
                     Kind::Block(Box::new(BlockSheet {
-                        conductance: fit.conductance,
-                        capacitance: fit.capacitance,
+                        conductance: fit.conductance[0],
+                        capacitance: fit.capacitance[0],
                         poles: fit
                             .poles
                             .iter()
                             .map(|pole| {
                                 let pair = pole.pole.im != 0.0;
                                 let residue = if pair {
-                                    pole.residue
+                                    pole.residues[0]
                                 } else {
-                                    Complex::new(pole.residue.re, 0.0)
+                                    Complex::new(pole.residues[0].re, 0.0)
                                 };
                                 (pole.pole, residue, if pair { 2.0 } else { 1.0 })
                             })
                             .collect(),
                     }))
+                }
+                (Circuit::Touchstone(_), Circuit::Touchstone(_)) => {
+                    let fit = element
+                        .block_fit
+                        .as_ref()
+                        .ok_or_else(|| format!("Touchstone block '{}' has no fit", element.name))?;
+                    if fit.ports != element.ports.len() + 1 {
+                        return Err(format!(
+                            "Touchstone block '{}' has {} ports and {} paths",
+                            element.name,
+                            fit.ports,
+                            element.ports.len() + 1
+                        ));
+                    }
+                    let what = format!("element '{}'", element.name);
+                    let block = multiports.len();
+                    let first = list.len();
+                    let paths = std::iter::once((&element.position, element.end.as_ref())).chain(
+                        element
+                            .ports
+                            .iter()
+                            .map(|port| (&port.position, Some(&port.end))),
+                    );
+                    for (port, (position, end)) in paths.enumerate() {
+                        list.push(Lumped {
+                            owner: Owner::Element(element.id),
+                            name: element.name.clone(),
+                            position: place(position, &what)?,
+                            end: end.map(|end| place(end, &what)).transpose()?,
+                            node: 0,
+                            kind: Kind::Port { block, port },
+                        });
+                    }
+                    multiports.push(MultiportSheet {
+                        sheets: (first..list.len()).collect(),
+                        conductance: fit.conductance.clone(),
+                        capacitance: fit.capacitance.clone(),
+                        poles: fit
+                            .poles
+                            .iter()
+                            .map(|pole| {
+                                let pair = pole.pole.im != 0.0;
+                                let residues = if pair {
+                                    pole.residues.clone()
+                                } else {
+                                    pole.residues
+                                        .iter()
+                                        .map(|r| Complex::new(r.re, 0.0))
+                                        .collect()
+                                };
+                                (pole.pole, residues, if pair { 2.0 } else { 1.0 })
+                            })
+                            .collect(),
+                    });
+                    continue;
                 }
                 _ => {
                     return Err(format!(
@@ -612,6 +811,7 @@ impl Elements {
         }
         Ok(Self {
             list,
+            multiports,
             expressions,
             time_scale: 1.0 / units.si_factor(Quantity::Time),
         })
@@ -660,7 +860,9 @@ impl Elements {
             .iter()
             .map(|element| {
                 let (angle, noun) = match &element.kind {
-                    Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) => return Ok(1.0),
+                    Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) | Kind::Port { .. } => {
+                        return Ok(1.0);
+                    }
                     Kind::Diode(sheet) => (sheet.angle, "diode"),
                     Kind::Source(sheet) => (sheet.angle, "source"),
                     Kind::Circuit(netlist) => (netlist.angle, "circuit"),
@@ -716,6 +918,14 @@ impl Elements {
                 .map(|element| match &element.kind {
                     Kind::Block(sheet) => vec![Complex::default(); sheet.poles.len()],
                     _ => Vec::new(),
+                })
+                .collect(),
+            multiports: self
+                .multiports
+                .iter()
+                .map(|sheet| MultiportRun {
+                    states: vec![vec![Complex::default(); sheet.sheets.len()]; sheet.poles.len()],
+                    solved: vec![(0.0, 0.0); sheet.sheets.len()],
                 })
                 .collect(),
             circuits: self.list.iter().map(|_| None).collect(),
@@ -781,6 +991,14 @@ struct State {
     delivered: f64,
     /// Energy its resistance turned to heat, J/m².
     dissipated: f64,
+}
+
+/// A multiport block during one run.
+struct MultiportRun {
+    /// Per pole, per port, A.
+    states: Vec<Vec<Complex>>,
+    /// Per port: E⁺ and the mean current of the step its first port took.
+    solved: Vec<(f64, f64)>,
 }
 
 /// A circuit during one run: its state and its values at the last whole
@@ -853,6 +1071,9 @@ pub struct Run<'a> {
     branches: Vec<Vec<f64>>,
     /// Per sheet: a block's pole currents, A/m.
     poles: Vec<Vec<Complex>>,
+    /// Per multiport block: each pole's currents, a vector over its
+    /// ports, and its ports' E⁺ and current of the step being taken.
+    multiports: Vec<MultiportRun>,
     /// Per sheet: a circuit's state and values.
     circuits: Vec<Option<CircuitRun>>,
     /// Per sheet: a diode's V over E·p, ±1 along the run's polarization, 0
@@ -901,9 +1122,11 @@ impl Run<'_> {
                 };
                 let positive = |value: f64| value > 0.0;
                 match &element.kind {
-                    Kind::Source(_) | Kind::Surface(_) | Kind::Block(_) | Kind::Circuit(_) => {
-                        Ok(Values::Rlc(RlcValues::default()))
-                    }
+                    Kind::Source(_)
+                    | Kind::Surface(_)
+                    | Kind::Block(_)
+                    | Kind::Port { .. }
+                    | Kind::Circuit(_) => Ok(Values::Rlc(RlcValues::default())),
                     Kind::Rlc {
                         resistance,
                         inductance,
@@ -945,6 +1168,7 @@ impl Run<'_> {
         drive: &[(usize, f64, f64)],
     ) -> Result<(), String> {
         let next = self.evaluate(time)?;
+        let couplings = cb;
         for (index, (((element, state), (old, new)), &e0)) in self
             .elements
             .list
@@ -1092,6 +1316,14 @@ impl Run<'_> {
                         *i = a * *i + b * (e1 + e0);
                     }
                     (e1, alpha * e1 + beta)
+                }
+                (Kind::Port { block, port }, _, _) => {
+                    let sheet = &self.elements.multiports[*block];
+                    let run = &mut self.multiports[*block];
+                    if *port == 0 {
+                        step_multiport(sheet, run, dt, couplings, e, before);
+                    }
+                    run.solved[*port]
                 }
                 (Kind::Circuit(netlist), _, _) => {
                     let sign = self.signs[index];
@@ -1272,7 +1504,9 @@ impl Run<'_> {
                         m.drive = -sign * (i0 + i1) / 2.0;
                     }
                 }
-                Kind::Diode(_) | Kind::Circuit(_) => unreachable!("not linear"),
+                Kind::Diode(_) | Kind::Circuit(_) | Kind::Port { .. } => {
+                    unreachable!("not linear")
+                }
             }
             affines.push(Some(m));
         }
@@ -1325,6 +1559,15 @@ impl Run<'_> {
             (Kind::Block(sheet), _) => {
                 let v = e[index];
                 sheet.capacitance * v * v / 2.0
+            }
+            // ½ Eᵢ Σⱼ Cᵢⱼ Eⱼ: the ports' shares sum to ½ Eᵀ C E.
+            (Kind::Port { block, port }, _) => {
+                let sheet = &self.elements.multiports[*block];
+                let n = sheet.sheets.len();
+                let row: f64 = (0..n)
+                    .map(|j| sheet.capacitance[port * n + j] * e[sheet.sheets[j]])
+                    .sum();
+                e[index] * row / 2.0
             }
             (Kind::Surface(branches), _) => branches
                 .iter()
@@ -1390,7 +1633,10 @@ impl Run<'_> {
             }
             let w = weight(k);
             let stored = self.stored(k, e);
-            if matches!(self.elements.list[k].kind, Kind::Block(_)) {
+            if matches!(
+                self.elements.list[k].kind,
+                Kind::Block(_) | Kind::Port { .. }
+            ) {
                 totals.dissipated += w * (state.delivered - stored);
                 totals.stored += w * stored;
                 continue;
@@ -1685,6 +1931,7 @@ mod tests {
                     amplitude: 1.0,
                 })),
             ],
+            multiports: Vec::new(),
             expressions: Vec::new(),
             time_scale: 1.0,
         };
@@ -1693,6 +1940,7 @@ mod tests {
             elements: &elements,
             runtime: None,
             branches: vec![vec![], vec![], vec![0.3, -0.2], vec![], vec![], vec![]],
+            multiports: Vec::new(),
             poles: vec![
                 vec![],
                 vec![],
@@ -1730,6 +1978,7 @@ mod tests {
             runtime: None,
             branches: Vec::new(),
             poles: Vec::new(),
+            multiports: Vec::new(),
             circuits: Vec::new(),
             signs: run.signs.clone(),
             operating: Vec::new(),

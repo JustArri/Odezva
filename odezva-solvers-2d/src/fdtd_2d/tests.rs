@@ -2779,6 +2779,7 @@ fn element_2d(
 ) {
     project
         .create_element(crate::data::element::ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: name.into(),

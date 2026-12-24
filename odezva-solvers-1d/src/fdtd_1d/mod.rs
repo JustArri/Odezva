@@ -122,6 +122,7 @@ impl Solver for Fdtd1d {
                 nonlinear_materials: true,
                 dispersion_tables: true,
                 touchstone_blocks: true,
+                multiport_blocks: false,
                 circuits: true,
                 output_bands: true,
                 conversion: true,

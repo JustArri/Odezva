@@ -144,6 +144,7 @@ impl Solver for Fdtd3d {
                 nonlinear_materials: true,
                 dispersion_tables: true,
                 touchstone_blocks: true,
+                multiport_blocks: true,
                 circuits: true,
                 output_bands: true,
                 conversion: false,

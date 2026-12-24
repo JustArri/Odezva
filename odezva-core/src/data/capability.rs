@@ -50,6 +50,9 @@ pub struct Capabilities {
     /// Touchstone blocks, by their fitted admittance.
     #[serde(default)]
     pub touchstone_blocks: bool,
+    /// Touchstone blocks of more than one port, a path per port.
+    #[serde(default)]
+    pub multiport_blocks: bool,
     /// Circuit elements: netlists of R, L, C, couplings, sources,
     /// controlled sources and diodes.
     #[serde(default)]

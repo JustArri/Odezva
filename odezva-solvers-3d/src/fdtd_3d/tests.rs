@@ -814,6 +814,7 @@ fn speed_of(solver: &dyn Solver, id: &str) {
     if let Some(circuit) = load {
         project
             .create_element(crate::data::element::ElementInput {
+                ports: Vec::new(),
                 model: None,
                 placing: Default::default(),
                 name: "load".into(),
@@ -3132,6 +3133,7 @@ fn strip_line() -> Project {
 fn across(project: &mut Project, name: &str, circuit: crate::data::element::Circuit<String>) {
     project
         .create_element(crate::data::element::ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: name.into(),
@@ -3271,6 +3273,195 @@ fn a_resistor_and_a_capacitor_on_a_strip_line_load_its_port_as_the_line_model_sa
         assert!(worst < 5e-3, "S11 off by up to {worst}");
         assert!(leftover < 5e-3, "the balance's residual up to {leftover}");
     }
+}
+
+/// Y of the two-port block the strip-line tests use: 200 Ω and 0.5 pF across
+/// each port, and 10 nH from port 1 to port 2, S.
+fn bridged_pair(frequency: f64) -> [Complex; 4] {
+    let s = Complex::new(0.0, 2.0 * PI * frequency);
+    let one = Complex::new(1.0, 0.0);
+    let series = one / (s * 10e-9);
+    let shunt = one * (1.0 / 200.0) + s * 0.5e-12 + series;
+    [shunt, Complex::ZERO - series, Complex::ZERO - series, shunt]
+}
+
+/// The strip line with 50 Ω discrete ports across it at z = 20 and 40 mm
+/// and the bridged pair, given as Y, across it at 25 and 35 mm.
+fn strip_with_block() -> Project {
+    use crate::data::{
+        element::{Circuit, ElementInput, ElementPort},
+        touchstone_block::{BlockParameter, TouchstoneBlock},
+    };
+    let mut project = strip_line();
+    for (name, z) in [("feed1", "20"), ("feed2", "40")] {
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::DiscretePort {
+                    position: point("0", "0", z),
+                    end: Some(point("1", "0", z)),
+                    modes: vec![Mode::Tem {
+                        voltage: None,
+                        current: None,
+                        polarization: Polarization { angle: "0".into() },
+                    }],
+                    impedance: Some("50".into()),
+                    load: None,
+                },
+            })
+            .unwrap();
+    }
+    let frequencies: Vec<f64> = (0..61).map(|k| 0.5e9 + k as f64 * 0.05e9).collect();
+    project
+        .create_element(ElementInput {
+            name: "pair".into(),
+            position: point("0", "0", "25"),
+            end: Some(point("1", "0", "25")),
+            ports: vec![ElementPort {
+                position: point("0", "0", "35"),
+                end: point("1", "0", "35"),
+            }],
+            circuit: Circuit::Touchstone(Box::new(TouchstoneBlock {
+                parameter: BlockParameter::Y,
+                reference_impedance: 50.0,
+                ports: 2,
+                values: frequencies.iter().flat_map(|&f| bridged_pair(f)).collect(),
+                frequencies,
+                max_order: 10,
+                error_limit: 1e-4,
+                source: None,
+            })),
+            model: None,
+            placing: Default::default(),
+        })
+        .unwrap();
+    project
+}
+
+#[test]
+fn a_two_port_block_on_a_strip_line_gives_the_line_models_s_matrix() {
+    let mut project = strip_with_block();
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let fit = project.update_model().elements[0]
+        .block_fit
+        .clone()
+        .unwrap();
+    eprintln!(
+        "the block's fit: order {}, error {:.1e}",
+        fit.order, fit.error
+    );
+    let results = strip_run(&mut project);
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 2);
+    let one = Complex::new(1.0, 0.0);
+    let zero = Complex::ZERO;
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        // Nodes at 20, 25, 35 and 40 mm: line sections between them, the
+        // matched halves past the ends, and the block across 25 and 35.
+        let mut y = [[zero; 4]; 4];
+        let beta = 2.0 * PI * f / C_0;
+        for (a, b, length) in [(0, 1, 0.005), (1, 2, 0.01), (2, 3, 0.005)] {
+            let theta = beta * length;
+            let own = Complex::new(0.0, -1.0 / (theta.tan() * ETA_0));
+            let mutual = Complex::new(0.0, 1.0 / (theta.sin() * ETA_0));
+            y[a][a] += own;
+            y[b][b] += own;
+            y[a][b] += mutual;
+            y[b][a] += mutual;
+        }
+        y[0][0] += one * (1.0 / ETA_0);
+        y[3][3] += one * (1.0 / ETA_0);
+        let block = bridged_pair(f);
+        y[1][1] += block[0];
+        y[1][2] += block[1];
+        y[2][1] += block[2];
+        y[2][2] += block[3];
+        // Seen from the ports: Yₚ = Y_pp − Y_pi Y_ii⁻¹ Y_ip.
+        let det = y[1][1] * y[2][2] - y[1][2] * y[2][1];
+        let inner = [
+            [y[2][2] / det, zero - y[1][2] / det],
+            [zero - y[2][1] / det, y[1][1] / det],
+        ];
+        let ports = [0, 3];
+        let mut seen = [[zero; 2]; 2];
+        for (i, &p) in ports.iter().enumerate() {
+            for (j, &q) in ports.iter().enumerate() {
+                let mut v = y[p][q];
+                for a in 0..2 {
+                    for b in 0..2 {
+                        v = v - y[p][a + 1] * inner[a][b] * y[b + 1][q];
+                    }
+                }
+                seen[i][j] = v;
+            }
+        }
+        // S = (I − 50 Yₚ)(I + 50 Yₚ)⁻¹.
+        let m = |i: usize, j: usize, sign: f64| {
+            Complex::new(if i == j { 1.0 } else { 0.0 }, 0.0) + seen[i][j] * (50.0 * sign)
+        };
+        let det = m(0, 0, 1.0) * m(1, 1, 1.0) - m(0, 1, 1.0) * m(1, 0, 1.0);
+        let inverse = [
+            [m(1, 1, 1.0) / det, zero - m(0, 1, 1.0) / det],
+            [zero - m(1, 0, 1.0) / det, m(0, 0, 1.0) / det],
+        ];
+        for i in 0..2 {
+            for j in 0..2 {
+                let expected = m(i, 0, -1.0) * inverse[0][j] + m(i, 1, -1.0) * inverse[1][j];
+                let got = s[(k * n + i) * n + j];
+                worst = worst.max((got - expected).abs());
+            }
+        }
+    }
+    let balance = balance_of(&results);
+    let incident = real(&balance.incident.data);
+    let residual = real(&balance.residual.data);
+    let leftover = residual
+        .iter()
+        .zip(incident)
+        .map(|(residual, incident)| (residual / incident).abs())
+        .fold(0.0, f64::max);
+    eprintln!("S off by up to {worst:.2e}, the balance's residual up to {leftover:.2e}");
+    assert!(worst < 5e-3, "S off by up to {worst}");
+    assert!(leftover < 5e-3, "the balance's residual up to {leftover}");
+}
+
+#[test]
+fn a_two_port_block_runs_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let mut project = strip_with_block();
+    probe(&mut project, Component::X, ("0.5", "0", "10"));
+    probe(&mut project, Component::X, ("0.5", "0", "50"));
+    energy_balance(&mut project);
+    let (cpu, gpu) = strip_both_until(&mut project, "20");
+    for index in 0..2 {
+        let (_, _, a) = signal(&cpu, index);
+        let (_, _, b) = signal(&gpu, index);
+        let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        eprintln!("probe {index}: off by {:.2e} of {peak:.3e}", worst / peak);
+        assert!(
+            worst < 1e-4 * peak,
+            "probe {index}: off by {}",
+            worst / peak
+        );
+    }
+    let balance = balances_differ(&cpu, &gpu);
+    eprintln!("the balance off by {balance:.2e}");
+    assert!(
+        balance < 1e-3,
+        "the balance on the GPU is off by up to {balance}"
+    );
 }
 
 /// A discrete port at the middle of a path along z, from `z0` to `z1` mm at
@@ -3705,6 +3896,7 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
     project
         .create_element(ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: "load".into(),
@@ -3881,6 +4073,7 @@ fn lossy_wire_line(sigma: &str, solver: &str) -> (Results<Array>, f64) {
     dipole(&mut project, "feed", ("20", "20"), ("0", "4"));
     project
         .create_element(ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: "end".into(),
@@ -4212,7 +4405,7 @@ fn two_dipoles_couple_reciprocally_and_keep_the_balance() {
     );
     assert!(coupling > 0.05, "the dipoles hardly couple: {coupling}");
     assert!(asymmetry < 1e-3, "|S21 − S12| up to {asymmetry}");
-    assert!(leftover < 1e-2, "the balance's residual up to {leftover}");
+    assert!(leftover < 5e-3, "the balance's residual up to {leftover}");
 }
 
 #[test]
@@ -6149,6 +6342,7 @@ fn elements_and_discrete_ports_run_on_the_gpu_as_on_the_cpu() {
     // every step.
     project
         .create_element(crate::data::element::ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: "branch".into(),
@@ -6347,6 +6541,7 @@ fn diodes_and_circuits_run_on_the_gpu_as_on_the_cpu() {
     );
     project
         .create_element(crate::data::element::ElementInput {
+            ports: Vec::new(),
             model: None,
             placing: Default::default(),
             name: "clipper".into(),

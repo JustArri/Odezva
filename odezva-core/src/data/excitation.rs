@@ -231,10 +231,11 @@ pub fn circuit_impedance<F>(
                 }
             }
         }
-        Circuit::Touchstone(block) => {
-            let y = block.fit().ok()?.at(omega / std::f64::consts::TAU);
+        Circuit::Touchstone(block) if block.ports == 1 => {
+            let y = block.fit().ok()?.at(omega / std::f64::consts::TAU)[0];
             Some(Complex::new(1.0, 0.0) / y)
         }
+        Circuit::Touchstone(_) => None,
         Circuit::Diode(_) | Circuit::Netlist(_) => None,
     }
 }
