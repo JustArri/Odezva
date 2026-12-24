@@ -814,6 +814,7 @@ fn speed_of(solver: &dyn Solver, id: &str) {
     if let Some(circuit) = load {
         project
             .create_element(crate::data::element::ElementInput {
+                model: None,
                 placing: Default::default(),
                 name: "load".into(),
                 position: point("8", "30", "30"),
@@ -3131,6 +3132,7 @@ fn strip_line() -> Project {
 fn across(project: &mut Project, name: &str, circuit: crate::data::element::Circuit<String>) {
     project
         .create_element(crate::data::element::ElementInput {
+            model: None,
             placing: Default::default(),
             name: name.into(),
             position: point("0", "0", "30"),
@@ -3703,6 +3705,7 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
     project
         .create_element(ElementInput {
+            model: None,
             placing: Default::default(),
             name: "load".into(),
             position: point("130", "100", "149"),
@@ -3878,6 +3881,7 @@ fn lossy_wire_line(sigma: &str, solver: &str) -> (Results<Array>, f64) {
     dipole(&mut project, "feed", ("20", "20"), ("0", "4"));
     project
         .create_element(ElementInput {
+            model: None,
             placing: Default::default(),
             name: "end".into(),
             position: point("220", "20", "0"),
@@ -6145,6 +6149,7 @@ fn elements_and_discrete_ports_run_on_the_gpu_as_on_the_cpu() {
     // every step.
     project
         .create_element(crate::data::element::ElementInput {
+            model: None,
             placing: Default::default(),
             name: "branch".into(),
             position: point("0", "0", "40"),
@@ -6342,6 +6347,7 @@ fn diodes_and_circuits_run_on_the_gpu_as_on_the_cpu() {
     );
     project
         .create_element(crate::data::element::ElementInput {
+            model: None,
             placing: Default::default(),
             name: "clipper".into(),
             position: point("0", "0", "40"),

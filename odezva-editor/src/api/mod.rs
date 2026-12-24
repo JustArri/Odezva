@@ -30,6 +30,7 @@ mod model;
 mod optimizations;
 mod outputs;
 mod parameters;
+mod part_models;
 pub mod projects;
 mod setups;
 mod signals;
@@ -142,6 +143,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(tagged(tables::router(), "tables"))
                 .merge(tagged(sweeps::router(), "sweeps"))
                 .merge(tagged(optimizations::router(), "optimizations"))
+                .merge(tagged(part_models::router(), "part_models"))
                 .merge(tagged(model::router(), "model")),
         );
 
@@ -184,6 +186,7 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::MaskNotFound(_)
         | ProjectError::TableNotFound(_)
         | ProjectError::OptimizationNotFound(_)
+        | ProjectError::PartModelNotFound(_)
         | ProjectError::Engine(
             EngineError::InvalidParameterId
             | EngineError::InvalidExpressionId

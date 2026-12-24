@@ -524,6 +524,10 @@ pub struct ElementInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<String>>,
     pub circuit: Circuit<String>,
+    /// The part number of a [part model](crate::data::part_model) it runs
+    /// as, when the project has one; its circuit is the stand-in otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(flatten)]
     pub placing: Placing,
 }
@@ -538,6 +542,10 @@ pub struct ElementPatch {
     #[serde(default, deserialize_with = "some_or_null")]
     pub end: Option<Option<Point<String>>>,
     pub circuit: Option<Circuit<String>>,
+    /// A part number sets the model, `null` removes it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub model: Option<Option<String>>,
     #[serde(flatten)]
     pub placing: PlacingPatch,
 }
@@ -552,6 +560,8 @@ pub struct ElementInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<ExprInfo>>,
     pub circuit: Circuit<ExprInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(flatten)]
     pub placing: Placing,
 }
@@ -564,6 +574,8 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<Point<ExprField>>,
     circuit: Circuit<ExprField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     #[serde(flatten)]
     placing: Placing,
 }
@@ -597,6 +609,11 @@ impl Element {
         &self.placing
     }
 
+    /// The part model's part number it runs as, if any.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     pub(crate) fn placing_mut(&mut self) -> &mut Placing {
         &mut self.placing
     }
@@ -616,8 +633,20 @@ impl Element {
             position: field_infos(&self.position, engine),
             end: self.end.as_ref().map(|end| field_infos(end, engine)),
             circuit: field_infos(&self.circuit, engine),
+            model: self.model.clone(),
             placing: self.placing.clone(),
         }
+    }
+}
+
+/// A model's part number, trimmed; an empty one is refused.
+fn check_model(model: Option<String>) -> Result<Option<String>, ProjectError> {
+    match model {
+        Some(number) if number.trim().is_empty() => Err(ProjectError::InvalidElement(
+            "model: a part number is not empty".into(),
+        )),
+        Some(number) => Ok(Some(number.trim().to_owned())),
+        None => Ok(None),
     }
 }
 
@@ -681,6 +710,7 @@ impl Elements {
             position: parts.position,
             end: parts.end,
             circuit: parts.circuit,
+            model: check_model(input.model)?,
             placing: input.placing,
         });
         Ok((id, changes))
@@ -725,9 +755,13 @@ impl Elements {
             })?;
         }
 
+        let model = patch.model.map(check_model).transpose()?;
         let element = self.items.get_mut(id).expect("checked");
         if let Some(name) = name {
             element.name = name;
+        }
+        if let Some(model) = model {
+            element.model = model;
         }
         element.placing = patch.placing.applied(&element.placing);
         let mut changes = ChangeSet::default();

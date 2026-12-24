@@ -31,6 +31,7 @@ use crate::{
         },
         order::Order,
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
+        part_model::{PartModel, PartModelInfo, PartModelInput, PartModels, read_touchstone},
         placing::{AnchorPoint, End, end_of},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
@@ -95,6 +96,12 @@ pub enum ProjectError {
 
     #[error("{0}")]
     InvalidNode(String),
+
+    #[error("part model: {0}")]
+    InvalidPartModel(String),
+
+    #[error("there is no model of part number '{0}'")]
+    PartModelNotFound(String),
 
     /// A point's anchor, a parent or a gap that cannot be.
     #[error("{0}")]
@@ -320,6 +327,9 @@ pub struct ProjectDefinition {
     /// The triangle meshes mesh nodes use, by their hash.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) meshes: MeshFiles,
+    /// Networks makers measured, by part number, that elements run as.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) part_models: PartModels,
 
     #[serde(default)]
     pub(crate) next_ids: NextIds,
@@ -378,6 +388,31 @@ fn is_zero(count: &usize) -> bool {
 /// Every geometry node's parent.
 fn parents(nodes: &Nodes) -> impl Fn(NodeId) -> Option<NodeId> + '_ {
     move |node| nodes.parent(node)
+}
+
+/// A part model as clients see it.
+fn part_model_info(number: &str, model: &PartModel, elements: &Elements) -> PartModelInfo {
+    let network = &model.network;
+    let (measured, problem) = match network.element_block() {
+        Ok((_, measured)) => (Some(measured), None),
+        Err(problem) => (None, Some(problem)),
+    };
+    PartModelInfo {
+        part_number: number.to_owned(),
+        file_name: model.file_name.clone(),
+        ports: network.ports,
+        band: [
+            network.frequencies[0],
+            *network.frequencies.last().expect("two at least"),
+        ],
+        measured,
+        problem,
+        elements: elements
+            .iter()
+            .filter(|(_, element)| element.model() == Some(number))
+            .map(|(_, element)| element.name().to_owned())
+            .collect(),
+    }
 }
 
 impl ProjectDefinition {
@@ -1360,6 +1395,8 @@ impl ProjectDefinition {
                         position: Some(anchor(&component.pads[0])),
                         end: Some(Some(anchor(&component.pads[1]))),
                         circuit: Some(circuit),
+                        // A part number in the file replaces the one set.
+                        model: component.part_number.clone().map(Some),
                         ..ElementPatch::default()
                     };
                     self.elements.update(
@@ -1371,6 +1408,7 @@ impl ProjectDefinition {
                 }
                 None => {
                     let input = ElementInput {
+                        model: component.part_number.clone(),
                         name: reference,
                         position: anchor(&component.pads[0]),
                         end: Some(anchor(&component.pads[1])),
@@ -2333,6 +2371,7 @@ impl Project {
             optimizations: Optimizations::default(),
             boards: BoardFiles::default(),
             meshes: MeshFiles::default(),
+            part_models: PartModels::default(),
             next_ids: NextIds::default(),
         }))
     }
@@ -2940,6 +2979,55 @@ impl Project {
                 Err(error)
             }
         }
+    }
+
+    /// The part models, each with the elements that name it.
+    pub fn part_models(&self) -> Vec<PartModelInfo> {
+        let definition = &self.definition;
+        definition
+            .part_models
+            .iter()
+            .map(|(number, model)| part_model_info(number, model, &definition.elements))
+            .collect()
+    }
+
+    /// Keeps a Touchstone file as part number `number`'s model, replacing
+    /// the one it had.
+    pub fn set_part_model(
+        &mut self,
+        number: &str,
+        input: PartModelInput,
+    ) -> Result<PartModelInfo, ProjectError> {
+        let number = number.trim();
+        if number.is_empty() {
+            return Err(ProjectError::InvalidPartModel(
+                "a part number is not empty".into(),
+            ));
+        }
+        let network = read_touchstone(&input.content).map_err(|error| {
+            ProjectError::InvalidPartModel(format!("'{}': {error}", input.file_name))
+        })?;
+        let model = PartModel {
+            file_name: input.file_name,
+            network,
+        };
+        let info = part_model_info(number, &model, &self.definition.elements);
+        self.atomically(|definition| {
+            definition.part_models.insert(number.to_owned(), model);
+            Ok(info)
+        })
+    }
+
+    /// Removes part number `number`'s model: its elements run as their
+    /// circuits.
+    pub fn delete_part_model(&mut self, number: &str) -> Result<(), ProjectError> {
+        if !self.definition.part_models.contains_key(number) {
+            return Err(ProjectError::PartModelNotFound(number.to_owned()));
+        }
+        self.atomically(|definition| {
+            definition.part_models.remove(number);
+            Ok(())
+        })
     }
 
     /// Imports a KiCad board as a new board node, with materials for its
@@ -6368,6 +6456,7 @@ mod tests {
 
     fn element(name: &str, z: &str, circuit: Circuit<String>) -> ElementInput {
         ElementInput {
+            model: None,
             placing: Default::default(),
             name: name.into(),
             position: Point::z(z.into()),
@@ -7191,6 +7280,7 @@ mod tests {
         );
         assert_eq!(
             refused(project.create_element(ElementInput {
+                model: None,
                 placing: Default::default(),
                 name: "flat".into(),
                 position: Point {
@@ -9632,6 +9722,159 @@ mod tests {
     }
 
     #[test]
+    fn board_parts_run_as_their_part_models_and_ideal_ones_are_listed() {
+        use crate::data::{
+            element::Circuit,
+            model::{IssueCode, IssueTarget},
+            part_model::{Measured, PartModelInput, capacitor, two_port_file},
+            setup::{SetupInput, SolverSetup},
+            sweep::{Combine, Sweep, SweepValues, SweptParameter},
+        };
+
+        const NUMBER: &str = "GRM1555C1H100JA01";
+        let sample = include_str!("kicad/sample.kicad_pcb");
+        let tagged = sample.replacen(
+            "(property \"Value\" \"10pF\"",
+            &format!("(property \"MPN\" \"{NUMBER}\")\n\t\t(property \"Value\" \"10pF\""),
+            1,
+        );
+        let mut project = Project::new(
+            "models".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let board = project
+            .import_board(BoardImport {
+                name: "pcb".into(),
+                file_name: "sample.kicad_pcb".into(),
+                content: tagged.clone(),
+                parent: None,
+                copper: None,
+                parameters: crate::data::board::BoardParameters {
+                    parts: true,
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+            .node;
+        let c1 = |project: &Project| {
+            project
+                .definition
+                .elements
+                .iter()
+                .find(|(_, e)| e.name() == "C1")
+                .map(|(id, e)| (id, e.model().map(str::to_owned)))
+                .unwrap()
+        };
+        let (c1_id, model) = c1(&project);
+        assert_eq!(model.as_deref(), Some(NUMBER));
+        let warnings = |project: &mut Project, code: IssueCode| -> Vec<(IssueTarget, String)> {
+            project
+                .update_model()
+                .warnings
+                .iter()
+                .filter(|w| w.code == code)
+                .map(|w| (w.target, w.message.clone()))
+                .collect()
+        };
+        // No model yet: C1 is listed among the board's ideal parts.
+        let ideal = warnings(&mut project, IssueCode::IdealParts);
+        assert_eq!(ideal.len(), 1);
+        assert_eq!(ideal[0].0, IssueTarget::Node { id: board });
+        assert!(ideal[0].1.contains("C1"), "{}", ideal[0].1);
+
+        // Its maker's series two-port, 0.5 to 10 GHz.
+        let file = two_port_file(
+            capacitor(10e-12, 0.4e-9),
+            false,
+            (1..=20).map(|k| k as f64 * 0.5),
+        );
+        let info = project
+            .set_part_model(
+                NUMBER,
+                PartModelInput {
+                    file_name: format!("{NUMBER}.s2p"),
+                    content: file,
+                },
+            )
+            .unwrap();
+        assert_eq!(info.measured, Some(Measured::Series));
+        assert_eq!(info.elements, vec!["C1".to_owned()]);
+        let model = project.update_model().clone();
+        let element = model.elements.iter().find(|e| e.id == c1_id).unwrap();
+        assert!(matches!(element.circuit, Circuit::Touchstone(_)));
+        assert!(element.block_fit.is_some());
+        let ideal = warnings(&mut project, IssueCode::IdealParts);
+        assert!(ideal.iter().all(|(_, message)| !message.contains("C1")));
+        assert!(warnings(&mut project, IssueCode::ModelBand).is_empty());
+
+        // A sweep of pcb_c1 changes nothing in C1 now.
+        let setup = project
+            .create_setup(SetupInput {
+                name: "run".into(),
+                setup: SolverSetup::new("fdtd_3d"),
+            })
+            .unwrap();
+        project
+            .create_sweep(Sweep {
+                name: "c1".into(),
+                setup,
+                parameters: vec![SweptParameter {
+                    parameter: "pcb_c1".into(),
+                    values: SweepValues::List {
+                        list: vec!["8".into(), "12".into()],
+                    },
+                }],
+                combine: Combine::All,
+            })
+            .unwrap();
+        let ignored = warnings(&mut project, IssueCode::ModelIgnoresValue);
+        assert_eq!(ignored.len(), 1);
+        assert!(ignored[0].1.contains("sweep 'c1'"), "{}", ignored[0].1);
+
+        // A re-import keeps the model, a file without the field too.
+        project
+            .reimport_board(
+                board,
+                BoardReimport {
+                    file_name: "sample.kicad_pcb".into(),
+                    content: sample.into(),
+                    parameters: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(c1(&project).1.as_deref(), Some(NUMBER));
+
+        // A model short of the band warns; one measured in shunt is used
+        // with a warning.
+        let narrow = two_port_file(capacitor(10e-12, 0.4e-9), true, [1.5, 2.0, 2.5].into_iter());
+        project
+            .set_part_model(
+                NUMBER,
+                PartModelInput {
+                    file_name: "shunt.s2p".into(),
+                    content: narrow,
+                },
+            )
+            .unwrap();
+        assert_eq!(warnings(&mut project, IssueCode::ModelBand).len(), 1);
+        assert_eq!(warnings(&mut project, IssueCode::ShuntModel).len(), 1);
+
+        // Removed, C1 is ideal again.
+        project.delete_part_model(NUMBER).unwrap();
+        assert!(matches!(
+            project.delete_part_model(NUMBER),
+            Err(ProjectError::PartModelNotFound(_))
+        ));
+        let ideal = warnings(&mut project, IssueCode::IdealParts);
+        assert!(ideal[0].1.contains("C1"));
+        let saved = serde_json::to_value(&project).unwrap();
+        assert!(saved.get("part_models").is_none());
+    }
+
+    #[test]
     fn board_part_values_are_parameters_and_reimports_keep_their_elements() {
         use crate::data::{
             element::{Circuit, ElementPatch, Topology},
@@ -10089,6 +10332,7 @@ mod tests {
         // A pad that is not there; a board in 2D.
         let error = project
             .create_element(ElementInput {
+                model: None,
                 name: "bad".into(),
                 position: Point {
                     anchor: Some(Anchor {
@@ -10160,6 +10404,7 @@ mod tests {
         let bar = project.resolve_node(&"row/bar".into()).unwrap();
         project
             .create_element(ElementInput {
+                model: None,
                 placing: Placing {
                     parent: Some(row.into()),
                     ..Placing::default()
@@ -10349,6 +10594,7 @@ mod tests {
             .unwrap();
         project
             .create_element(ElementInput {
+                model: None,
                 placing: Placing {
                     parent: Some(grid.into()),
                     ..Placing::default()
@@ -10504,6 +10750,7 @@ mod tests {
         let arm = project.resolve_node(&"cell/arm".into()).unwrap();
         project
             .create_element(ElementInput {
+                model: None,
                 placing: Placing {
                     parent: Some(cell.into()),
                     ..Placing::default()
@@ -11555,6 +11802,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str)>| {
             project
                 .create_element(ElementInput {
+                    model: None,
                     placing: Default::default(),
                     name: name.into(),
                     position: Point::xz("0.5".into(), "0.5".into()),
@@ -11586,6 +11834,7 @@ mod tests {
         assert!(
             project
                 .create_element(ElementInput {
+                    model: None,
                     placing: Default::default(),
                     name: "flat".into(),
                     position: Point::z("0.5".into()),
@@ -11680,6 +11929,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str, &str)>| {
             project
                 .create_element(ElementInput {
+                    model: None,
                     placing: Default::default(),
                     name: name.into(),
                     position: at("0", "5", "5"),
@@ -12196,6 +12446,7 @@ mod tests {
 
     fn load(name: &str, position: Point<String>, end: Option<Point<String>>) -> ElementInput {
         ElementInput {
+            model: None,
             name: name.into(),
             position,
             end,

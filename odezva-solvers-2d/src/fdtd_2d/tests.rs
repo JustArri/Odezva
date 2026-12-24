@@ -2779,6 +2779,7 @@ fn element_2d(
 ) {
     project
         .create_element(crate::data::element::ElementInput {
+            model: None,
             placing: Default::default(),
             name: name.into(),
             position: Point::xz(position.0.into(), position.1.into()),

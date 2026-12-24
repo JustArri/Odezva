@@ -217,6 +217,9 @@ export class ProjectStore {
                     change.data.deleted
                 );
                 break;
+            case 'PartModels':
+                details.part_models = change.data.part_models;
+                break;
             case 'Model':
                 this.model = change.data.model;
                 details.model_revision = change.data.model.revision;
