@@ -1,0 +1,1042 @@
+//! Signed distances of outlines, for offsets and shells: how far a point
+//! is from the surface, positive outside, and on which sides that is exact.
+
+use super::{Outline, Solid, across, index, local};
+use crate::{
+    Real,
+    data::{
+        contours::{self, Piece},
+        geometry::{Axis, Point},
+        node::Operation,
+        object::profile_axes,
+    },
+};
+use std::f64::consts::TAU;
+
+/// On which sides of its surface an outline's distance is exact: outside
+/// for growing it, inside for shrinking it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exact {
+    pub inside: bool,
+    pub outside: bool,
+}
+
+impl Exact {
+    const BOTH: Exact = Exact {
+        inside: true,
+        outside: true,
+    };
+    const NONE: Exact = Exact {
+        inside: false,
+        outside: false,
+    };
+    const INSIDE: Exact = Exact {
+        inside: true,
+        outside: false,
+    };
+}
+
+/// A face of a solid that a shell may leave open: one of a box's, or the
+/// start or end cap of a cylinder, a cone, an extrusion or a revolve
+/// short of a whole turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Box { axis: usize, max: bool },
+    Start,
+    End,
+}
+
+impl Face {
+    /// The face of `solid` that `name` names, or the faces it has.
+    pub fn named(solid: &Solid, name: &str) -> Result<Face, Vec<&'static str>> {
+        let names: Vec<&'static str> = match solid {
+            Solid::Box { .. } => vec!["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"],
+            Solid::Cylinder { inner, .. } if *inner == 0.0 => vec!["start", "end"],
+            Solid::Cone { inner, .. } if inner.iter().all(|r| *r <= 0.0) => {
+                vec!["start", "end"]
+            }
+            Solid::Extrusion { .. } => vec!["start", "end"],
+            Solid::Revolve {
+                sector: Some(_), ..
+            } => vec!["start", "end"],
+            _ => Vec::new(),
+        };
+        let name = name.trim();
+        if !names.contains(&name) {
+            return Err(names);
+        }
+        Ok(match name {
+            "start" => Face::Start,
+            "end" => Face::End,
+            _ => {
+                let axis = match &name[..1] {
+                    "x" => 0,
+                    "y" => 1,
+                    _ => 2,
+                };
+                Face::Box {
+                    axis,
+                    max: name.ends_with("max"),
+                }
+            }
+        })
+    }
+}
+
+fn dot<const N: usize>(a: [Real; N], b: [Real; N]) -> Real {
+    (0..N).map(|i| a[i] * b[i]).sum()
+}
+
+fn norm<const N: usize>(a: [Real; N]) -> Real {
+    dot(a, a).sqrt()
+}
+
+/// The factor a linear map scales every length by, when it is a
+/// similarity: turns, mirrors and one scale for all axes.
+pub(super) fn similarity<const N: usize>(rows: &[[Real; N]; N]) -> Option<Real> {
+    let column = |c: usize| -> [Real; N] { std::array::from_fn(|r| rows[r][c]) };
+    let s2 = dot(column(0), column(0));
+    let tolerance = 1e-9 * s2;
+    for a in 0..N {
+        for b in a..N {
+            let expected = if a == b { s2 } else { 0.0 };
+            if (dot(column(a), column(b)) - expected).abs() > tolerance {
+                return None;
+            }
+        }
+    }
+    (s2 > 0.0).then(|| s2.sqrt())
+}
+
+/// The distance from `y` to the ellipsoid (or ellipse) of semi-axes
+/// `radii` about the origin, unsigned: through the closest point, from the
+/// root of Eberly's function in the Lagrange multiplier.
+fn ellipsoid_distance<const N: usize>(radii: [Real; N], y: [Real; N]) -> Real {
+    let y = y.map(Real::abs);
+    let small = radii.iter().copied().fold(Real::INFINITY, Real::min);
+    let large = radii.iter().copied().fold(0.0, Real::max);
+    if large - small <= 1e-12 * large {
+        return (norm(y) - large).abs();
+    }
+    let closest = |t: Real| -> [Real; N] {
+        std::array::from_fn(|i| {
+            let d = t + radii[i] * radii[i];
+            if d > 0.0 {
+                radii[i] * radii[i] * y[i] / d
+            } else {
+                0.0
+            }
+        })
+    };
+    let f = |t: Real| -> Real {
+        (0..N)
+            .map(|i| {
+                let d = t + radii[i] * radii[i];
+                if d > 0.0 {
+                    (radii[i] * y[i] / d).powi(2)
+                } else if y[i] > 0.0 {
+                    Real::INFINITY
+                } else {
+                    0.0
+                }
+            })
+            .sum::<Real>()
+            - 1.0
+    };
+    let lower = -small * small;
+    // Where the point lies on the smallest axes' plane, the closest point
+    // may leave it: then it is found apart.
+    let flat = (0..N).all(|i| radii[i] - small > 1e-12 * large || y[i] == 0.0);
+    if flat && f(lower) < 0.0 {
+        let mut x = [0.0; N];
+        let mut rest = 1.0;
+        let mut first = None;
+        for i in 0..N {
+            if radii[i] - small > 1e-12 * large {
+                x[i] = radii[i] * radii[i] * y[i] / (radii[i] * radii[i] - small * small);
+                rest -= (x[i] / radii[i]).powi(2);
+            } else if first.is_none() {
+                first = Some(i);
+            }
+        }
+        if let Some(k) = first {
+            x[k] = small * rest.max(0.0).sqrt();
+        }
+        return norm(std::array::from_fn::<Real, N, _>(|i| x[i] - y[i]));
+    }
+    let (mut lo, mut hi) = (lower, large * norm(y).max(large));
+    while f(hi) > 0.0 {
+        hi *= 2.0;
+    }
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if f(mid) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let x = closest(0.5 * (lo + hi));
+    norm(std::array::from_fn::<Real, N, _>(|i| x[i] - y[i]))
+}
+
+/// The distance from `q` to the ray from `origin` along unit `along`.
+fn ray_distance(q: [Real; 2], origin: [Real; 2], along: [Real; 2]) -> Real {
+    let w = [q[0] - origin[0], q[1] - origin[1]];
+    let t = dot(w, along).max(0.0);
+    norm([w[0] - t * along[0], w[1] - t * along[1]])
+}
+
+/// A sloped prism's coordinates, for a taper: how deep the profile holds
+/// a point, `g`, and the height `h` over the start, with the slope `k` and
+/// the height `top`. The solid is g ≥ k·h for h in [0, top], which a
+/// taper's sides keep in the plane of g and h.
+fn sloped_distance(g: Real, h: Real, k: Real, top: Real) -> Real {
+    let inside = g >= k * h && (0.0..=top).contains(&h);
+    let slope = [k, 1.0];
+    let length = norm(slope);
+    let side = {
+        // The segment from (0, 0) to (k·top, top), in (g, h).
+        let t = (dot([g, h], slope) / (length * length)).clamp(0.0, top);
+        norm([g - t * k, h - t])
+    };
+    let bottom = ray_distance([g, h], [0.0, 0.0], [1.0, 0.0]);
+    let cap = ray_distance([g, h], [k * top, top], [1.0, 0.0]);
+    let distance = side.min(bottom).min(cap);
+    if inside { -distance } else { distance }
+}
+
+impl Solid {
+    /// On which sides [`Self::signed_distance`] is exact.
+    pub fn exact(&self) -> Exact {
+        match self {
+            Solid::Box { bevels, .. } => {
+                if bevels.iter().all(Option::is_none) {
+                    Exact::BOTH
+                } else {
+                    Exact::NONE
+                }
+            }
+            Solid::Ellipsoid { .. } | Solid::Torus { .. } => Exact::BOTH,
+            Solid::Cylinder { inner, .. } => {
+                if *inner == 0.0 {
+                    Exact::BOTH
+                } else {
+                    Exact::NONE
+                }
+            }
+            Solid::Cone { inner, .. } => {
+                if inner.iter().all(|r| *r <= 0.0) {
+                    Exact::BOTH
+                } else {
+                    Exact::NONE
+                }
+            }
+            Solid::Extrusion { profile, taper, .. } => {
+                let plane = profile.plane_exact();
+                if !plane.inside {
+                    Exact::NONE
+                } else if *taper == 0.0 || (*taper < 0.0 && profile.is_convex()) {
+                    // Outside a slope that moves in, a profile's corners
+                    // stay sharp, which the distance in the profile rounds.
+                    Exact {
+                        inside: true,
+                        outside: plane.outside,
+                    }
+                } else {
+                    Exact::INSIDE
+                }
+            }
+            Solid::Revolve {
+                profile, sector, ..
+            } => {
+                let plane = profile.plane_exact();
+                // Outside a sector, the nearest point may lie on an edge
+                // where an end meets the turned profile.
+                Exact {
+                    inside: plane.inside,
+                    outside: plane.outside && sector.is_none(),
+                }
+            }
+            Solid::Mesh(_) => Exact::NONE,
+        }
+    }
+
+    /// How far `p` lies from the surface, in the solid's own coordinates:
+    /// positive outside. Exact on the sides [`Self::exact`] says.
+    pub fn signed_distance(&self, p: [Real; 3]) -> Real {
+        self.depth_without(p, &[])
+            .map_or_else(|| self.outside_distance(p), |depth| -depth)
+    }
+
+    /// How far `p` lies outside, or `None` inside.
+    fn outside_distance(&self, p: [Real; 3]) -> Real {
+        match self {
+            Solid::Box { min, max, .. } => {
+                let out: [Real; 3] =
+                    std::array::from_fn(|i| (min[i] - p[i]).max(p[i] - max[i]).max(0.0));
+                norm(out)
+            }
+            Solid::Ellipsoid { center, radii } => {
+                ellipsoid_distance(*radii, std::array::from_fn(|i| p[i] - center[i]))
+            }
+            Solid::Torus {
+                center,
+                axis,
+                radius,
+                tube,
+            } => {
+                let (u, v, w) = across(*axis);
+                let rho = (p[u] - center[u]).hypot(p[v] - center[v]);
+                ((rho - radius).hypot(p[w] - center[w]) - tube).max(0.0)
+            }
+            Solid::Cylinder {
+                start, end, radius, ..
+            } => {
+                let (r, h, length) = radial(*start, *end, p);
+                (r - radius).max(0.0).hypot((-h).max(h - length).max(0.0))
+            }
+            Solid::Cone {
+                start, end, radii, ..
+            } => {
+                let (r, h, length) = radial(*start, *end, p);
+                [
+                    Piece::Line {
+                        a: [0.0, 0.0],
+                        b: [radii[0], 0.0],
+                    },
+                    Piece::Line {
+                        a: [radii[0], 0.0],
+                        b: [radii[1], length],
+                    },
+                    Piece::Line {
+                        a: [radii[1], length],
+                        b: [0.0, length],
+                    },
+                ]
+                .iter()
+                .map(|piece| piece.distance([r, h]))
+                .fold(Real::INFINITY, Real::min)
+            }
+            Solid::Extrusion {
+                axis,
+                from,
+                to,
+                profile,
+                taper,
+            } => {
+                let w = p[index(*axis)];
+                let [a, b] = profile_axes(*axis);
+                let g = profile
+                    .plane_depth([p[index(a)], p[index(b)]], None)
+                    .unwrap_or(Real::NEG_INFINITY);
+                sloped_distance(g, w - from, *taper, to - from).max(0.0)
+            }
+            Solid::Revolve {
+                axis,
+                origin,
+                profile,
+                sector,
+            } => {
+                // Outside a sector this is a lower bound only: not exact.
+                let _ = sector;
+                let (u, _, w) = across(*axis);
+                let (rho, _) = polar(*axis, *origin, p);
+                (-profile
+                    .plane_depth([origin[u] + rho, p[w]], Some(origin[u]))
+                    .unwrap_or(Real::NEG_INFINITY))
+                .max(0.0)
+            }
+            Solid::Mesh(_) => 0.0,
+        }
+    }
+
+    /// How deep `p` lies inside, measured to every face but `open`, as a
+    /// shell leaves them; `None` outside.
+    pub fn depth_without(&self, p: [Real; 3], open: &[Face]) -> Option<Real> {
+        if !self.contains(p) {
+            return None;
+        }
+        let is_open = |face: Face| open.contains(&face);
+        Some(match self {
+            Solid::Box { min, max, .. } => (0..3)
+                .flat_map(|axis| {
+                    [
+                        (!is_open(Face::Box { axis, max: false })).then(|| p[axis] - min[axis]),
+                        (!is_open(Face::Box { axis, max: true })).then(|| max[axis] - p[axis]),
+                    ]
+                })
+                .flatten()
+                .fold(Real::INFINITY, Real::min)
+                .max(0.0),
+            Solid::Ellipsoid { center, radii } => {
+                ellipsoid_distance(*radii, std::array::from_fn(|i| p[i] - center[i]))
+            }
+            Solid::Torus {
+                center,
+                axis,
+                radius,
+                tube,
+            } => {
+                let (u, v, w) = across(*axis);
+                let rho = (p[u] - center[u]).hypot(p[v] - center[v]);
+                (tube - (rho - radius).hypot(p[w] - center[w])).max(0.0)
+            }
+            Solid::Cylinder {
+                start, end, radius, ..
+            } => {
+                let (r, h, length) = radial(*start, *end, p);
+                let mut depth = radius - r;
+                if !is_open(Face::Start) {
+                    depth = depth.min(h);
+                }
+                if !is_open(Face::End) {
+                    depth = depth.min(length - h);
+                }
+                depth.max(0.0)
+            }
+            Solid::Cone {
+                start, end, radii, ..
+            } => {
+                // Convex: the depth is the least to its side's cone and
+                // its caps' planes.
+                let (r, h, length) = radial(*start, *end, p);
+                let k = (radii[1] - radii[0]) / length;
+                let mut depth = (radii[0] + k * h - r) / k.hypot(1.0);
+                if !is_open(Face::Start) {
+                    depth = depth.min(h);
+                }
+                if !is_open(Face::End) {
+                    depth = depth.min(length - h);
+                }
+                depth.max(0.0)
+            }
+            Solid::Extrusion {
+                axis,
+                from,
+                to,
+                profile,
+                taper,
+            } => {
+                let w = p[index(*axis)];
+                let [a, b] = profile_axes(*axis);
+                let g = profile
+                    .plane_depth([p[index(a)], p[index(b)]], None)
+                    .unwrap_or(0.0);
+                let mut depth = (g - taper * (w - from)) / taper.hypot(1.0);
+                if !is_open(Face::Start) {
+                    depth = depth.min(w - from);
+                }
+                if !is_open(Face::End) {
+                    depth = depth.min(to - w);
+                }
+                depth.max(0.0)
+            }
+            Solid::Revolve {
+                axis,
+                origin,
+                profile,
+                sector,
+            } => {
+                let (u, v, w) = across(*axis);
+                let (rho, _) = polar(*axis, *origin, p);
+                let mut depth = profile
+                    .plane_depth([origin[u] + rho, p[w]], Some(origin[u]))
+                    .unwrap_or(0.0);
+                if let Some((start, sweep)) = sector {
+                    let q = [p[u] - origin[u], p[v] - origin[v]];
+                    for (face, angle) in [(Face::Start, *start), (Face::End, start + sweep)] {
+                        if !is_open(face) {
+                            depth =
+                                depth.min(ray_distance(q, [0.0, 0.0], [angle.cos(), angle.sin()]));
+                        }
+                    }
+                }
+                depth.max(0.0)
+            }
+            Solid::Mesh(_) => 0.0,
+        })
+    }
+
+    /// Whether `p` lies on the solid's side of each face in `open`, where a
+    /// grown shell stops flush with them.
+    pub fn behind(&self, p: [Real; 3], open: &[Face]) -> bool {
+        open.iter().all(|face| match (self, face) {
+            (Solid::Box { min, max, .. }, Face::Box { axis, max: high }) => {
+                if *high {
+                    p[*axis] <= max[*axis]
+                } else {
+                    p[*axis] >= min[*axis]
+                }
+            }
+            (Solid::Cylinder { start, end, .. } | Solid::Cone { start, end, .. }, face) => {
+                let (_, h, length) = radial(*start, *end, p);
+                match face {
+                    Face::Start => h >= 0.0,
+                    _ => h <= length,
+                }
+            }
+            (Solid::Extrusion { axis, from, to, .. }, face) => {
+                let w = p[index(*axis)];
+                match face {
+                    Face::Start => w >= *from,
+                    _ => w <= *to,
+                }
+            }
+            (
+                Solid::Revolve {
+                    axis,
+                    origin,
+                    sector: Some((start, sweep)),
+                    ..
+                },
+                face,
+            ) => {
+                // The half of the gap next to the open end is cut away.
+                let (_, angle) = polar(*axis, *origin, p);
+                let along = (angle - start).rem_euclid(TAU);
+                let gap = TAU - sweep;
+                match face {
+                    Face::Start => along <= *sweep || along >= sweep + gap / 2.0,
+                    _ => along <= sweep + gap / 2.0,
+                }
+            }
+            _ => true,
+        })
+    }
+}
+
+/// A point's distance from the line from `start` to `end`, its height
+/// along it from `start`, and the line's length.
+fn radial(start: [Real; 3], end: [Real; 3], p: [Real; 3]) -> (Real, Real, Real) {
+    let d: [Real; 3] = std::array::from_fn(|i| end[i] - start[i]);
+    let length = norm(d);
+    let w: [Real; 3] = std::array::from_fn(|i| p[i] - start[i]);
+    let h = dot(w, d) / length;
+    let r = norm(std::array::from_fn::<Real, 3, _>(|i| {
+        w[i] - h * d[i] / length
+    }));
+    (r, h, length)
+}
+
+/// A point's distance from a revolve's axis and its angle about it.
+fn polar(axis: Axis, origin: [Real; 3], p: [Real; 3]) -> (Real, Real) {
+    let (u, v, _) = across(axis);
+    let (du, dv) = (p[u] - origin[u], p[v] - origin[v]);
+    (du.hypot(dv), dv.atan2(du))
+}
+
+impl Outline {
+    /// On which sides a plane outline's distance is exact.
+    fn plane_exact(&self) -> Exact {
+        let similar = |axes: &[[Real; 2]; 2]| similarity(axes).is_some();
+        match self {
+            Outline::Interval { .. } | Outline::Polygon(_) => Exact::BOTH,
+            Outline::Contour { axes, .. }
+            | Outline::Trace { axes, .. }
+            | Outline::Ring { axes, .. } => {
+                if similar(axes) {
+                    Exact::BOTH
+                } else {
+                    Exact::NONE
+                }
+            }
+            Outline::Ellipse { axes, .. } => {
+                let columns = [[axes[0][0], axes[1][0]], [axes[0][1], axes[1][1]]];
+                if dot(columns[0], columns[1]).abs() <= 1e-9 * dot(columns[0], columns[0]) {
+                    Exact::BOTH
+                } else {
+                    Exact::NONE
+                }
+            }
+            _ => Exact::NONE,
+        }
+    }
+
+    /// Whether a plane outline is convex: an ellipse, or a polygon whose
+    /// turns all go one way.
+    fn is_convex(&self) -> bool {
+        match self {
+            Outline::Ellipse { .. } => true,
+            Outline::Polygon(points) => {
+                let n = points.len();
+                let turns: Vec<Real> = (0..n)
+                    .map(|i| {
+                        let (a, b, c) = (points[i], points[(i + 1) % n], points[(i + 2) % n]);
+                        (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+                    })
+                    .collect();
+                turns.iter().all(|t| *t >= 0.0) || turns.iter().all(|t| *t <= 0.0)
+            }
+            _ => false,
+        }
+    }
+
+    /// How deep (x, z) lies in a plane outline: its distance to the
+    /// boundary, negative outside. With `axis`, sides that lie along the
+    /// line x = axis are no boundary, as a revolve's profile turns about
+    /// it. `None` where the outline gives none.
+    pub(super) fn plane_depth(&self, q: [Real; 2], axis: Option<Real>) -> Option<Real> {
+        let inside = self.contains(&Point::xz(q[0], q[1]));
+        let on_axis = |a: [Real; 2], b: [Real; 2], size: Real| {
+            axis.is_some_and(|x| {
+                (a[0] - x).abs() <= 1e-12 * size && (b[0] - x).abs() <= 1e-12 * size
+            })
+        };
+        let distance = match self {
+            Outline::Interval { start, end } => {
+                let z = q[1];
+                return Some((z - start).min(end - z));
+            }
+            Outline::Polygon(points) => {
+                let size = points
+                    .iter()
+                    .flat_map(|p| p.map(Real::abs))
+                    .fold(Real::MIN_POSITIVE, Real::max);
+                (0..points.len())
+                    .map(|i| (points[i], points[(i + 1) % points.len()]))
+                    .filter(|(a, b)| !on_axis(*a, *b, size))
+                    .map(|(a, b)| Piece::Line { a, b }.distance(q))
+                    .fold(Real::INFINITY, Real::min)
+            }
+            Outline::Contour {
+                center,
+                axes,
+                loops,
+            } => {
+                let s = similarity(axes)?;
+                let at = |p: [Real; 2]| super::place(center, axes, p);
+                let pieces: Vec<Piece> = loops
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|piece| match piece {
+                        Piece::Line { a, b } => {
+                            let size = s * norm(*a).max(norm(*b)).max(Real::MIN_POSITIVE)
+                                + center[0].abs();
+                            !on_axis(at(*a), at(*b), size)
+                        }
+                        Piece::Arc { .. } => true,
+                    })
+                    .collect();
+                s * contours::distance(&pieces, local(axes, *center, q)?)
+            }
+            Outline::Trace {
+                center,
+                axes,
+                pieces,
+                half,
+                ..
+            } => {
+                let s = similarity(axes)?;
+                return Some(s * (half - contours::distance(pieces, local(axes, *center, q)?)));
+            }
+            Outline::Ellipse { center, axes } => {
+                let columns = [[axes[0][0], axes[1][0]], [axes[0][1], axes[1][1]]];
+                if dot(columns[0], columns[1]).abs() > 1e-9 * dot(columns[0], columns[0]) {
+                    return None;
+                }
+                let radii = [norm(columns[0]), norm(columns[1])];
+                let w = [q[0] - center[0], q[1] - center[1]];
+                let y = [dot(w, columns[0]) / radii[0], dot(w, columns[1]) / radii[1]];
+                ellipsoid_distance(radii, y)
+            }
+            Outline::Ring {
+                center,
+                axes,
+                inner,
+                outer,
+                sector,
+            } => {
+                let s = similarity(axes)?;
+                let (start, sweep) = sector.unwrap_or((0.0, TAU));
+                let arc = |radius: Real| Piece::Arc {
+                    center: [0.0, 0.0],
+                    radius,
+                    start,
+                    sweep,
+                };
+                let mut pieces = vec![arc(*outer)];
+                if *inner > 0.0 {
+                    pieces.push(arc(*inner));
+                }
+                if sector.is_some() {
+                    let at = |r: Real, t: Real| [r * t.cos(), r * t.sin()];
+                    for t in [start, start + sweep] {
+                        pieces.push(Piece::Line {
+                            a: at(*inner, t),
+                            b: at(*outer, t),
+                        });
+                    }
+                }
+                s * contours::distance(&pieces, local(axes, *center, q)?)
+            }
+            _ => return None,
+        };
+        Some(if inside { distance } else { -distance })
+    }
+
+    /// On which sides [`Self::signed_distance`] is exact: booleans keep it
+    /// outside a union and inside an intersection or a subtract, maps keep
+    /// it when they scale all axes alike.
+    pub fn exact(&self) -> Exact {
+        match self {
+            Outline::Solid { solid, map, .. } => {
+                if similarity(&map.matrix).is_some() {
+                    solid.exact()
+                } else {
+                    Exact::NONE
+                }
+            }
+            Outline::Boolean {
+                operation,
+                operands,
+            } => {
+                let all = |f: fn(Exact) -> bool| operands.iter().all(|o| f(o.exact()));
+                match operation {
+                    Operation::Union => Exact {
+                        inside: false,
+                        outside: all(|e| e.outside),
+                    },
+                    Operation::Intersect => Exact {
+                        inside: all(|e| e.inside),
+                        outside: false,
+                    },
+                    Operation::Subtract => Exact {
+                        inside: operands[0].exact().inside
+                            && operands[1..].iter().all(|o| o.exact().outside),
+                        outside: false,
+                    },
+                }
+            }
+            Outline::Beveled { .. } => Exact::NONE,
+            plane => plane.plane_exact(),
+        }
+    }
+
+    /// How far `point` lies from the outline's surface: positive outside,
+    /// negative inside, exact on the sides [`Self::exact`] says.
+    pub fn signed_distance(&self, point: &Point<Real>) -> Real {
+        match self {
+            Outline::Solid {
+                solid,
+                map,
+                inverse,
+            } => {
+                let s = similarity(&map.matrix).unwrap_or(1.0);
+                let p = [
+                    point.x.unwrap_or(0.0),
+                    point.y.unwrap_or(0.0),
+                    point.z.unwrap_or(0.0),
+                ];
+                s * solid.signed_distance(inverse.apply(p))
+            }
+            Outline::Boolean {
+                operation,
+                operands,
+            } => {
+                let mut distances = operands.iter().map(|o| o.signed_distance(point));
+                let first = distances.next().unwrap_or(Real::INFINITY);
+                match operation {
+                    Operation::Union => distances.fold(first, Real::min),
+                    Operation::Intersect => distances.fold(first, Real::max),
+                    Operation::Subtract => distances.fold(first, |a, b| a.max(-b)),
+                }
+            }
+            Outline::Beveled { inner, .. } => inner.signed_distance(point),
+            plane => {
+                let q = [point.x.unwrap_or(0.0), point.z.unwrap_or(0.0)];
+                plane
+                    .plane_depth(q, None)
+                    .map_or(Real::INFINITY, |depth| -depth)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::{
+        domain::Dimension,
+        geometry::Point,
+        object::Shape,
+        transform::{Affine, Transform},
+    };
+
+    fn xyz(x: Real, y: Real, z: Real) -> Point<Real> {
+        Point::new(Some(x), Some(y), Some(z))
+    }
+
+    fn outline(shape: Shape<Real>) -> Outline {
+        Outline::new(&shape, Dimension::Three).unwrap()
+    }
+
+    fn close(a: Real, b: Real) -> bool {
+        (a - b).abs() <= 1e-9 * (1.0 + b.abs())
+    }
+
+    /// The distance checked against brute force: the nearest of many
+    /// points that lie on the other side of the surface.
+    fn brute(o: &Outline, p: [Real; 3], reach: Real) -> Real {
+        let inside = o.contains(&xyz(p[0], p[1], p[2]));
+        let n = 40;
+        let mut best = Real::INFINITY;
+        for i in 0..=n {
+            for j in 0..=n {
+                for k in 0..=n {
+                    let q = [i, j, k].map(|v| -reach + 2.0 * reach * v as Real / n as Real);
+                    let at = [p[0] + q[0], p[1] + q[1], p[2] + q[2]];
+                    if o.contains(&xyz(at[0], at[1], at[2])) != inside {
+                        best = best.min(norm(q));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn boxes_cylinders_and_cones_measure_exactly_both_ways() {
+        let cuboid = outline(Shape::Box {
+            min: xyz(0.0, 0.0, 0.0),
+            max: xyz(4.0, 2.0, 1.0),
+            bevels: Vec::new(),
+        });
+        assert_eq!(cuboid.exact(), Exact::BOTH);
+        assert!(close(cuboid.signed_distance(&xyz(1.0, 1.0, 0.5)), -0.5));
+        assert!(close(
+            cuboid.signed_distance(&xyz(5.0, 3.0, 0.5)),
+            2f64.sqrt()
+        ));
+        let cylinder = outline(Shape::Cylinder {
+            start: xyz(0.0, 0.0, 0.0),
+            end: xyz(0.0, 0.0, 10.0),
+            radius: 2.0,
+            inner_radius: None,
+        });
+        assert!(close(cylinder.signed_distance(&xyz(0.5, 0.0, 5.0)), -1.5));
+        assert!(close(cylinder.signed_distance(&xyz(5.0, 0.0, 14.0)), 5.0));
+        let cone = outline(Shape::Cone {
+            start: xyz(0.0, 0.0, 0.0),
+            end: xyz(0.0, 0.0, 4.0),
+            radius: 3.0,
+            end_radius: 0.0,
+            inner_radius: None,
+            inner_end_radius: None,
+        });
+        // Its side runs from (3, 0) to (0, 4): 5 long, normal (4, 3)/5.
+        assert!(close(cone.signed_distance(&xyz(0.0, 0.0, 1.0)), -1.0));
+        assert!(close(cone.signed_distance(&xyz(3.0 + 4.0, 0.0, 3.0)), 5.0));
+        for p in [[0.5, 0.3, 1.2], [3.5, -1.0, 2.0], [0.2, 0.1, 4.5]] {
+            let d = cone.signed_distance(&xyz(p[0], p[1], p[2])).abs();
+            assert!((d - brute(&cone, p, 2.0)).abs() < 0.11, "{p:?}: {d}");
+        }
+    }
+
+    #[test]
+    fn ellipsoids_and_tori_measure_their_nearest_point() {
+        let ellipsoid = outline(Shape::Ellipsoid {
+            center: xyz(0.0, 0.0, 0.0),
+            radii: crate::data::object::Radii3 {
+                x: 3.0,
+                y: 2.0,
+                z: 1.0,
+            },
+        });
+        assert!(close(ellipsoid.signed_distance(&xyz(0.0, 0.0, 3.0)), 2.0));
+        assert!(close(ellipsoid.signed_distance(&xyz(0.0, 0.0, 0.0)), -1.0));
+        for p in [
+            [1.0, 1.0, 0.5],
+            [3.5, 0.5, 0.2],
+            [0.0, 0.3, 0.0],
+            [2.0, 0.0, 0.0],
+        ] {
+            let d = ellipsoid.signed_distance(&xyz(p[0], p[1], p[2])).abs();
+            assert!((d - brute(&ellipsoid, p, 2.0)).abs() < 0.11, "{p:?}: {d}");
+        }
+        let torus = outline(Shape::Torus {
+            center: xyz(0.0, 0.0, 0.0),
+            axis: Axis::Z,
+            radius: 5.0,
+            tube_radius: 1.0,
+        });
+        assert!(close(torus.signed_distance(&xyz(5.0, 0.0, 0.0)), -1.0));
+        assert!(close(torus.signed_distance(&xyz(0.0, 0.0, 0.0)), 4.0));
+    }
+
+    #[test]
+    fn maps_keep_distances_only_when_they_scale_alike() {
+        let cube = Shape::Box {
+            min: xyz(0.0, 0.0, 0.0),
+            max: xyz(1.0, 1.0, 1.0),
+            bevels: Vec::new(),
+        };
+        let scaled = |s: [Real; 3]| {
+            outline(cube.clone()).transformed(&Affine::of(&Transform {
+                scale: Some(crate::data::transform::Scale {
+                    x: Some(s[0]),
+                    y: Some(s[1]),
+                    z: Some(s[2]),
+                }),
+                rotate: Some(0.5),
+                axis: Some(Axis::Z),
+                ..Transform::default()
+            }))
+        };
+        let even = scaled([2.0, 2.0, 2.0]);
+        assert_eq!(even.exact(), Exact::BOTH);
+        assert!(close(even.signed_distance(&xyz(0.0, 0.0, 3.0)), 1.0));
+        assert_eq!(scaled([2.0, 1.0, 1.0]).exact(), Exact::NONE);
+    }
+
+    #[test]
+    fn booleans_are_exact_on_one_side() {
+        let cuboid = |x: Real| {
+            outline(Shape::Box {
+                min: xyz(x, 0.0, 0.0),
+                max: xyz(x + 2.0, 2.0, 2.0),
+                bevels: Vec::new(),
+            })
+        };
+        let boolean = |operation| Outline::Boolean {
+            operation,
+            operands: vec![cuboid(0.0), cuboid(1.0)],
+        };
+        let union = boolean(Operation::Union);
+        assert_eq!(
+            union.exact(),
+            Exact {
+                inside: false,
+                outside: true
+            }
+        );
+        assert!(close(union.signed_distance(&xyz(5.0, 1.0, 1.0)), 2.0));
+        let intersect = boolean(Operation::Intersect);
+        assert_eq!(intersect.exact(), Exact::INSIDE);
+        assert!(close(intersect.signed_distance(&xyz(1.5, 1.0, 1.0)), -0.5));
+        let subtract = boolean(Operation::Subtract);
+        assert_eq!(subtract.exact(), Exact::INSIDE);
+        assert!(close(subtract.signed_distance(&xyz(0.25, 1.0, 1.0)), -0.25));
+        assert!(close(subtract.signed_distance(&xyz(0.75, 1.0, 1.0)), -0.25));
+    }
+
+    #[test]
+    fn open_faces_leave_the_depth_and_stop_growth_flush() {
+        let Outline::Solid { solid, .. } = outline(Shape::Box {
+            min: xyz(0.0, 0.0, 0.0),
+            max: xyz(4.0, 4.0, 10.0),
+            bevels: Vec::new(),
+        }) else {
+            unreachable!()
+        };
+        let top = Face::named(&solid, "z_max").unwrap();
+        assert!(close(
+            solid.depth_without([2.0, 2.0, 9.9], &[]).unwrap(),
+            0.1
+        ));
+        assert_eq!(solid.depth_without([2.0, 2.0, 9.9], &[top]), Some(2.0));
+        assert!(!solid.behind([2.0, 2.0, 10.1], &[top]));
+        assert!(solid.behind([5.0, 2.0, 9.0], &[top]));
+        assert_eq!(
+            Face::named(&solid, "start"),
+            Err(vec!["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"])
+        );
+    }
+
+    fn square(x: [Real; 2], y: [Real; 2]) -> Shape<Real> {
+        Shape::Polygon {
+            points: [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
+                .map(|[a, b]| crate::data::object::Vertex::from(Point::new(Some(a), Some(b), None)))
+                .to_vec(),
+            holes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn extrusions_measure_their_profile_and_slope() {
+        let straight = outline(Shape::Extrusion {
+            axis: Axis::Z,
+            from: 0.0,
+            to: 1.0,
+            profile: Box::new(square([0.0, 4.0], [0.0, 2.0])),
+            taper: None,
+        });
+        assert_eq!(straight.exact(), Exact::BOTH);
+        assert!(close(straight.signed_distance(&xyz(2.0, 1.0, 3.0)), 2.0));
+        assert!(close(straight.signed_distance(&xyz(2.0, 1.0, 0.75)), -0.25));
+        // Sides that lean in by 45°: a frustum, exact inside only.
+        let tapered = |degrees: Real| {
+            outline(Shape::Extrusion {
+                axis: Axis::Z,
+                from: 0.0,
+                to: 1.0,
+                profile: Box::new(square([-2.0, 2.0], [-2.0, 2.0])),
+                taper: Some(degrees.to_radians()),
+            })
+        };
+        let inward = tapered(45.0);
+        assert_eq!(inward.exact(), Exact::INSIDE);
+        assert!(close(
+            inward.signed_distance(&xyz(1.2, 0.0, 0.5)),
+            -0.3 / 2f64.sqrt()
+        ));
+        for p in [[0.5, 0.2, 0.3], [1.3, -1.1, 0.6], [0.0, 1.4, 0.1]] {
+            let d = -inward.signed_distance(&xyz(p[0], p[1], p[2]));
+            assert!((d - brute(&inward, p, 1.0)).abs() < 0.06, "{p:?}: {d}");
+        }
+        // Leaning out, a convex profile measures exactly outside too.
+        let outward = tapered(-30.0);
+        assert_eq!(outward.exact(), Exact::BOTH);
+        for p in [
+            [3.0, 0.5, 0.5],
+            [2.5, 2.5, 1.5],
+            [0.3, 0.0, -0.4],
+            [2.2, 0.0, 0.9],
+        ] {
+            let d = outward.signed_distance(&xyz(p[0], p[1], p[2])).abs();
+            assert!((d - brute(&outward, p, 1.5)).abs() < 0.08, "{p:?}: {d}");
+        }
+    }
+
+    #[test]
+    fn a_revolve_measures_in_its_meridian_without_the_axis() {
+        // A rectangle from the axis turned whole: a cylinder of radius 2.
+        let turned = outline(Shape::Revolve {
+            axis: Axis::Z,
+            origin: None,
+            profile: Box::new(Shape::Box {
+                min: Point::xz(0.0, 0.0),
+                max: Point::xz(2.0, 3.0),
+                bevels: Vec::new(),
+            }),
+            start_angle: None,
+            end_angle: None,
+        });
+        assert_eq!(turned.exact(), Exact::BOTH);
+        assert!(close(turned.signed_distance(&xyz(0.1, 0.0, 1.5)), -1.5));
+        assert!(close(turned.signed_distance(&xyz(0.0, 3.0, 1.5)), 1.0));
+    }
+
+    #[test]
+    fn plane_profiles_measure_their_boundary() {
+        let plane = |shape| Outline::new(&shape, Dimension::Two).unwrap();
+        let ellipse = plane(Shape::Ellipse {
+            center: Point::xz(0.0, 0.0),
+            radii: crate::data::object::Radii { x: 3.0, z: 1.0 },
+        });
+        assert_eq!(ellipse.exact(), Exact::BOTH);
+        assert!(close(ellipse.signed_distance(&Point::xz(0.0, 3.0)), 2.0));
+        assert!(close(ellipse.signed_distance(&Point::xz(0.0, 0.0)), -1.0));
+        let rectangle = plane(Shape::Box {
+            min: Point::xz(0.0, 0.0),
+            max: Point::xz(4.0, 2.0),
+            bevels: Vec::new(),
+        });
+        assert!(close(rectangle.signed_distance(&Point::xz(1.0, 1.0)), -1.0));
+        assert!(close(rectangle.signed_distance(&Point::xz(7.0, 6.0)), 5.0));
+    }
+}

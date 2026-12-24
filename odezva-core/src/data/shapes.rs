@@ -21,6 +21,10 @@ use crate::{
 };
 use std::f64::consts::TAU;
 
+mod distance;
+
+pub use distance::{Exact, Face};
+
 /// A shape's outline, its fields evaluated in SI units.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outline {
