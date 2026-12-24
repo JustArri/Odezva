@@ -242,8 +242,9 @@ passive admittance Y = G + jωC + Σ r/(jω − p):
 ## Part models
 
 A part its maker measured runs as the measurement: the project keeps
-makers' Touchstone files by part number, and an element whose `model` is
-a part number runs as that model in place of its circuit.
+makers' Touchstone files and SPICE diode models by part number, and an
+element whose `model` is a part number runs as that model in place of
+its circuit.
 
 ```
 PUT /api/projects/{id}/part-models/GRM1555C1H100JA01
@@ -271,9 +272,23 @@ PUT /api/projects/{id}/part-models/GRM1555C1H100JA01
 - The impedance is fitted as a [Touchstone block](#touchstone-blocks)
   (order up to 10, error 0.01), and the model lists the element as a
   `touchstone` circuit with its `block_fit`.
+- **A SPICE diode model** comes as a library's text: content with a
+  `.model <name> D(…)` line is read as one, the model named by the part
+  number (case ignored), else the only one. `+` continues a line; `*`
+  and `;` start comments; values take SPICE's suffixes (`p`, `n`, `u`,
+  `m`, `k`, `meg`). It gives a [diode](#diodes) element the parameters
+  it has (`is`, `n`, `rs`, `cjo`, `vj`, `m`, `fc`, `tt`, `bv`, `ibv`),
+  each in place of the element's own; the rest stay the element's (bias,
+  temperature, `shunt_conductance`, `parallel_capacitance`). Those it has
+  that the diode doesn't model (`eg`, `xti`, …) are listed as `dropped`.
+  On an element that is no diode it isn't used, and
+  `part_model_unusable` warns.
+- A measured network on a diode makes it the linear block it was
+  measured as, at the bias it was measured at: `diode_linearized` warns.
 - The circuit stays as the stand-in: an element whose part number has
   no model, or an unusable one, runs as its circuit. A board's parts
-  that run so are listed in an `ideal_parts` warning on the board; any
+  that run so are listed in an `ideal_parts` warning on the board (a
+  diode only when it has none of SPICE's parameters of its own); any
   other element naming a model the project doesn't have gets its own.
 - `model_band` warns of a model whose data don't cover the frequencies
   of interest; past them the fit is extrapolated.
