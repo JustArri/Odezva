@@ -98,6 +98,7 @@
 - [A board as a node tree](design/board-tree.md)
 - [A board's RF parts: values (proposal)](design/board-rf-parts.md)
 - [A board's RF parts: measured models (proposal)](design/board-part-models.md)
+- [A board's RF parts: diodes (proposal)](design/board-diodes.md)
 - [Loads in the geometry tree (proposal)](design/loads-in-tree.md)
 - [2D FDTD](design/fdtd-2d.md)
 - [2D FDTD materials](design/fdtd-2d-materials.md)
