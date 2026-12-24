@@ -52,6 +52,11 @@ anchors that become frames.
    bounds anchors in the box vocabulary (`x_max·z_min`, `center`), so
    groups, booleans, meshes and boards anchor too. Cycles refused at
    update. This is also our "work plane": a group placed at an anchor.
+   Any node may also opt out of every ancestor's transform, as Godot's
+   `top_level` does: its own transform is then in the project's frame,
+   while it stays in the tree for order, enabling and tags. To settle in
+   the proposal: whether copy nodes still copy it, and what an operand of
+   a boolean that opts out means.
 3. **Curves through expressions.** The planned `$u` stretch stays the
    only curve form in point lists; splines come as an expression
    function, `spline(u, [...])`, not a second stretch kind. The same
