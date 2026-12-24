@@ -119,8 +119,8 @@ tuning screw, with and without a matching element.
 - A setup can only remove: what the project disables with `enabled: false`
   is gone from every setup, and listing it again changes nothing.
 - `tags` leaves out geometry [tags](geometry.md#tags): the nodes of each
-  and what is in them, and on boards the layers and nets that `layer:`
-  and `net:` tags name, as if the board's `leave_out` listed them.
+  and what is in them, a board's layer and net nodes among them
+  (`layer:F.Cu`, `net:GND`).
   `disabled: { tags: ["radome", "net:GND"] }` runs without the radome and
   the ground net. A tag that nothing carries leaves nothing out, as tags
   exist only while used; the GUI shows it as "on nothing now".

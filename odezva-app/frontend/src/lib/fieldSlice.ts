@@ -506,7 +506,9 @@ export function sectionConductors(
     const [u, v] = planeAxes[normal].map((axis) => axes3.indexOf(axis));
     const point = (p: number[]) => `${p[u]} ${-p[v]}`;
     return shownConductors(details).flatMap(({ node, pieces }) => {
-        const fill = cssColor(details.materials.find((m) => m.id === conductorMaterial(node)));
+        const fill = cssColor(
+            details.materials.find((m) => m.id === conductorMaterial(details, node))
+        );
         let path = '';
         let edges = '';
         for (const points of pieces) {

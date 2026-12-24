@@ -12,7 +12,7 @@
         withTagLeftOut,
         type LeftOutKind
     } from '$lib/leaveOut';
-    import { loadTags, tagsOf } from '$lib/tags.svelte';
+    import { tagsOf } from '$lib/tags.svelte';
 
     let {
         details,
@@ -30,7 +30,6 @@
     const shown = $derived(open ?? summary !== '');
     const rows = $derived(treeRows(details, new Set()));
 
-    $effect(() => loadTags(details));
     const known = $derived(tagsOf(details));
     /** The geometry's tags, and those the setup names that nothing has now. */
     const tags = $derived([

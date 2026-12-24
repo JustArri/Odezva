@@ -224,11 +224,11 @@ struct TagEnabled {
     params(ProjectPath),
     request_body = TagEnabled,
     description = "Enables or disables the nodes that carry `tag`; what is in them follows, as it does any node. \
-        On a board, a `layer:` or `net:` tag leaves that layer or net out of it, or keeps it again, in its `leave_out`. \
+        A board's layer nodes carry `layer:<name>` and its net nodes `net:<net>`, so one tag reaches a net on every layer. \
         To leave a tag out of one setup alone, list it in the setup's `disabled.tags` instead.",
     responses(
         (status = OK, body = Vec<NodeInfo>, description = "The nodes it changed, in id order"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "No node or board has the tag"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "No node has the tag"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
@@ -662,8 +662,11 @@ fn publish_board(
     description = "Imports a KiCad board (`.kicad_pcb`, KiCad 6 or later) as a board node: the project keeps the file's text. \
         Its dielectric layers get materials named by the stackup's material (`FR4`, `FR4 2` for another FR4), reusing a project \
         material of that name and the same εr and tan δ; `parameters` picks which values become `pcb_` parameters; \
-        its copper is PEC unless `copper` names a conductor. With `components: lumped`, two-pad resistors, inductors and \
-        capacitors become elements between their pads. 3D projects only.",
+        its copper is PEC unless `copper` names a conductor. The board node holds what the import makes: a node per layer, top down \
+        (`board_layer`, with its material and, as a parameter, its thickness), each copper layer a `board_net` node per net (tagged `net:<net>`), \
+        `vias` (plated holes, by net) and `parts` (a `board_part` per footprint, by reference). Two-pad resistors, inductors and \
+        capacitors become elements between their pads, on their part nodes. Disable a layer, net or part node to leave it out; \
+        those nodes cannot be created, deleted, moved or renamed. 3D projects only.",
     responses(
         (status = CREATED, body = BoardImported, description = "The board node, and notes on what it left out"),
         (status = BAD_REQUEST, body = ErrorBody, description = "The file does not read as a board, or the node is rejected"),
@@ -751,8 +754,8 @@ async fn board_view(
     path = "/{project_id}/geometry/{node_id}/board",
     params(NodePath),
     request_body = BoardReimport,
-    description = "Re-imports a board node from the file's new text. Its settings stay: materials of layers still there, \
-        the layers and nets it leaves out, its components' choice (whose elements are made again). \
+    description = "Re-imports a board node from the file's new text. Its layer, net and part nodes still there keep their settings \
+        (enabled, tags, a layer's material and thickness); new ones come enabled, gone ones go, noted. Its parts' elements are made again. \
         New dielectric layers get materials as an import gives them.",
     responses(
         (status = OK, body = BoardImported, description = "The board node, and notes on what it left out"),

@@ -1,7 +1,7 @@
 /**
  * KiCad boards as the GUI shows them: each board node's view, fetched once
- * per file and stackup and kept by project, node, file hash and stackup
- * values.
+ * per file and stackup and kept by project, node, file hash and its
+ * layers' thicknesses.
  */
 
 import * as api from '$lib/generated/editor/api';
@@ -13,16 +13,21 @@ import { useBoardAnchors } from '$lib/anchors';
 
 const views = $state<Record<string, BoardView | 'loading' | { error: string }>>({});
 
-// The stackup's values move its layers, so they are part of the key.
-const key = (projectId: string, node: BoardInfo) =>
-    `${projectId}/${node.id}/${node.source}/${JSON.stringify(
-        Object.entries(node.stackup ?? {}).map(([layer, info]) => [layer, info.value])
+// Its layers' thicknesses move them, so they are part of the key.
+const key = (details: ProjectDetails, node: BoardInfo) =>
+    `${details.id}/${node.id}/${node.source}/${JSON.stringify(
+        details.geometry
+            .filter((child) => child.parent === node.id && child.kind === 'board_layer')
+            .map((child) => [
+                child.name,
+                child.kind === 'board_layer' ? (child.thickness?.value ?? null) : null
+            ])
     )}`;
 
 /** Fetches the views of the project's boards not fetched yet. Call from an effect. */
 export function loadBoards(details: ProjectDetails) {
     for (const node of details.geometry.filter(isBoard)) {
-        const k = key(details.id, node);
+        const k = key(details, node);
         if (views[k] !== undefined) continue;
         views[k] = 'loading';
         api.boardView(details.id, node.id)
@@ -33,13 +38,13 @@ export function loadBoards(details: ProjectDetails) {
 
 /** A board node's view, once fetched. */
 export function boardView(details: ProjectDetails, node: BoardInfo): BoardView | null {
-    const view = views[key(details.id, node)];
+    const view = views[key(details, node)];
     return view && view !== 'loading' && !('error' in view) ? view : null;
 }
 
 /** Why a board's view could not be had, if it could not. */
 export function boardError(details: ProjectDetails, node: BoardInfo): string | null {
-    const view = views[key(details.id, node)];
+    const view = views[key(details, node)];
     return view && view !== 'loading' && 'error' in view ? view.error : null;
 }
 

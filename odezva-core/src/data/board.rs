@@ -16,7 +16,7 @@ use crate::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -89,108 +89,90 @@ pub fn read(file: &BoardFile) -> Result<Arc<kicad::Board>, String> {
     Ok(board)
 }
 
-/// Layers and nets a board node leaves out of the model, by name.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// What a board's disabled children leave out of the model: layers by
+/// name, and nets by layer and net, the vias' under [`VIAS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LeaveOut {
-    /// Copper and dielectric layers: `B.Cu`, `dielectric 2`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub layers: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub nets: Vec<String>,
+    pub layers: BTreeSet<String>,
+    pub nets: BTreeSet<(String, String)>,
 }
 
-impl LeaveOut {
-    pub fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.nets.is_empty()
-    }
+/// The name a board's vias go by, as a layer of [`LeaveOut`] and as their
+/// node.
+pub const VIAS: &str = "vias";
 
-    /// These and the layers and nets `tags` name, as `layer:B.Cu` and
-    /// `net:GND`: what a setup leaving out those tags keeps of a board.
-    pub fn with_tags(&self, tags: &[String]) -> LeaveOut {
-        let mut leave_out = self.clone();
-        for tag in tags {
-            if let Some((list, name)) = leave_out.list(tag)
-                && !list.iter().any(|known| known == name)
-            {
-                list.push(name.to_owned());
-            }
-        }
-        leave_out
-    }
+/// The name of a board's parts node.
+pub const PARTS: &str = "parts";
 
-    /// Leaves out the layer or net `tag` names, or keeps it again; whether
-    /// that changed anything.
-    pub fn set(&mut self, tag: &str, leave_out: bool) -> bool {
-        let Some((list, name)) = self.list(tag) else {
-            return false;
-        };
-        let there = list.iter().any(|known| known == name);
-        if leave_out && !there {
-            list.push(name.to_owned());
-        } else if !leave_out && there {
-            list.retain(|known| known != name);
-        } else {
-            return false;
-        }
-        true
-    }
-
-    fn list<'a>(&mut self, tag: &'a str) -> Option<(&mut Vec<String>, &'a str)> {
-        if let Some(name) = tag.strip_prefix(LAYER_TAG) {
-            Some((&mut self.layers, name))
-        } else {
-            tag.strip_prefix(NET_TAG).map(|name| (&mut self.nets, name))
-        }
-    }
-}
-
-/// The prefixes of the tags a board's content carries.
+/// The prefixes of the tags a board's layers and nets carry.
 pub const LAYER_TAG: &str = "layer:";
 pub const NET_TAG: &str = "net:";
 
-/// The tags a board's content carries, with nothing stored: `layer:` and
-/// each layer's name, `net:` and each net's.
-pub fn tags(board: &kicad::Board) -> Vec<String> {
-    let mut tags: Vec<String> = board
+/// A net's node name: its path separators turned into `∕`; `no net` for
+/// copper of none.
+pub fn net_node_name(net: &str) -> String {
+    let net = net.strip_prefix('/').unwrap_or(net);
+    if net.is_empty() {
+        "no net".to_owned()
+    } else {
+        net.replace('/', "∕")
+    }
+}
+
+/// The layers of a board's stackup, top down, and whether each is copper.
+pub fn layer_names(board: &kicad::Board) -> Vec<(String, bool)> {
+    board
         .stack
         .iter()
         .map(|layer| match layer {
-            kicad::Layer::Copper { name, .. } | kicad::Layer::Dielectric { name, .. } => {
-                format!("{LAYER_TAG}{name}")
-            }
+            Layer::Copper { name, .. } => (name.clone(), true),
+            Layer::Dielectric { name, .. } => (name.clone(), false),
         })
-        .collect();
-    let mut nets: Vec<&str> = board
+        .collect()
+}
+
+/// The nets with copper on copper layer `layer`, sorted; `""` for copper
+/// of none.
+pub fn layer_nets(board: &kicad::Board, layer: &str) -> Vec<String> {
+    let mut nets: Vec<String> = board
         .copper
         .iter()
-        .map(|copper| copper.net.as_str())
-        .filter(|net| !net.is_empty())
+        .filter(|copper| copper.layer == layer)
+        .map(|copper| copper.net.clone())
         .collect();
     nets.sort();
     nets.dedup();
-    tags.extend(nets.into_iter().map(|net| format!("{NET_TAG}{net}")));
-    tags
+    nets
 }
 
-/// What becomes of a board's components.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Components {
-    /// Left out: their pads stay, unjoined.
-    #[default]
-    None,
-    /// Two-pad resistors, inductors and capacitors become lumped elements
-    /// between their pads' centers, named by their references.
-    Lumped,
+/// The nets with plated holes, sorted.
+pub fn via_nets(board: &kicad::Board) -> Vec<String> {
+    let mut nets: Vec<String> = board.barrels.iter().map(|b| b.net.clone()).collect();
+    nets.sort();
+    nets.dedup();
+    nets
 }
 
-impl Components {
-    pub fn is_none(&self) -> bool {
-        *self == Components::None
-    }
+/// The board's footprint references, sorted, each once.
+pub fn part_references(board: &kicad::Board) -> Vec<String> {
+    let mut references: Vec<String> = board
+        .footprints
+        .iter()
+        .map(|footprint| footprint.reference.clone())
+        .filter(|reference| !reference.is_empty())
+        .collect();
+    references.sort_by(|a, b| natural(a).cmp(&natural(b)));
+    references.dedup();
+    references
+}
+
+/// A reference's key for sorting `C2` before `C10`.
+fn natural(reference: &str) -> (String, u64, String) {
+    let letters: String = reference.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let rest = &reference[letters.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let number = digits.parse().unwrap_or(0);
+    (letters, number, rest[digits.len()..].to_owned())
 }
 
 /// A KiCad board to import as a new board node.
@@ -209,8 +191,6 @@ pub struct BoardImport {
     /// Its copper's material; absent, PEC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copper: Option<crate::data::material::MaterialId>,
-    #[serde(default, skip_serializing_if = "Components::is_none")]
-    pub components: Components,
     /// Which of the file's values become `pcb_` parameters; absent, none.
     #[serde(default)]
     pub parameters: BoardParameters,
@@ -285,6 +265,8 @@ fn vertices(points: &[kicad::Vertex]) -> Vec<Vertex<Real>> {
 pub struct Sheet {
     /// `F.Cu/GND/track 3`.
     pub name: String,
+    /// Its copper layer.
+    pub layer: String,
     /// Its height, m.
     pub at: Real,
     /// A plane shape in x and y, m.
@@ -301,8 +283,9 @@ pub struct Pieces {
     pub dielectrics: Vec<(String, Shape<Real>)>,
     /// Copper, as sheets.
     pub sheets: Vec<Sheet>,
-    /// Plated holes, as rods of copper between their layers.
-    pub barrels: Vec<(String, Shape<Real>)>,
+    /// Plated holes, as rods of copper between their layers, each with
+    /// the layer it starts from, whose copper it is.
+    pub barrels: Vec<(String, String, Shape<Real>)>,
 }
 
 /// The copper layers' heights and thicknesses, m.
@@ -323,8 +306,10 @@ fn copper_heights(board: &kicad::Board) -> BTreeMap<String, (Real, Option<Real>)
 
 /// What `board` puts in the model, less what `leave_out` names.
 pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
-    let kept_layer = |name: &str| !leave_out.layers.iter().any(|layer| layer == name);
-    let kept_net = |name: &str| !leave_out.nets.iter().any(|net| net == name);
+    let kept_layer = |name: &str| !leave_out.layers.contains(name);
+    let kept_net = |layer: &str, net: &str| {
+        kept_layer(layer) && !leave_out.nets.contains(&(layer.to_owned(), net.to_owned()))
+    };
     let heights = copper_heights(board);
     let mut pieces = Pieces::default();
 
@@ -372,7 +357,7 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
         let Some(&(at, thickness)) = heights.get(&copper.layer) else {
             continue;
         };
-        if !kept_layer(&copper.layer) || !kept_net(&copper.net) {
+        if !kept_net(&copper.layer, &copper.net) {
             continue;
         }
         let Some(profile) = copper_profile(&copper.shape) else {
@@ -393,6 +378,7 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
         *count += 1;
         pieces.sheets.push(Sheet {
             name: format!("{folder} {count}"),
+            layer: copper.layer.clone(),
             at,
             profile,
             thickness,
@@ -405,7 +391,7 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
         else {
             continue;
         };
-        if !kept_net(&barrel.net) || from == to || barrel.radius <= 0.0 {
+        if !kept_net(VIAS, &barrel.net) || from == to || barrel.radius <= 0.0 {
             continue;
         }
         let [x, y] = place(barrel.at);
@@ -417,6 +403,7 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
         };
         pieces.barrels.push((
             format!("{} {} hole", barrel.from, barrel.source),
+            barrel.from.clone(),
             Shape::Cylinder {
                 start: point(from.min(to)),
                 end: point(from.max(to)),
@@ -897,8 +884,10 @@ mod tests {
         let without = super::pieces(
             &board,
             &LeaveOut {
-                layers: vec!["B.Cu".into()],
-                nets: vec!["GND".into()],
+                layers: ["B.Cu".to_owned()].into(),
+                nets: [("F.Cu", "GND"), (VIAS, "GND")]
+                    .map(|(layer, net)| (layer.to_owned(), net.to_owned()))
+                    .into(),
             },
         );
         assert!(

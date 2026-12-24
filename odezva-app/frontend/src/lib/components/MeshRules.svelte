@@ -12,7 +12,7 @@
         SolverSetupString
     } from '$lib/generated/editor/models';
     import { treeRows } from '$lib/tree';
-    import { loadTags, tagsOf } from '$lib/tags.svelte';
+    import { tagsOf } from '$lib/tags.svelte';
     import ExprInput from './ExprInput.svelte';
 
     let {
@@ -36,7 +36,6 @@
     let open = $state<boolean | null>(null);
     const shown = $derived(open ?? written.length > 0);
     const rows = $derived(treeRows(details, new Set()));
-    $effect(() => loadTags(details));
     const tags = $derived(tagsOf(details).map((info) => info.tag));
 
     const absent: ExprInfo = { expression: '', value: { kind: 'unevaluated' } };
