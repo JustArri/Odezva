@@ -3,7 +3,9 @@
 //! `book/src/design/board-part-models.md`.
 
 use crate::{
-    data::touchstone_block::{BlockParameter, MAX_PORTS, TouchstoneBlock},
+    data::touchstone_block::{
+        BlockParameter, MAX_PORTS, TouchstoneBlock, inverse as inverse_n, product as product_n,
+    },
     jobs::results::Complex,
 };
 use serde::{Deserialize, Serialize};
@@ -28,7 +30,15 @@ pub struct Network {
     /// One matrix per frequency, row by row: S₁₁, S₁₂, S₂₁, S₂₂ for two
     /// ports; Z in Ω and Y in S.
     pub values: Vec<Vec<Complex>>,
+    /// Each port's name, from the file's `! Port 2: feed` comments; empty
+    /// when it names none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_names: Vec<String>,
 }
+
+/// What the warning of a run that ended before its energy decayed says,
+/// which a Touchstone file of its result carries as a comment.
+pub const TRUNCATED_RUN: &str = "the spectra are of a truncated signal";
 
 /// A part number's model: the network its maker measured, or a SPICE
 /// diode model.
@@ -467,21 +477,60 @@ pub fn read_spice_diode(text: &str, number: &str) -> Result<SpiceDiode, String> 
 /// version 1 file says its ports by `file_name`'s extension, `.s3p`; one
 /// named otherwise is read as one or two ports by its numbers.
 pub fn read_touchstone(text: &str, file_name: &str) -> Result<Network, String> {
+    read_touchstone_noted(text, file_name).map(|(network, _)| network)
+}
+
+/// Reads a Touchstone file as `read_touchstone` does, and says what the
+/// reading changed or found: S of ports with different `[Reference]`
+/// impedances renormalized to the first's, a mixed-mode file turned into
+/// single-ended ports, a run of ours that ended before its energy decayed.
+pub fn read_touchstone_noted(
+    text: &str,
+    file_name: &str,
+) -> Result<(Network, Vec<String>), String> {
     let mut unit = 1e9;
     let mut parameter = BlockParameter::S;
     let mut format = "ma";
     let mut reference = 50.0;
+    let mut references: Vec<f64> = Vec::new();
+    // `[Reference]` takes a value per port, over as many lines as needed.
+    let mut reading_references = false;
     let mut version2 = false;
     let mut ports: Option<usize> = None;
     let mut order_12_21 = false;
+    let mut mixed: Option<String> = None;
     let mut seen_options = false;
     let mut numbers = Vec::new();
+    let mut names: BTreeMap<usize, String> = BTreeMap::new();
+    let mut notes = Vec::new();
     for (index, raw) in text.lines().enumerate() {
-        let line = raw.split('!').next().unwrap_or("").trim();
+        let (code, comment) = raw.split_once('!').unwrap_or((raw, ""));
+        if let Some((number, name)) = port_name(comment) {
+            names.entry(number).or_insert(name);
+        }
+        if comment.contains(TRUNCATED_RUN) && notes.iter().all(|n: &String| !n.contains("energy")) {
+            notes.push(
+                "the run that made it ended before its energy decayed, so its S is of a \
+                 truncated signal and the fit's poles may not be the structure's"
+                    .to_owned(),
+            );
+        }
+        let line = code.trim();
         if line.is_empty() {
             continue;
         }
         let place = format!("line {}", index + 1);
+        if reading_references && !line.starts_with(['[', '#']) {
+            for word in line.split_whitespace() {
+                references.push(
+                    word.parse()
+                        .map_err(|_| format!("{place}: '{word}' is no reference impedance"))?,
+                );
+            }
+            reading_references = references.len() < ports.unwrap_or(1);
+            continue;
+        }
+        reading_references = false;
         if line.starts_with('[') {
             let keyword = line.to_ascii_lowercase();
             let rest = |name: &str| keyword.strip_prefix(name).map(str::trim);
@@ -496,11 +545,15 @@ pub fn read_touchstone(text: &str, file_name: &str) -> Result<Network, String> {
             } else if let Some(order) = rest("[two-port data order]") {
                 order_12_21 = order == "12_21";
             } else if let Some(values) = rest("[reference]") {
-                if let Some(first) = values.split_whitespace().next() {
-                    reference = first
-                        .parse()
-                        .map_err(|_| format!("{place}: '{first}' is no reference impedance"))?;
+                for word in values.split_whitespace() {
+                    references.push(
+                        word.parse()
+                            .map_err(|_| format!("{place}: '{word}' is no reference impedance"))?,
+                    );
                 }
+                reading_references = references.len() < ports.unwrap_or(1);
+            } else if let Some(order) = rest("[mixed-mode order]") {
+                mixed = Some(order.to_owned());
             } else if let Some(format) = rest("[matrix format]")
                 && format != "full"
             {
@@ -565,7 +618,10 @@ pub fn read_touchstone(text: &str, file_name: &str) -> Result<Network, String> {
             numbers.push(value);
         }
     }
-    if !(reference > 0.0) {
+    if let Some(&first) = references.first() {
+        reference = first;
+    }
+    if !(reference > 0.0) || references.iter().any(|r| !(*r > 0.0)) {
         return Err("the reference impedance must be above 0 Ω".into());
     }
     // A version 1 file says its ports by its extension only: by the count
@@ -619,13 +675,212 @@ pub fn read_touchstone(text: &str, file_name: &str) -> Result<Network, String> {
     if frequencies.windows(2).any(|pair| !(pair[1] > pair[0])) {
         return Err("the frequencies must increase".into());
     }
-    Ok(Network {
-        parameter,
-        reference_impedance: reference,
-        ports,
-        frequencies,
-        values,
-    })
+    if !references.is_empty() && references.len() != ports {
+        return Err(format!(
+            "[Reference] gives {} impedances for {ports} ports",
+            references.len()
+        ));
+    }
+    let mut port_names: Vec<String> = (1..=ports)
+        .map(|k| names.get(&k).cloned().unwrap_or_default())
+        .collect();
+    if port_names.iter().all(String::is_empty) {
+        port_names.clear();
+    }
+    if let Some(order) = mixed {
+        if parameter != BlockParameter::S {
+            return Err("a mixed-mode file of Y or Z can't be read; give S".into());
+        }
+        let refs = match references.is_empty() {
+            true => vec![reference; ports],
+            false => references.clone(),
+        };
+        let (mode, conductors) = mixed_mode(&order, ports, &refs)?;
+        // S_single = Mᵀ S_mixed M, M orthogonal.
+        let transposed: Vec<Complex> = (0..ports * ports)
+            .map(|k| mode[(k % ports) * ports + k / ports])
+            .collect();
+        for matrix in &mut values {
+            *matrix = product_n(&product_n(&transposed, matrix, ports), &mode, ports);
+        }
+        references = conductors;
+        port_names.clear();
+        notes.push(format!(
+            "mixed-mode S ({order}) turned into {ports} single-ended ports"
+        ));
+    }
+    if parameter == BlockParameter::S && references.iter().any(|r| *r != reference) {
+        for matrix in &mut values {
+            *matrix = renormalized(matrix, ports, &references, reference).ok_or_else(|| {
+                "S can't be renormalized to one impedance: I + S and I − S are both singular"
+                    .to_owned()
+            })?;
+        }
+        let list: Vec<String> = references.iter().map(|r| format!("{r} Ω")).collect();
+        notes.push(format!(
+            "S renormalized from {} to {reference} Ω",
+            list.join(", ")
+        ));
+    }
+    Ok((
+        Network {
+            parameter,
+            reference_impedance: reference,
+            ports,
+            frequencies,
+            values,
+            port_names,
+        },
+        notes,
+    ))
+}
+
+/// A port's number and name from a comment such as our export's
+/// ` Port 2: feed mode 1, reference plane 3 mm`.
+fn port_name(comment: &str) -> Option<(usize, String)> {
+    let rest = comment.trim().strip_prefix("Port ")?;
+    let (number, name) = rest.split_once(':')?;
+    let number: usize = number.trim().parse().ok()?;
+    let name = name.split(", reference plane").next().unwrap_or("").trim();
+    (number >= 1 && !name.is_empty()).then(|| (number, name.to_owned()))
+}
+
+/// The orthogonal M that takes single-ended waves to mixed-mode ones,
+/// a_mixed = M a_single, for `[Mixed-Mode Order]` `order` (`D1,2 C1,2
+/// S3`), row by row, and each conductor's reference impedance. The
+/// `[Reference]` values are the single-ended ports', which a pair must
+/// share. A pair needs both its differential and its common mode.
+fn mixed_mode(
+    order: &str,
+    ports: usize,
+    references: &[f64],
+) -> Result<(Vec<Complex>, Vec<f64>), String> {
+    let entries: Vec<&str> = order.split_whitespace().collect();
+    // A pair's differential mode without its common mode, or the other way
+    // round, has lost the mode conversion.
+    for entry in &entries {
+        let (kind, pair) = entry.split_at(1.min(entry.len()));
+        let other = match kind.to_ascii_uppercase().as_str() {
+            "D" => "C",
+            "C" => "D",
+            _ => continue,
+        };
+        if !entries
+            .iter()
+            .any(|e| e.len() > 1 && e[..1].eq_ignore_ascii_case(other) && &e[1..] == pair)
+        {
+            let (has, lacks) = match other {
+                "C" => ("differential", "common"),
+                _ => ("common", "differential"),
+            };
+            return Err(format!(
+                "the file has the {has} mode of ports {pair} but not their {lacks} mode, so \
+                 its single-ended ports can't be rebuilt; give the full mixed-mode matrix"
+            ));
+        }
+    }
+    if entries.len() != ports {
+        return Err(format!(
+            "[Mixed-Mode Order] names {} modes for {ports} ports: a file of only some modes \
+             can't be turned into single-ended ports; give the full mixed-mode matrix",
+            entries.len()
+        ));
+    }
+    let conductor = |text: &str| -> Result<usize, String> {
+        text.trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|&k| (1..=ports).contains(&k))
+            .map(|k| k - 1)
+            .ok_or_else(|| format!("[Mixed-Mode Order]: '{text}' is no port of the file"))
+    };
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let mut mode = vec![Complex::ZERO; ports * ports];
+    let mut used = vec![false; ports];
+    let mut pairs: Vec<(char, usize, usize)> = Vec::new();
+    for (row, entry) in entries.iter().enumerate() {
+        let kind = entry
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or(' ');
+        let rest = &entry[1..];
+        match kind {
+            'S' => {
+                let k = conductor(rest)?;
+                if std::mem::replace(&mut used[k], true) {
+                    return Err(format!("[Mixed-Mode Order]: port {} comes twice", k + 1));
+                }
+                mode[row * ports + k] = Complex::new(1.0, 0.0);
+            }
+            'D' | 'C' => {
+                let (i, j) = rest
+                    .split_once(',')
+                    .ok_or_else(|| format!("[Mixed-Mode Order]: '{entry}' needs two ports"))?;
+                let (i, j) = (conductor(i)?, conductor(j)?);
+                if i == j {
+                    return Err(format!(
+                        "[Mixed-Mode Order]: '{entry}' pairs a port with itself"
+                    ));
+                }
+                mode[row * ports + i] = Complex::new(half, 0.0);
+                mode[row * ports + j] = Complex::new(if kind == 'D' { -half } else { half }, 0.0);
+                pairs.push((kind, i, j));
+            }
+            _ => {
+                return Err(format!(
+                    "[Mixed-Mode Order]: '{entry}' is no D, C or S mode"
+                ));
+            }
+        }
+    }
+    for &(kind, i, j) in &pairs {
+        if kind == 'D' {
+            for k in [i, j] {
+                if std::mem::replace(&mut used[k], true) {
+                    return Err(format!("[Mixed-Mode Order]: port {} comes twice", k + 1));
+                }
+            }
+            if references[i] != references[j] {
+                return Err(format!(
+                    "ports {} and {} of a pair have different reference impedances",
+                    i + 1,
+                    j + 1
+                ));
+            }
+        }
+    }
+    Ok((mode, references.to_vec()))
+}
+
+/// S of ports referred to `references` (Ω each), referred instead to
+/// `to` for all: through Y, or through Z where I + S is singular.
+fn renormalized(s: &[Complex], n: usize, references: &[f64], to: f64) -> Option<Vec<Complex>> {
+    let one = |k: usize| Complex::new(if k % (n + 1) == 0 { 1.0 } else { 0.0 }, 0.0);
+    let plus: Vec<Complex> = (0..n * n).map(|k| one(k) + s[k]).collect();
+    let minus: Vec<Complex> = (0..n * n).map(|k| one(k) - s[k]).collect();
+    let root: Vec<f64> = references.iter().map(|r| r.sqrt()).collect();
+    // Y = D⁻¹(I − S)(I + S)⁻¹D⁻¹, then S' = (I − to Y)(I + to Y)⁻¹; or
+    // Z = D(I − S)⁻¹(I + S)D, then S' = (Z − to)(Z + to)⁻¹.
+    let (matrix, scale, sign) = match inverse_n(&plus, n) {
+        Some(inv) => (product_n(&minus, &inv, n), -1.0, 1.0),
+        None => (product_n(&inverse_n(&minus, n)?, &plus, n), 1.0, -1.0),
+    };
+    let scaled: Vec<Complex> = (0..n * n)
+        .map(|k| {
+            let (i, j) = (k / n, k % n);
+            let d = (root[i] * root[j]).powf(scale);
+            matrix[k] * if scale < 0.0 { d * to } else { d / to }
+        })
+        .collect();
+    let numerator: Vec<Complex> = (0..n * n)
+        .map(|k| match sign > 0.0 {
+            true => one(k) - scaled[k],
+            false => scaled[k] - one(k),
+        })
+        .collect();
+    let denominator: Vec<Complex> = (0..n * n).map(|k| one(k) + scaled[k]).collect();
+    Some(product_n(&numerator, &inverse_n(&denominator, n)?, n))
 }
 
 /// The ports a version 1 file's extension gives: 3 for `.s3p`, `.y3p` or
@@ -692,6 +947,7 @@ impl Network {
             max_order: 10,
             error_limit: 0.01,
             source: None,
+            port_names: Vec::new(),
         };
         if self.ports == 1 {
             let values = self.values.iter().map(|m| m[0]).collect();
@@ -747,6 +1003,7 @@ impl Network {
             max_order: 10,
             error_limit: 0.01,
             source: None,
+            port_names: self.port_names.clone(),
         }
     }
 }
@@ -811,6 +1068,162 @@ pub(crate) fn capacitor(c: f64, esl: f64) -> impl Fn(f64) -> Complex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A version 2.0 file of `matrices` (S row by row, one per GHz from 1),
+    /// with `references`, any `[Mixed-Mode Order]` and comment lines.
+    fn version2(
+        n: usize,
+        references: &[f64],
+        mixed: Option<&str>,
+        comments: &[&str],
+        matrices: &[Vec<Complex>],
+    ) -> String {
+        let mut text: String = comments.iter().map(|c| format!("! {c}\n")).collect();
+        text += &format!("[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] {n}\n");
+        if n == 2 {
+            text += "[Two-Port Data Order] 12_21\n";
+        }
+        text += &format!("[Number of Frequencies] {}\n", matrices.len());
+        // The references over two lines, as version 2.0 allows.
+        let (first, rest) = references.split_at(1);
+        let list = |values: &[f64]| values.iter().map(f64::to_string).collect::<Vec<_>>();
+        text += &format!(
+            "[Reference] {}\n{}\n",
+            list(first).join(" "),
+            list(rest).join(" ")
+        );
+        if let Some(order) = mixed {
+            text += &format!("[Mixed-Mode Order] {order}\n");
+        }
+        text += "[Network Data]\n";
+        for (k, matrix) in matrices.iter().enumerate() {
+            text += &format!("{}", k + 1);
+            for row in matrix.chunks(n) {
+                for value in row {
+                    text += &format!(" {} {}", value.re, value.im);
+                }
+                text += "\n";
+            }
+        }
+        text + "[End]\n"
+    }
+
+    /// S of impedance matrix `z` against a reference per port.
+    fn s_of(z: &[Complex], n: usize, references: &[f64]) -> Vec<Complex> {
+        let one = |k: usize| Complex::new(if k % (n + 1) == 0 { 1.0 } else { 0.0 }, 0.0);
+        let zn: Vec<Complex> = (0..n * n)
+            .map(|k| z[k] * (1.0 / (references[k / n] * references[k % n]).sqrt()))
+            .collect();
+        let minus: Vec<Complex> = (0..n * n).map(|k| zn[k] - one(k)).collect();
+        let plus: Vec<Complex> = (0..n * n).map(|k| zn[k] + one(k)).collect();
+        product_n(&minus, &inverse_n(&plus, n).unwrap(), n)
+    }
+
+    /// A lossy, reciprocal n-port's Z at f GHz.
+    fn network_z(n: usize, f: f64) -> Vec<Complex> {
+        (0..n * n)
+            .map(|k| {
+                let (i, j) = (k / n, k % n);
+                let (i, j) = (i.min(j), i.max(j));
+                match i == j {
+                    true => Complex::new(40.0 + 10.0 * i as f64, 30.0 * f - 5.0 * i as f64),
+                    false => Complex::new(8.0 + 2.0 * (i + j) as f64, -12.0 / f + j as f64),
+                }
+            })
+            .collect()
+    }
+
+    fn close(a: &[Complex], b: &[Complex]) -> f64 {
+        a.iter()
+            .zip(b)
+            .fold(0.0_f64, |worst, (x, y)| worst.max((*x - *y).abs()))
+    }
+
+    #[test]
+    fn ports_of_different_references_are_renormalized_to_the_first() {
+        let matrices: Vec<_> = (1..=3)
+            .map(|f| s_of(&network_z(2, f as f64), 2, &[50.0, 100.0]))
+            .collect();
+        let text = version2(2, &[50.0, 100.0], None, &[], &matrices);
+        let (network, notes) = read_touchstone_noted(&text, "line.ts").unwrap();
+        assert_eq!(network.reference_impedance, 50.0);
+        for (f, read) in network.values.iter().enumerate() {
+            let by_hand = s_of(&network_z(2, (f + 1) as f64), 2, &[50.0, 50.0]);
+            assert!(
+                close(read, &by_hand) < 1e-12,
+                "{read:?} against {by_hand:?}"
+            );
+        }
+        assert!(notes[0].contains("from 50 Ω, 100 Ω to 50 Ω"), "{notes:?}");
+        // Too few references for the ports is refused.
+        let short = text.replace("\n100\n", "\n\n");
+        assert!(read_touchstone(&short, "line.ts").is_err());
+    }
+
+    #[test]
+    fn a_full_mixed_mode_file_reads_as_its_single_ended_ports() {
+        let order = "D1,2 C1,2 S3 D4,5 C4,5";
+        // M as the reader builds it, a_mixed = M a_single.
+        let (mode, _) = mixed_mode(order, 5, &[50.0; 5]).unwrap();
+        let transposed: Vec<Complex> = (0..25).map(|k| mode[(k % 5) * 5 + k / 5]).collect();
+        let single: Vec<Vec<Complex>> = (1..=3)
+            .map(|f| s_of(&network_z(5, f as f64), 5, &[50.0; 5]))
+            .collect();
+        let mixed: Vec<Vec<Complex>> = single
+            .iter()
+            .map(|s| product_n(&product_n(&mode, s, 5), &transposed, 5))
+            .collect();
+        let text = version2(5, &[50.0; 5], Some(order), &["Port 1: a"], &mixed);
+        let (network, notes) = read_touchstone_noted(&text, "pair.ts").unwrap();
+        for (read, s) in network.values.iter().zip(&single) {
+            assert!(close(read, s) < 1e-12);
+        }
+        assert!(notes[0].contains("mixed-mode"), "{notes:?}");
+        // Names of modes are no names of the single-ended ports.
+        assert!(network.port_names.is_empty());
+        // Only the differential modes: the conversion is lost.
+        let partial = version2(
+            2,
+            &[50.0; 2],
+            Some("D1,2 D3,4"),
+            &[],
+            &[vec![Complex::ZERO; 4], vec![Complex::ZERO; 4]],
+        );
+        let error = read_touchstone(&partial, "dd.ts").unwrap_err();
+        assert!(error.contains("not their common mode"), "{error}");
+        // A pair's conductors share a reference.
+        let uneven = version2(5, &[50.0, 75.0, 50.0, 50.0, 50.0], Some(order), &[], &mixed);
+        assert!(read_touchstone(&uneven, "pair.ts").is_err());
+        // Mixed-mode Y is refused.
+        assert!(read_touchstone(&text.replace("S RI", "Y RI"), "pair.ts").is_err());
+    }
+
+    #[test]
+    fn our_exports_comments_give_port_names_and_tell_a_truncated_run() {
+        let matrices: Vec<_> = (1..=3)
+            .map(|f| s_of(&network_z(2, f as f64), 2, &[50.0, 50.0]))
+            .collect();
+        let comments = [
+            "Port 1: feed",
+            "Port 2: load mode 2, reference plane 3 mm",
+            "Warning: run 1: the energy had fallen only 12.0 dB below its peak at the time \
+             limit: the spectra are of a truncated signal, sharp resonances broadened",
+        ];
+        let text = version2(2, &[50.0, 50.0], None, &comments, &matrices);
+        let (network, notes) = read_touchstone_noted(&text, "S.ts").unwrap();
+        assert_eq!(network.port_names, ["feed", "load mode 2"]);
+        assert_eq!(network.block().port_names, network.port_names);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("before its energy decayed")),
+            "{notes:?}"
+        );
+        // Without the comments, no names and no notes.
+        let plain = version2(2, &[50.0, 50.0], None, &[], &matrices);
+        let (network, notes) = read_touchstone_noted(&plain, "S.ts").unwrap();
+        assert!(network.port_names.is_empty() && notes.is_empty());
+    }
 
     fn two_port(z: impl Fn(f64) -> Complex, shunt: bool) -> String {
         two_port_file(z, shunt, (1..=20).map(|k| k as f64 * 0.5))

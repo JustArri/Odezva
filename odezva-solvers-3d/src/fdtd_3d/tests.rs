@@ -3335,6 +3335,7 @@ fn strip_with_block() -> Project {
                 max_order: 10,
                 error_limit: 1e-4,
                 source: None,
+                port_names: Vec::new(),
             })),
             model: None,
             placing: Default::default(),

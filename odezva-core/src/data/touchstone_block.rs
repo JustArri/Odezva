@@ -69,6 +69,10 @@ pub struct TouchstoneBlock {
     /// Where the data came from, such as the file's name; only shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Each port's name, such as the result's port it came from; only
+    /// shown. Empty, or one per port.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_names: Vec<String>,
 }
 
 fn one() -> usize {
@@ -139,12 +143,12 @@ impl BlockFit {
 }
 
 /// The identity's entry `k` of an n × n matrix.
-fn identity(k: usize, n: usize) -> Complex {
+pub(crate) fn identity(k: usize, n: usize) -> Complex {
     Complex::new(if k % (n + 1) == 0 { 1.0 } else { 0.0 }, 0.0)
 }
 
 /// a b, both n × n.
-fn product(a: &[Complex], b: &[Complex], n: usize) -> Vec<Complex> {
+pub(crate) fn product(a: &[Complex], b: &[Complex], n: usize) -> Vec<Complex> {
     (0..n * n)
         .map(|k| {
             let (i, j) = (k / n, k % n);
@@ -156,7 +160,7 @@ fn product(a: &[Complex], b: &[Complex], n: usize) -> Vec<Complex> {
 }
 
 /// The inverse of an n × n matrix, `None` when it is singular.
-fn inverse(m: &[Complex], n: usize) -> Option<Vec<Complex>> {
+pub(crate) fn inverse(m: &[Complex], n: usize) -> Option<Vec<Complex>> {
     let mut a = m.to_vec();
     let mut inv: Vec<Complex> = (0..n * n).map(|k| identity(k, n)).collect();
     let size = m.iter().fold(0.0_f64, |s, x| s.max(x.abs()));
@@ -281,6 +285,13 @@ impl TouchstoneBlock {
                     self.values.len()
                 )
             });
+        }
+        if !self.port_names.is_empty() && self.port_names.len() != self.ports {
+            return Err(format!(
+                "a block of {} ports has {} port names: give one per port, or none",
+                self.ports,
+                self.port_names.len()
+            ));
         }
         if !(1..=MAX_ORDER).contains(&self.max_order) {
             return Err(format!("the maximum order must be 1 to {MAX_ORDER}"));
@@ -507,6 +518,7 @@ mod tests {
             max_order: 10,
             error_limit: 1e-4,
             source: None,
+            port_names: Vec::new(),
         }
     }
 
@@ -582,6 +594,7 @@ mod tests {
             max_order: 20,
             error_limit: 0.01,
             source: None,
+            port_names: Vec::new(),
         };
         let fit = block.fit().unwrap();
         assert!(fit.error < 0.01, "{}", fit.error);
@@ -608,6 +621,7 @@ mod tests {
             max_order: 4,
             error_limit: 0.01,
             source: None,
+            port_names: Vec::new(),
         };
         assert!(
             through.fit().unwrap_err().contains("short"),

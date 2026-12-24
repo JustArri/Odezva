@@ -1049,6 +1049,17 @@ impl JobStore {
             }
             comments.push(line);
         }
+        // A reader can tell a result of a truncated signal by this line.
+        let warnings = self
+            .results(id)
+            .map(|index| index.warnings)
+            .unwrap_or_default();
+        for warning in warnings
+            .iter()
+            .filter(|warning| warning.contains(odezva_core::data::part_model::TRUNCATED_RUN))
+        {
+            comments.push(format!("Warning: {warning}"));
+        }
 
         let stem = match point {
             Some(point) => format!("{}_p{point}", file_stem(&name, "network")),
