@@ -205,6 +205,27 @@ export async function downloadTouchstone(
     );
 }
 
+/**
+ * An S-matrix result as a version 2.0 Touchstone file's text, its ports
+ * named and against `impedances` (absent, its own), for use as a block.
+ */
+export async function fetchTouchstone(
+    job: JobId,
+    output: OutputId,
+    impedances?: number[],
+    point?: number | null
+): Promise<{ name: string; content: string }> {
+    const query = new URLSearchParams({ parameters: 's', format: 'ri', version: '2' });
+    if (impedances) query.set('reference_impedances', impedances.join(','));
+    if (point != null) query.set('point', String(point));
+    const response = await fetchOk(
+        `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/touchstone?${query}`
+    );
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'network.ts';
+    return { name: `job ${job.slice(0, 8)} · ${name}`, content: await response.text() };
+}
+
 /** Saves a sweep's S-parameters output, every point, as one MDIF file. */
 export async function downloadMdif(
     job: JobId,
@@ -222,7 +243,8 @@ export async function downloadMdif(
 }
 
 /** Saves the file a job service answers through the browser, under its name. */
-async function downloadText(url: string, fallback: string) {
+/** A job service's answer, thrown with its message unless it is OK. */
+async function fetchOk(url: string): Promise<Response> {
     let response: Response;
     try {
         response = await fetch(url);
@@ -239,6 +261,11 @@ async function downloadText(url: string, fallback: string) {
         }
         throw new ApiError(response.status, message);
     }
+    return response;
+}
+
+async function downloadText(url: string, fallback: string) {
+    const response = await fetchOk(url);
     const disposition = response.headers.get('Content-Disposition') ?? '';
     const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? fallback;
     const link = document.createElement('a');

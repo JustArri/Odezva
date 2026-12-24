@@ -3315,26 +3315,23 @@ impl Project {
 
     /// Reads a Touchstone file as a block for an element of this project,
     /// fitted, without changing the project. A project in 1D or 2D takes
-    /// one-port blocks only.
+    /// one-port blocks only, which a note says of a block of more.
     pub fn read_block(
         &self,
         input: &crate::data::part_model::BlockReadInput,
     ) -> Result<crate::data::part_model::BlockRead, ProjectError> {
-        let read = crate::data::part_model::read_block(input).map_err(|error| {
+        let mut read = crate::data::part_model::read_block(input).map_err(|error| {
             ProjectError::InvalidElement(format!("'{}': {error}", input.file_name))
         })?;
         let dimension = self.definition.domain.dimension();
         if read.fit.ports > 1 && dimension != Dimension::Three {
-            return Err(ProjectError::InvalidElement(format!(
-                "'{}' has {} ports, and a {} project takes one-port blocks only: keep one \
-                 terminal",
-                input.file_name,
-                read.fit.ports,
+            read.notes.push(format!(
+                "a {} project takes one-port blocks only: keep one terminal",
                 match dimension {
                     Dimension::One => "1D",
                     _ => "2D",
                 }
-            )));
+            ));
         }
         Ok(read)
     }
@@ -10439,10 +10436,10 @@ mod tests {
             )
             .unwrap()
         };
-        // 1D and 2D take one port.
+        // 1D and 2D take one port: a note says so.
         let flat = new(Dimension::Two);
-        let error = flat.read_block(&input).unwrap_err().to_string();
-        assert!(error.contains("one-port blocks only"), "{error}");
+        let notes = flat.read_block(&input).unwrap().notes.join("\n");
+        assert!(notes.contains("one-port blocks only"), "{notes}");
         let one = BlockReadInput {
             terminals: Some(vec![2]),
             ..input.clone()

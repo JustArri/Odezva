@@ -11,9 +11,11 @@
         DiodeString,
         ElementInfo,
         ElementPatch,
+        ElementPortString,
         Topology
     } from '$lib/generated/editor/models';
-    import { middlePoint, originPoint, pathEnd } from '$lib/points';
+    import { besidePoint, middlePoint, originPoint, pathEnd, pointSource } from '$lib/points';
+    import { heldForElement, holdForElement, takeBlock } from '$lib/blockHandoff.svelte';
     import { freshName } from '$lib/materials';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select } from '$lib/selection';
@@ -101,6 +103,59 @@
     }
 
     const patch = (id: number, fields: ElementPatch) => edits.elements.update(store, id, fields);
+
+    // A result handed in as a block becomes a new element here, its file
+    // waiting in the element's form for its ports to be chosen.
+    $effect(() => {
+        if (part !== 'add') return;
+        const file = takeBlock(store.id);
+        if (!file) return;
+        attempt(async () => {
+            const id = await edits.elements.create(store, {
+                name: freshName('block', elements),
+                position: start(),
+                end: pathEnd(details, start()),
+                circuit: { type: 'rlc', topology: 'parallel', resistance: '50' },
+                parent: inside
+            });
+            holdForElement(id, file);
+            await select(store.id, 'elements', id);
+        });
+    });
+
+    /** Its ports past the first, as sources. */
+    const portSources = (target: ElementInfo): ElementPortString[] =>
+        (target.ports ?? []).map((port) => ({
+            position: pointSource(port.position, dimension),
+            end: pointSource(port.end, dimension)
+        }));
+
+    /**
+     * Makes `target` the block `circuit`, with a path for each of its ports:
+     * those it has kept, new ones beside the first.
+     */
+    function setBlock(target: ElementInfo, circuit: CircuitString) {
+        const count = circuit.type === 'touchstone' ? (circuit.ports ?? 1) - 1 : 0;
+        const kept = portSources(target).slice(0, count);
+        const position = pointSource(target.position, dimension);
+        const end = target.end ? pointSource(target.end, dimension) : pathEnd(details, position);
+        const ports = Array.from(
+            { length: count },
+            (_, k) =>
+                kept[k] ?? {
+                    position: besidePoint(details, position, k + 1),
+                    end: besidePoint(details, end ?? position, k + 1)
+                }
+        );
+        return patch(target.id, { circuit, ports });
+    }
+
+    /** Port `k` past the first with `change` made. */
+    function patchPort(target: ElementInfo, k: number, change: Partial<ElementPortString>) {
+        const ports = portSources(target);
+        ports[k] = { ...ports[k], ...change };
+        return patch(target.id, { ports });
+    }
 
     /** The RLC circuit with one part changed, `undefined` removing it. */
     function circuitWith(
@@ -224,7 +279,7 @@
     let pending = $state<number | null>(null);
 
     const shownKind = (target: ElementInfo): Kind =>
-        pending === target.id ? 'touchstone' : kindOf(target);
+        pending === target.id || heldForElement(target.id) ? 'touchstone' : kindOf(target);
 
     const kindLabels: Record<Kind, string> = {
         parallel: 'Parallel RLC',
@@ -235,7 +290,7 @@
     };
 
     const kindOf = (target: ElementInfo): Kind =>
-        pending === target.id
+        pending === target.id || heldForElement(target.id)
             ? 'touchstone'
             : target.circuit.type === 'rlc'
               ? target.circuit.topology
@@ -308,9 +363,14 @@
         </ul>
     {:else if kind === 'touchstone'}
         <p>
-            A one-port from a Touchstone file (.s1p, .y1p or .z1p, version 1 or 2.0): its S, Y or Z
-            at frequencies, fitted by vector fitting to an admittance Y = G + jωC + Σ r/(jω − p)
+            A block from a Touchstone file (.sNp, .yNp, .zNp or .ts, version 1 or 2.0): its S, Y or
+            Z at frequencies, fitted by vector fitting to an admittance Y = G + jωC + Σ R/(jω − p)
             that never gives energy.
+        </p>
+        <p>
+            In 3D a file of 2 to 8 ports makes a multiport block, a path per port; a file of more
+            ports than wanted keeps some, the rest taken as matched. A job's S-parameters come in
+            the same way, by Use as a block in its results.
         </p>
         <ul>
             <li>
@@ -345,6 +405,9 @@
 {#snippet form()}
     {#if element}
         {@const target = element}
+        {@const names =
+            target.circuit.type === 'touchstone' ? (target.circuit.port_names ?? []) : []}
+        {@const multiport = (target.ports?.length ?? 0) > 0}
         <div class="grid max-w-2xl gap-5 p-5">
             <div class="flex flex-wrap items-end gap-3">
                 <div class="flex min-w-48 flex-1 flex-col gap-1">
@@ -374,7 +437,11 @@
                                 return;
                             }
                             pending = null;
-                            attempt(() => patch(target.id, { circuit: asKind(target, kind) }));
+                            // Only a multiport block has ports past the first.
+                            const ports = target.ports?.length ? { ports: [] } : {};
+                            attempt(() =>
+                                patch(target.id, { circuit: asKind(target, kind), ...ports })
+                            );
                         }}>
                         <option value="parallel">Parallel RLC</option>
                         <option value="series">Series RLC</option>
@@ -392,7 +459,9 @@
             {/if}
             <section class="grid gap-2">
                 <div class="flex items-center gap-1.5">
-                    <h3 class="font-semibold">Position</h3>
+                    <h3 class="font-semibold">
+                        {multiport ? `Port 1${names[0] ? ` · ${names[0]}` : ''}` : 'Position'}
+                    </h3>
                     {#if dimension === 'one'}
                         <Help title="Position">
                             <p>Constant, and strictly inside the domain.</p>
@@ -414,20 +483,40 @@
                     gap={target.gap}
                     commitPlacing={(placing) => patch(target.id, placing)} />
             </section>
-            {#if pending === target.id || target.circuit.type === 'touchstone'}
+            {#each target.ports ?? [] as port, k (k)}
+                <section class="grid gap-2">
+                    <h3 class="font-semibold">
+                        Port {k + 2}{names[k + 1] ? ` · ${names[k + 1]}` : ''}
+                    </h3>
+                    <Placement
+                        {dimension}
+                        unit={units.length}
+                        position={port.position}
+                        end={port.end}
+                        commitPosition={(position) => patchPort(target, k, { position })}
+                        commitEnd={async (end) => {
+                            if (end) await patchPort(target, k, { end });
+                        }} />
+                </section>
+            {/each}
+            {#if pending === target.id || heldForElement(target.id) || target.circuit.type === 'touchstone'}
                 {@const block = target.circuit.type === 'touchstone' ? target.circuit : null}
                 {@const fit = store.model?.elements.find(
                     (entry) => entry.id === target.id
                 )?.block_fit}
                 <TouchstoneFields
+                    projectId={store.id}
+                    {dimension}
                     {block}
                     {frequency}
                     fit={store.dirty ? null : fit}
                     fitNote="The fit shows once the model is updated."
                     waiting="The element stays as it is until a file is loaded."
+                    held={heldForElement(target.id)}
                     commit={(circuit) =>
                         attempt(async () => {
-                            await patch(target.id, { circuit });
+                            await setBlock(target, circuit);
+                            holdForElement(target.id, null);
                             pending = null;
                         })} />
             {:else if target.circuit.type === 'netlist'}

@@ -30,11 +30,11 @@ pub fn router() -> OpenApiRouter<AppState> {
         some of the file's ports, from 1, in the block's order, the others left matched. \
         `notes` say what the reading changed and what may mislead: a renormalization, \
         ports left out, a higher mode kept as a lumped port, a run that ended before its \
-        energy decayed, a fit over its error limit. A 1D or 2D project takes one-port \
-        blocks only.",
+        energy decayed, a fit over its error limit, more than one port for a 1D or 2D \
+        project, which takes one-port blocks only.",
     responses(
         (status = OK, body = BlockRead, description = "The block and its fit"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "A file that doesn't read, terminals the file lacks, no passive fit, or more than one port in a 1D or 2D project"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "A file that doesn't read, terminals the file lacks, or no passive fit"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]

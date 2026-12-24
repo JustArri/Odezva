@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { boxRegion, middlePoint, pointSource, pointText, regionText } from './points';
+import { besidePoint, boxRegion, middlePoint, pointSource, pointText, regionText } from './points';
 import type { Dimension, ExprInfo, ProjectDetails } from '$lib/generated/editor/models';
 
 const v = (value: number): ExprInfo => ({
@@ -37,4 +37,15 @@ test('without objects, new points sit at 0 and regions span 0 to 1', () => {
         expect(Object.values(region.min)).toEqual(axes.map(() => '0'));
         expect(Object.values(region.max)).toEqual(axes.map(() => '1'));
     }
+});
+
+test('a new port starts a millimeter along x per port beside the first', () => {
+    const details = { units: { length: 'mm' } } as unknown as ProjectDetails;
+    expect(besidePoint(details, { x: '2', y: '0', z: '5' }, 2)).toEqual({
+        x: '2 + 2',
+        y: '0',
+        z: '5'
+    });
+    const microns = { units: { length: 'um' } } as unknown as ProjectDetails;
+    expect(besidePoint(microns, { y: '0' }, 1)).toEqual({ x: '1000', y: '0' });
 });

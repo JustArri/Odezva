@@ -166,3 +166,12 @@ export function regionText(
     }
     return `${pointText(region.min, dimension)} to ${pointText(region.max, dimension)}`;
 }
+
+/**
+ * A copy of `point` moved `k` millimeters along x, as a new port's path
+ * starts beside the one before.
+ */
+export function besidePoint(details: ProjectDetails, point: PointString, k: number): PointString {
+    const step = format((k * 1e-3) / lengthScale[details.units.length]);
+    return { ...point, x: point.x ? `${point.x} + ${step}` : step };
+}
