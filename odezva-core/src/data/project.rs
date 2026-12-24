@@ -2836,7 +2836,7 @@ impl Project {
     pub fn surface_view(
         &self,
         id: NodeId,
-    ) -> Result<crate::data::edge_bevels::BevelView, ProjectError> {
+    ) -> Result<crate::data::edge_bevels::SurfaceView, ProjectError> {
         use crate::data::model::{Body, IssueTarget};
 
         let node = self
@@ -2844,10 +2844,17 @@ impl Project {
             .geometry
             .get(id)
             .ok_or(ProjectError::NodeNotFound(id))?;
+        let nodes = &self.definition.geometry;
         let beveled = matches!(node.kind(), NodeKind::Boolean { bevels, .. } if !bevels.is_empty());
-        if !beveled && !node.kind().wraps() {
+        let holds_wraps = matches!(node.kind(), NodeKind::Boolean { .. })
+            && nodes.ids().into_iter().any(|inner| {
+                nodes.get(inner).is_some_and(|inner| inner.kind().wraps())
+                    && nodes.ancestors(Some(inner)).contains(&id)
+            });
+        if !beveled && !holds_wraps && !node.kind().wraps() {
             return Err(ProjectError::InvalidNode(
-                "only a boolean with bevels, an offset or a shell has a surface the server makes"
+                "only an offset, a shell, or a boolean with bevels or either in it has a \
+                 surface the server makes"
                     .into(),
             ));
         }
@@ -2879,7 +2886,11 @@ impl Project {
         // Each copy, when it is in copy nodes.
         let mut bodies = Vec::new();
         for object in &model.geometry {
-            find(&object.body, id, &mut bodies);
+            if beveled || node.kind().wraps() {
+                find(&object.body, id, &mut bodies);
+            } else if object.id == id {
+                bodies.push(&object.body);
+            }
         }
         if bodies.is_empty() {
             return Err(ProjectError::InvalidNode(match issues.first() {
@@ -2892,7 +2903,7 @@ impl Project {
         }
         let outlines = bodies
             .iter()
-            .map(|body| body.outline(Dimension::Three))
+            .map(|body| body.outline(self.definition.domain.dimension()))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| {
                 ProjectError::InvalidNode("a field of it has no constant value yet".into())
@@ -8320,6 +8331,52 @@ mod tests {
         assert!(!contains(tube, 20.0, 0.0, 0.2));
         assert!(contains(tube, 20.0, 0.0, 4.8));
 
+        // Patched: the guide closed at its start, the offset grown more.
+        project
+            .update_node(
+                guide,
+                NodePatch {
+                    open: Some(vec!["z_max".into()]),
+                    side: Some(ShellSide::Out),
+                    ..NodePatch::default()
+                },
+            )
+            .unwrap();
+        project
+            .update_node(
+                grown,
+                NodePatch {
+                    distance: Some("1.5".into()),
+                    ..NodePatch::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            project
+                .update_node(
+                    grown,
+                    NodePatch {
+                        side: Some(ShellSide::In),
+                        ..NodePatch::default()
+                    },
+                )
+                .is_err()
+        );
+        let patched = project.update_model().clone();
+        let inside = |id: NodeId, x: Real, y: Real, z: Real| {
+            let object = patched
+                .geometry
+                .iter()
+                .find(|object| object.id == id)
+                .unwrap();
+            object
+                .outline(Dimension::Three)
+                .unwrap()
+                .contains(&Point::new(Some(x * mm), Some(y * mm), Some(z * mm)))
+        };
+        assert!(inside(guide, 11.0, 0.5, -0.25));
+        assert!(inside(grown, 5.4, 1.0, 0.5));
+
         // Their features are the child's, moved out with the surface.
         let at = |project: &Project, id: NodeId, name: &str| {
             let anchor = project
@@ -8332,7 +8389,7 @@ mod tests {
         };
         assert_eq!(
             at(&project, grown, "z_max"),
-            (Some(2.0), Some(1.0), Some(2.0))
+            (Some(2.0), Some(1.0), Some(2.5))
         );
         assert_eq!(
             at(&project, guide, "x_max"),
@@ -8365,7 +8422,10 @@ mod tests {
                 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
             })
             .sum();
-        let exact = 28.0 + 28.0 * std::f64::consts::FRAC_PI_2 + 4.0 * std::f64::consts::PI;
+        // Grown by 1.5 now.
+        let exact = 28.0
+            + 28.0 * std::f64::consts::FRAC_PI_2 * 1.5
+            + 4.0 * std::f64::consts::PI * 1.5 * 1.5;
         assert!(
             (area - exact).abs() < 0.03 * exact,
             "{area} against {exact}"

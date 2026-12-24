@@ -9,7 +9,7 @@ import type {
     TransformExprInfo,
     VertexExprInfo
 } from '$lib/generated/editor/models';
-import type { BooleanInfo, ObjectInfo } from '$lib/nodes';
+import { wrapReach, type BooleanInfo, type ObjectInfo, type WrapInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
 import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
 import { isPlaced, nodeHolders } from '$lib/transform';
@@ -406,11 +406,11 @@ export type Placed = {
 /** A boolean's operands placed, as its body combines them. */
 export type SolidTree =
     | { kind: 'solid'; placed: Placed }
-    | { kind: 'boolean'; operation: Operation; operands: SolidTree[] };
+    | { kind: 'boolean'; operation: Operation; operands: SolidTree[]; grow?: number };
 
 /** What the model fills in 3D: an object, or a boolean's tree. */
 export type PlacedBody = {
-    node: ObjectInfo | BooleanInfo;
+    node: ObjectInfo | BooleanInfo | WrapInfo;
     material: number | null;
     tree: SolidTree;
 };
@@ -446,7 +446,8 @@ export function placedBodies(
             return {
                 kind: 'boolean',
                 operation: inner.operation,
-                operands: operands as SolidTree[]
+                operands: operands as SolidTree[],
+                grow: wrapReach(inner.node)
             };
         };
         const built = tree(body);
@@ -477,12 +478,17 @@ function treeBounds(tree: SolidTree): Box3 | null {
     const boxes = tree.operands.map(treeBounds);
     if (boxes.some((box) => !box)) return null;
     const all = boxes as Box3[];
-    if (tree.operation === 'subtract') return all[0];
+    const by = tree.grow ?? 0;
+    const grown = (box: Box3): Box3 => ({
+        min: box.min.map((v) => v - by) as Vec3,
+        max: box.max.map((v) => v + by) as Vec3
+    });
+    if (tree.operation === 'subtract') return grown(all[0]);
     const pick = tree.operation === 'union' ? [Math.min, Math.max] : [Math.max, Math.min];
-    return {
+    return grown({
         min: [0, 1, 2].map((i) => pick[0](...all.map((b) => b.min[i]))) as Vec3,
         max: [0, 1, 2].map((i) => pick[1](...all.map((b) => b.max[i]))) as Vec3
-    };
+    });
 }
 
 /**

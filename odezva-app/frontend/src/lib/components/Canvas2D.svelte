@@ -9,6 +9,8 @@
     import { drawn } from '$lib/stretches';
     import { page } from '$app/state';
     import { untrack } from 'svelte';
+    import { loadSurfaces } from '$lib/surfaces.svelte';
+    import { serverSurface } from '$lib/surfaces';
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
@@ -32,7 +34,9 @@
         holdersOf,
         objectOf,
         operationLabels,
+        kindLabels,
         type BooleanInfo,
+        type WrapInfo,
         type HolderInfo,
         type ObjectInfo
     } from '$lib/nodes';
@@ -152,6 +156,11 @@
     const patchStyle = { fine: '', coarse: 'fill-warn/25', poor: 'fill-danger/30' };
 
     // ---- The view: a center in project units and pixels per unit, z up.
+
+    $effect(() => {
+        void [details.geometry, details.parameters];
+        untrack(() => loadSurfaces(details));
+    });
 
     let view = $state(untrack(() => views.get(store.id)) ?? null);
     /** Until the view is panned or zoomed, it follows the canvas size. */
@@ -384,9 +393,11 @@
         key: string;
         id: number;
         name: string;
-        node: BooleanInfo;
+        node: BooleanInfo | WrapInfo;
         body: Body;
         mask: Mask | null;
+        /** The boundary the server makes, as a path, in place of the masks. */
+        loops: string | null;
         /** Where its masks paint, in the drawing's units, z negated. */
         region: { x: number; y: number; width: number; height: number } | null;
         /** Its operands' outlines. */
@@ -435,6 +446,17 @@
                 });
             }
             const mask = maskOf(body, `boolean-${node.id}`, { n: 0 });
+            const server = serverSurface(details, node);
+            const loops = server?.loops?.length
+                ? server.loops
+                      .map((points) => {
+                          const pairs: string[] = [];
+                          for (let k = 0; k + 1 < points.length; k += 2)
+                              pairs.push(`${points[k]},${-points[k + 1]}`);
+                          return `M${pairs.join('L')}Z`;
+                      })
+                      .join('')
+                : null;
             const leaves = bodyCopies(body).flatMap((leaf) => {
                 const form = outline(leaf.object.shape);
                 const world = leafWorld(leaf);
@@ -465,6 +487,7 @@
                     node,
                     body,
                     mask,
+                    loops,
                     region,
                     outlines: leaves.map(({ form, world }) => ({
                         path: outlineEdges(form) ?? outlinePath(form),
@@ -1518,19 +1541,31 @@
                             class={chosen(object.id) ? 'stroke-accent' : 'stroke-line-strong'}
                             stroke-width={chosen(object.id) ? 2 : 1} />
                     {/if}
-                {:else if drawn.kind === 'boolean' && drawn.mask && drawn.region}
+                {:else if drawn.kind === 'boolean' && (drawn.loops || (drawn.mask && drawn.region))}
                     {@const selected = chosen(drawn.id)}
-                    <defs>{@render maskDefs(drawn.mask, drawn.region)}</defs>
+                    {#if !drawn.loops && drawn.mask && drawn.region}
+                        <defs>{@render maskDefs(drawn.mask, drawn.region)}</defs>
+                    {/if}
                     <g
                         role="button"
                         tabindex="-1"
-                        aria-label="Boolean {drawn.name}"
+                        aria-label="{kindLabels[drawn.node.kind]} {drawn.name}"
                         pointer-events={passes(drawn.id) ? 'none' : undefined}
                         class={['outline-none', inGeometry ? 'cursor-move' : 'cursor-pointer']}
                         onpointerdown={(event) => pressBoolean(event, drawn)}>
-                        {@render paint(drawn.mask, drawn.region, cssColor(drawn.fill, 0.8))}
+                        {#if drawn.loops}
+                            <path
+                                d={drawn.loops}
+                                fill={cssColor(drawn.fill, 0.8)}
+                                fill-rule="evenodd"
+                                vector-effect="non-scaling-stroke"
+                                class={selected ? 'stroke-accent' : 'stroke-line-strong'}
+                                stroke-width={selected ? 2 : 1} />
+                        {:else if drawn.mask && drawn.region}
+                            {@render paint(drawn.mask, drawn.region, cssColor(drawn.fill, 0.8))}
+                        {/if}
                         <title>
-                            {`${drawn.name} · ${operationLabels[drawn.node.operation].toLowerCase()} · ${drawn.fill?.name ?? '?'}`}
+                            {`${drawn.name} · ${(drawn.node.kind === 'boolean' ? operationLabels[drawn.node.operation] : kindLabels[drawn.node.kind]).toLowerCase()} · ${drawn.fill?.name ?? '?'}`}
                         </title>
                     </g>
                     <!-- Its operands' outlines, faint: where it was cut or joined. -->

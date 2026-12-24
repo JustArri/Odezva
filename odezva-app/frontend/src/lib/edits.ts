@@ -153,6 +153,22 @@ function nodeFields(info: NodeInfo): NodeInput {
                 material: info.material ?? null,
                 operation: info.operation
             };
+        case 'offset':
+            return {
+                ...common,
+                kind: 'offset',
+                material: info.material ?? null,
+                distance: info.distance.expression
+            };
+        case 'shell':
+            return {
+                ...common,
+                kind: 'shell',
+                material: info.material ?? null,
+                thickness: info.thickness.expression,
+                side: info.side,
+                open: [...(info.open ?? [])]
+            };
         case 'extrude':
             return {
                 ...common,

@@ -301,6 +301,46 @@ export async function wrapInCopies(
 }
 
 /**
+ * Puts a node in a new offset or shell at its place, which takes its
+ * material: an offset growing it by a tenth of its smallest size, a shell
+ * of that thickness inside it.
+ */
+export async function wrapIn(
+    project: Target,
+    details: ProjectDetails,
+    id: number,
+    kind: 'offset' | 'shell'
+): Promise<number | null> {
+    const node = nodeOf(details, id);
+    if (!node) return null;
+    const parent = node.parent ?? null;
+    const box = nodesBox(details, [id]);
+    const sizes = box
+        ? [0, 1, 2].map((i) => box.max[i] - box.min[i]).filter((size) => size > 0)
+        : [];
+    const size = formatNumber(sizes.length ? Math.min(...sizes) / 10 : 1);
+    const operand = isOperand(details, node);
+    const material = operand ? null : (materialOf(node) ?? defaultMaterial(details));
+    const common = { name: freshName(kind, children(details, parent)), parent, index: node.index };
+    const input: NodeInput =
+        kind === 'offset'
+            ? { ...common, kind, material, distance: size }
+            : { ...common, kind, material, thickness: size, side: 'in' };
+    return grouped(
+        project.id,
+        `put '${node.name}' in a${kind === 'offset' ? 'n' : ''} ${kind}`,
+        async () => {
+            const wrapper = await nodes.create(project, input);
+            await nodes.update(project, id, {
+                parent: wrapper,
+                ...(materialOf(node) != null ? { material: null } : {})
+            });
+            return wrapper;
+        }
+    );
+}
+
+/**
  * Puts a sheet in a new extrude or revolve at its place, as its profile:
  * the sheet gives up its material and thickness to it. An extrude rises
  * 10 along the sheet's axis; a revolve turns a full turn about its plane's

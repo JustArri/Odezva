@@ -1039,8 +1039,14 @@ pub struct NodePatch {
     pub at: Option<String>,
     /// A sheet's.
     pub profile: Option<Shape<String>>,
-    /// A sheet's, or a board layer's in place of its file's; `null`
-    /// clears it.
+    /// An offset's.
+    pub distance: Option<String>,
+    /// A shell's.
+    pub side: Option<ShellSide>,
+    /// A shell's; replaces them all.
+    pub open: Option<Vec<String>>,
+    /// A sheet's, a shell's, or a board layer's in place of its file's;
+    /// `null` clears a sheet's or a board layer's.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub thickness: Option<Option<String>>,
@@ -2046,6 +2052,8 @@ impl Nodes {
                     "boolean",
                     "extrude",
                     "revolve",
+                    "offset",
+                    "shell",
                     "sheet",
                     "wire",
                     "mesh",
@@ -2062,6 +2070,9 @@ impl Nodes {
                 &["mirror", "polar", "symmetric", "revolve", "sheet"],
             ),
             (patch.height.is_some(), "height", &["extrude"]),
+            (patch.distance.is_some(), "distance", &["offset"]),
+            (patch.side.is_some(), "side", &["shell"]),
+            (patch.open.is_some(), "open", &["shell"]),
             (patch.taper.is_some(), "taper", &["extrude"]),
             (patch.start_angle.is_some(), "start_angle", &["revolve"]),
             (patch.end_angle.is_some(), "end_angle", &["revolve"]),
@@ -2070,7 +2081,7 @@ impl Nodes {
             (
                 patch.thickness.is_some(),
                 "thickness",
-                &["sheet", "board_layer"],
+                &["sheet", "shell", "board_layer"],
             ),
             (patch.path.is_some(), "path", &["wire"]),
             (patch.radius.is_some(), "radius", &["wire"]),
@@ -2109,6 +2120,9 @@ impl Nodes {
         {
             return refuse("empty material: it fills one");
         }
+        if node.kind.wraps() && patch.thickness == Some(None) {
+            return refuse("empty thickness: a shell's wall has one");
+        }
         let copying = (node.kind.copies()
             || conductor
             || matches!(
@@ -2116,6 +2130,7 @@ impl Nodes {
                 NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
             )
             || node.kind.sweeps()
+            || node.kind.wraps()
             || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {
             let mut source: NodeKind<String> =
@@ -2250,6 +2265,33 @@ impl Nodes {
                     }
                     if let Some(new) = patch.end_angle.clone() {
                         *end_angle = new;
+                    }
+                }
+                NodeKind::Offset { material, distance } => {
+                    if let Some(new) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.distance.clone() {
+                        *distance = new;
+                    }
+                }
+                NodeKind::Shell {
+                    material,
+                    thickness,
+                    side,
+                    open,
+                } => {
+                    if let Some(new) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(Some(new)) = patch.thickness.clone() {
+                        *thickness = new;
+                    }
+                    if let Some(new) = patch.side {
+                        *side = new;
+                    }
+                    if let Some(new) = patch.open.clone() {
+                        *open = new;
                     }
                 }
                 NodeKind::Mesh {

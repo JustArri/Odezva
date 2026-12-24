@@ -898,7 +898,7 @@ impl Outline {
 const MAX_CELLS: usize = 160;
 
 impl Outline {
-    /// A 3D offset's or shell's surface as triangles about `step` across,
+    /// A 3D outline's surface as triangles about `step` across,
     /// found on a grid by marching tetrahedra, each corner placed on the
     /// surface by bisection; empty in 2D and 1D.
     pub(crate) fn level_facets(&self, step: Real) -> Vec<crate::data::facets::Facet> {
@@ -1029,6 +1029,137 @@ impl Outline {
             }
         }
         facets
+    }
+}
+
+impl Outline {
+    /// A 2D outline's boundary as closed loops of (x, z) points
+    /// about `step` apart, found on a grid by marching squares, each point
+    /// placed on the boundary by bisection; empty in 3D and 1D.
+    pub(crate) fn level_loops(&self, step: Real) -> Vec<Vec<[Real; 2]>> {
+        let bounds = self.bounds();
+        let (Some(x0), None, Some(z0), Some(x1), Some(z1)) = (
+            bounds.min.x,
+            bounds.min.y,
+            bounds.min.z,
+            bounds.max.x,
+            bounds.max.z,
+        ) else {
+            return Vec::new();
+        };
+        let size = (x1 - x0).max(z1 - z0);
+        if !(size > 0.0) || !size.is_finite() {
+            return Vec::new();
+        }
+        let step = step.max(size / (4 * MAX_CELLS) as Real);
+        let n = [
+            ((x1 - x0) / step).ceil() as usize + 2,
+            ((z1 - z0) / step).ceil() as usize + 2,
+        ];
+        let at = |i: usize, j: usize| [x0 - step + i as Real * step, z0 - step + j as Real * step];
+        let inside_at = |q: [Real; 2]| self.contains(&Point::xz(q[0], q[1]));
+        let mut inside = vec![false; (n[0] + 1) * (n[1] + 1)];
+        for i in 0..=n[0] {
+            for j in 0..=n[1] {
+                inside[i * (n[1] + 1) + j] = inside_at(at(i, j));
+            }
+        }
+        let flag = |i: usize, j: usize| inside[i * (n[1] + 1) + j];
+        // A grid edge by its lower corner and direction: 0 along x, 1
+        // along z.
+        type Edge = (usize, usize, u8);
+        let ends = |(i, j, d): Edge| {
+            if d == 0 {
+                ((i, j), (i + 1, j))
+            } else {
+                ((i, j), (i, j + 1))
+            }
+        };
+        let mut segments: Vec<[Edge; 2]> = Vec::new();
+        for i in 0..n[0] {
+            for j in 0..n[1] {
+                // Corners counterclockwise from the lower left, and the
+                // edges between them: bottom, right, top, left.
+                let corners = [
+                    flag(i, j),
+                    flag(i + 1, j),
+                    flag(i + 1, j + 1),
+                    flag(i, j + 1),
+                ];
+                let edges: [Edge; 4] = [(i, j, 0), (i + 1, j, 1), (i, j + 1, 0), (i, j, 1)];
+                let crossed: Vec<usize> = (0..4)
+                    .filter(|&e| corners[e] != corners[(e + 1) % 4])
+                    .collect();
+                match crossed.len() {
+                    2 => segments.push([edges[crossed[0]], edges[crossed[1]]]),
+                    4 => {
+                        // A saddle: the center decides which corners join.
+                        let c = at(i, j);
+                        let center = inside_at([c[0] + step / 2.0, c[1] + step / 2.0]);
+                        if center == corners[0] {
+                            segments.push([edges[0], edges[1]]);
+                            segments.push([edges[2], edges[3]]);
+                        } else {
+                            segments.push([edges[3], edges[0]]);
+                            segments.push([edges[1], edges[2]]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut by_edge: std::collections::HashMap<Edge, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (k, segment) in segments.iter().enumerate() {
+            for edge in segment {
+                by_edge.entry(*edge).or_default().push(k);
+            }
+        }
+        let point = |edge: Edge| -> [Real; 2] {
+            let ((ai, aj), (bi, bj)) = ends(edge);
+            let (mut a, mut b) = (at(ai, aj), at(bi, bj));
+            if !flag(ai, aj) {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let (mut t0, mut t1) = (0.0, 1.0);
+            for _ in 0..16 {
+                let t = 0.5 * (t0 + t1);
+                if inside_at([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]) {
+                    t0 = t;
+                } else {
+                    t1 = t;
+                }
+            }
+            let t = 0.5 * (t0 + t1);
+            [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+        };
+        let mut used = vec![false; segments.len()];
+        let mut loops = Vec::new();
+        for start in 0..segments.len() {
+            if used[start] {
+                continue;
+            }
+            used[start] = true;
+            let first = segments[start][0];
+            let mut edge = segments[start][1];
+            let mut points = vec![point(first)];
+            while edge != first {
+                points.push(point(edge));
+                let Some(&next) = by_edge[&edge].iter().find(|&&k| !used[k]) else {
+                    break;
+                };
+                used[next] = true;
+                edge = if segments[next][0] == edge {
+                    segments[next][1]
+                } else {
+                    segments[next][0]
+                };
+            }
+            if points.len() >= 3 {
+                loops.push(points);
+            }
+        }
+        loops
     }
 }
 
@@ -1357,5 +1488,48 @@ mod tests {
         assert!(shrunk.contains(&Point::xz(0.5, 0.5)));
         assert!(!shrunk.contains(&Point::xz(0.4, 1.0)));
         assert!(!shrunk.is_empty_offset());
+    }
+
+    #[test]
+    fn a_grown_square_has_one_loop_round_at_its_corners() {
+        let square = Outline::new(
+            &Shape::Box {
+                min: Point::xz(0.0, 0.0),
+                max: Point::xz(2.0, 2.0),
+                bevels: Vec::new(),
+            },
+            Dimension::Two,
+        )
+        .unwrap();
+        let grown = Outline::Offset {
+            inner: Box::new(square.clone()),
+            distance: 0.5,
+        };
+        let loops = grown.level_loops(0.02);
+        assert_eq!(loops.len(), 1);
+        let area = |points: &[[Real; 2]]| {
+            (0..points.len())
+                .map(|k| {
+                    let (a, b) = (points[k], points[(k + 1) % points.len()]);
+                    a[0] * b[1] - b[0] * a[1]
+                })
+                .sum::<Real>()
+                .abs()
+                / 2.0
+        };
+        let exact = 4.0 + 4.0 * 2.0 * 0.5 + std::f64::consts::PI * 0.25;
+        assert!(
+            (area(&loops[0]) - exact).abs() < 0.01 * exact,
+            "{}",
+            area(&loops[0])
+        );
+        // A wall makes two loops, its outside and its inside.
+        let wall = Outline::Shell {
+            inner: Box::new(square),
+            out: 0.0,
+            into: 0.5,
+            open: Vec::new(),
+        };
+        assert_eq!(wall.level_loops(0.02).len(), 2);
     }
 }
