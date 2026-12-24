@@ -132,19 +132,28 @@ board "lna match"                    no source: drawn here
 ### Widths from impedance
 
 Expression functions give a line's width for an impedance, and its
-impedance for a width. They are closed-form, as KiCad's calculator is:
+impedance for a width. They are closed-form, as KiCad's calculator is,
+one pair per kind of line:
 
-| Function | Line |
-|---|---|
-| `microstrip_w(z0, h, er, t?)`, `microstrip_z(w, h, er, t?)` | Hammerstad–Jensen, with thickness |
-| `cpwg_w(z0, gap, h, er, t?)`, `cpwg_z(…)` | grounded coplanar waveguide, by conformal mapping |
-| `stripline_w(z0, b, er, t?)`, `stripline_z(…)` | centered stripline, Cohn |
-| `eps_eff_microstrip(w, h, er)` | for lengths in degrees: `lambda_g = c0 / (f √εeff)` |
+| Line | Functions | Model |
+|---|---|---|
+| Microstrip | `microstrip_w(z0, h, er, t?)`, `microstrip_z(w, h, er, t?)` | Hammerstad–Jensen, with thickness |
+| Coplanar waveguide (CPW), no ground below | `cpw_w(z0, gap, h, er, t?)`, `cpw_z(w, gap, h, er, t?)` | conformal mapping on a substrate of finite height |
+| Grounded CPW (CPWG) | `cpwg_w(z0, gap, h, er, t?)`, `cpwg_z(…)` | conformal mapping with the ground below |
+| Stripline, centered | `stripline_w(z0, b, er, t?)`, `stripline_z(…)` | Cohn, with thickness |
+| Stripline, offset | `stripline_offset_w(z0, h1, h2, er, t?)`, `…_z(…)` | Wheeler's parallel-plate split |
+| Edge-coupled microstrip | `coupled_microstrip_w(z_diff, s, h, er, t?)`, `…_z_odd`, `…_z_even` | Kirschning–Jansen |
+| Edge-coupled stripline | `coupled_stripline_w(z_diff, s, b, er, t?)`, `…_z_odd`, `…_z_even` | Cohn |
+| Any of them | `eps_eff_microstrip(w, h, er)`, `eps_eff_cpw(…)`, `eps_eff_cpwg(…)` | for lengths in degrees: `lambda_g = c0 / (f √εeff)` |
 
 They are functions like any others, so a width can follow `pcb_h` while
 a sweep or the optimizer changes the substrate. The run then says what
 the line really is. In the GUI a width field gets a **From impedance…**
-helper that writes the expression from the layer below.
+helper: pick the kind of line, and it writes the expression from the
+layers around it. For CPW and CPWG it writes the gap too, as the
+clearance of the ground zone beside the line (phase 2), and for a
+CPWG it offers a via fence along it. A coupled pair is two paths at the
+spacing `s`, the second anchored beside the first.
 
 ### Ports on a drawn board
 
@@ -230,13 +239,16 @@ imported back here sees the same nets.
 
 1. **Drawn boards**: a board without a source; layers, nets, `copper`,
    `via` and parts with built-in chip footprints, anchors on ends and
-   pads, the impedance functions. API and tree forms. Tests: a drawn
+   pads, the impedance functions for every kind of line. API and tree
+   forms. Tests: a drawn
    microstrip line matched to a port, its S11 low and its impedance by
    TDR near `microstrip_z`; a drawn board and the same board written as
    a `.kicad_pcb` and imported give the same model.
 2. **Zones and fences**: fills with clearance, thermal spokes and
-   `min_width`; `via_fence`. Tests: a grounded CPW drawn with a zone and
-   a fence, against `cpwg_z`; a thermal connection's spokes.
+   `min_width`; `via_fence`. Tests: a CPW and a grounded CPW drawn with
+   zones (the CPWG with a fence) against `cpw_z` and `cpwg_z`; an
+   edge-coupled pair's odd and even impedances; a thermal connection's
+   spokes.
 3. **The layout view** in the GUI: layers, tools, snapping to anchors,
    open ends flagged.
 4. **Footprints from files**: `.kicad_mod` read into the project, its
