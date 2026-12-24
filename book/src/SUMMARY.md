@@ -94,6 +94,7 @@
 - [Tables, interp and spline (proposal)](design/tables.md)
 - [Anchors as frames (proposal)](design/anchor-frames.md)
 - [Shell and offset (proposal)](design/shell-offset.md)
+- [Tube and loft (proposal)](design/tube-loft.md)
 - [A board as a node tree](design/board-tree.md)
 - [Loads in the geometry tree (proposal)](design/loads-in-tree.md)
 - [2D FDTD](design/fdtd-2d.md)

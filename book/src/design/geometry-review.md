@@ -77,12 +77,12 @@ anchors that become frames.
    Also an etch bias (dilation) for optimization over manufacturing.
    *Replaces* `inner_radius` and `inner_end_radius` on cylinders and
    cones: a tube is a shelled cylinder open at both ends.
-6. **Loft** over two or more sheets on one axis at rising `at`, equal
+6. **Loft** ([proposal](tube-loft.md)) over two or more sheets on one axis at rising `at`, equal
    point counts, ruled between them, optional twist. Exact by
    interpolating the profile at the point's height. Extrude stays (one
    sheet, and its taper is an etch angle, not a scaling); no `scale` on
    extrude, since a loft is the one way to scale.
-7. **Tube**: a solid along a 3D point list (through-arcs, `$u`
+7. **Tube** ([proposal](tube-loft.md)): a solid along a 3D point list (through-arcs, `$u`
    stretches) of a radius, the 3D counterpart of the 2D path; exact as
    distance to segments and arcs. Thick wires and helices go here; the
    thin-wire "make it a cylinder" error points to it. A general sweep of
