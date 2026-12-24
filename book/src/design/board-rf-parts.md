@@ -1,6 +1,9 @@
 # A board's RF parts: values as parameters
 
-*Proposal, accepted 2026-12-24.* Step 1 of [a board's RF parts](roadmap.md) on the
+*Proposal, accepted and built 2026-12-24*; the
+[KiCad boards](../project/geometry.md#kicad-boards) section documents it
+as built. One addition: a re-import without `parameters` gives a new
+part a parameter when the board's other parts have them. Step 1 of [a board's RF parts](roadmap.md) on the
 roadmap: a board's resistors, inductors and capacitors keep their values
 in `pcb_` parameters, so a sweep or the optimizer can retune a matching
 network, and a re-import keeps what was set on each part rather than
