@@ -213,6 +213,9 @@ pub struct BoardParameters {
     /// Each new dielectric material's εr and tan δ: `pcb_er_<material>`,
     /// `pcb_tand_<material>`.
     pub dielectric: bool,
+    /// Each two-pad resistor's, inductor's and capacitor's value:
+    /// `pcb_<reference>`.
+    pub parts: bool,
 }
 
 /// A board node's new file, its settings kept.
@@ -538,6 +541,17 @@ pub fn components(board: &kicad::Board) -> (Vec<Component>, Vec<String>) {
             .filter(|number| !number.is_empty())
             .collect();
         let Some((kind, value)) = kicad::component(footprint) else {
+            if let Some((kind, text)) = kicad::unread_component(footprint) {
+                notes.push(format!(
+                    "{}: value '{text}' doesn't read as a{}: left out",
+                    footprint.reference,
+                    match kind {
+                        'R' => " resistance",
+                        'L' => "n inductance",
+                        _ => " capacitance",
+                    }
+                ));
+            }
             continue;
         };
         if numbers.len() != 2 || numbers[0] == numbers[1] {

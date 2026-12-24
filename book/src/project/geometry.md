@@ -658,7 +658,8 @@ any node: disable, hide, tag, leave out of a setup.
 ```
 POST /api/projects/{id}/geometry/boards
 { "name": "rf", "file_name": "rf.kicad_pcb", "content": "(kicad_pcb …)",
-  "parameters": { "thickness": true, "copper": true, "dielectric": true } }
+  "parameters": { "thickness": true, "copper": true, "dielectric": true,
+                  "parts": true } }
 ```
 
 ```
@@ -710,7 +711,11 @@ rf               board { source: "6f1c…" }
   - `copper`: each copper layer's thickness, `pcb_t_<layer>`
     (`pcb_t_f_cu`);
   - `dielectric`: each new dielectric material's εr and tan δ,
-    `pcb_er_<material>` and `pcb_tand_<material>` (`pcb_er_fr4`).
+    `pcb_er_<material>` and `pcb_tand_<material>` (`pcb_er_fr4`);
+  - `parts`: each part's value, `pcb_<reference>` (`pcb_c1`), in the
+    project's units of resistance, inductance or capacitance, which its
+    element's value names, so a sweep or the optimizer can retune a
+    matching network. A 0 Ω resistor gets none.
 
   A name taken already gets `_2` and on, so a second board's parameters
   are its own. A thickness goes in its layer node's `thickness`, in
@@ -731,22 +736,31 @@ rf               board { source: "6f1c…" }
   the tree shows it there, and disabling the part takes it out. Its kind and value come from its
   simulation fields (`Sim.Device`, `Sim.Params`), else its value
   (`10pF`, `2.2nH`, `4k7`) and reference (R, L, C). A 0 Ω resistor
-  becomes 1 mΩ; parts marked do-not-place are left out.
+  becomes 1 mΩ; parts marked do-not-place are left out. The notes name
+  each two-pad part left out and why, such as a value that doesn't read.
 - **Re-import**, `PUT …/geometry/{node}/board` with `file_name` and
   `content`, reads the new file and keeps its nodes by name: a layer,
   net or part still there keeps whether it is enabled, its tags, and a
   layer its material and thickness; new ones come enabled, gone ones go,
-  with a note. Its parts' elements are made again.
+  with a note.
   Both answer with notes on what the file had and the board left out.
   - A board parameter that still holds a plain number takes the new
     file's value; one you made an expression of keeps it, with a note.
     A layer whose thickness you gave an expression of your own keeps it.
+  - **A part keeps its element**, the one on its part node named by its
+    reference: its topology, other values, whether it is enabled and its
+    setups stay; its pads and value follow the file, the value as a
+    board parameter does. A part that changed kind gets a new element,
+    with a note, and a gone part's element goes. An element deleted by
+    hand comes back; to leave a part out, disable it, or mark it
+    do-not-place in KiCad.
   - With `parameters`, the board has those kinds from now on: those
     asked for are added where missing, the others removed, the board
     then taking the file's values. A removed parameter that something
     else uses stays, with a note. The GUI asks, its boxes checked as the
     board has them now; without `parameters`, nothing is added or
-    removed.
+    removed, and a new part gets a parameter when the board's others
+    have them.
 - A board node made with `createNode`, as undo makes it again, makes
   its children from its file as an import that asks for nothing.
 - `GET …/geometry/{node}/board` gives the board as the GUI draws it:
