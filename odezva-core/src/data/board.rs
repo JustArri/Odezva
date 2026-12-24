@@ -836,7 +836,7 @@ fn polyline(points: &[kicad::Vertex], closed: bool) -> Vec<[f64; 2]> {
     out
 }
 
-fn circle(center: [f64; 2], radius: f64) -> Vec<[f64; 2]> {
+pub(crate) fn circle(center: [f64; 2], radius: f64) -> Vec<[f64; 2]> {
     (0..32)
         .map(|k| {
             let t = std::f64::consts::TAU * k as f64 / 32.0;
@@ -846,7 +846,7 @@ fn circle(center: [f64; 2], radius: f64) -> Vec<[f64; 2]> {
 }
 
 /// A segment of `width` with round ends, as a loop.
-fn stadium(a: [f64; 2], b: [f64; 2], width: f64) -> Vec<[f64; 2]> {
+pub(crate) fn stadium(a: [f64; 2], b: [f64; 2], width: f64) -> Vec<[f64; 2]> {
     let r = width / 2.0;
     let length = (b[0] - a[0]).hypot(b[1] - a[1]);
     if length < 1e-12 {

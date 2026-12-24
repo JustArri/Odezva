@@ -619,12 +619,35 @@ impl ProjectDefinition {
         for material in kind.materials() {
             self.check_material(Some(material))?;
         }
-        if let NodeKind::Board { source, .. } = kind
-            && !self.boards.contains_key(source)
-        {
-            return Err(ProjectError::InvalidNode(format!(
-                "the project has no board file '{source}': import the board instead"
-            )));
+        match kind {
+            NodeKind::Board {
+                source: Some(source),
+                outline,
+            } => {
+                if outline.is_some() {
+                    return Err(ProjectError::InvalidNode(
+                        "a board has its file or an outline, not both: a KiCad board's \
+                         outline is its file's"
+                            .into(),
+                    ));
+                }
+                if !self.boards.contains_key(source) {
+                    return Err(ProjectError::InvalidNode(format!(
+                        "the project has no board file '{source}': import the board instead"
+                    )));
+                }
+            }
+            NodeKind::Board {
+                source: None,
+                outline: None,
+            } => {
+                return Err(ProjectError::InvalidNode(
+                    "a board needs `outline`, a plane shape in x and y, to be drawn here; \
+                     a KiCad board is imported"
+                        .into(),
+                ));
+            }
+            _ => {}
         }
         if let NodeKind::Mesh { source, .. } = kind
             && !self.meshes.contains_key(source)
@@ -733,7 +756,17 @@ impl ProjectDefinition {
             .geometry
             .get(id)
             .ok_or_else(|| format!("there is no node {id}"))?;
-        let NodeKind::Board { source } = node.kind() else {
+        let NodeKind::Board {
+            source: Some(source),
+            ..
+        } = node.kind()
+        else {
+            if crate::data::drawn_board::is_drawn(node.kind()) {
+                return Err(format!(
+                    "'{}' is a drawn board, with no file",
+                    self.geometry.path(id)
+                ));
+            }
             return Err(format!(
                 "'{}' is a {}, not a board",
                 self.geometry.path(id),
@@ -1156,7 +1189,9 @@ impl ProjectDefinition {
         let parts = self.board_child(id, board::PARTS, |kind| {
             matches!(kind, NodeKind::BoardParts)
         })?;
-        self.board_child(parts, reference, |kind| matches!(kind, NodeKind::BoardPart))
+        self.board_child(parts, reference, |kind| {
+            matches!(kind, NodeKind::BoardPart { .. })
+        })
     }
 
     /// The child of `parent` named `name` whose kind `is`.
@@ -1820,6 +1855,7 @@ impl ProjectDefinition {
                     NodeKind::BoardLayer {
                         material,
                         thickness,
+                        copper: is_copper,
                     },
                     Some(format!("{}{layer}", board::LAYER_TAG)),
                 )?,
@@ -1851,11 +1887,16 @@ impl ProjectDefinition {
             wanted.push(parts);
             let mut kept = Vec::new();
             for reference in &references {
-                let part = match self
-                    .board_child(parts, reference, |kind| matches!(kind, NodeKind::BoardPart))
-                {
+                let part = match self.board_child(parts, reference, |kind| {
+                    matches!(kind, NodeKind::BoardPart { .. })
+                }) {
                     Some(part) => part,
-                    None => self.board_node(parts, reference, NodeKind::BoardPart, None)?,
+                    None => self.board_node(
+                        parts,
+                        reference,
+                        NodeKind::BoardPart { footprint: None },
+                        None,
+                    )?,
                 };
                 kept.push(part);
             }
@@ -1946,8 +1987,77 @@ impl ProjectDefinition {
         Ok(())
     }
 
-    /// Refuses an edit that would make, delete, move or rename a board's
-    /// child, or put a node in a board: its import does that.
+    /// Stores the anchors of a drawn board's copper, via or part by node
+    /// id.
+    fn check_board_anchors(&self, kind: &mut NodeKind<String>) -> Result<(), ProjectError> {
+        let anchors: Vec<&mut Anchor> = match kind {
+            NodeKind::Copper { start, end, .. } => start.iter_mut().chain(end.iter_mut()).collect(),
+            NodeKind::Via { position, .. } => position.anchor.iter_mut().collect(),
+            NodeKind::BoardPart {
+                footprint: Some(footprint),
+            } => footprint.position.anchor.iter_mut().collect(),
+            _ => Vec::new(),
+        };
+        for anchor in anchors {
+            self.check_board_anchor(anchor)?;
+        }
+        Ok(())
+    }
+
+    /// An anchor in a drawn board, stored by id: on a board's pad, or on
+    /// copper or a via.
+    fn check_board_anchor(&self, anchor: &mut Anchor) -> Result<(), ProjectError> {
+        let id = self.geometry.resolve(&anchor.node)?;
+        anchor.node = NodeRef::Id(id);
+        match self.geometry.get(id).map(|node| node.kind()) {
+            Some(NodeKind::Board { .. } | NodeKind::Copper { .. } | NodeKind::Via { .. }) => Ok(()),
+            _ => Err(ProjectError::InvalidNode(format!(
+                "'{}' is no board, copper or via: an anchor in a drawn board names the \
+                 board's pads (`C1.1`), or its copper's or vias' features",
+                self.geometry.path(id)
+            ))),
+        }
+    }
+
+    /// The board `id` is or is in, when it is a drawn board.
+    fn drawn_board_of(&self, id: NodeId) -> Option<NodeId> {
+        let mut at = Some(id);
+        while let Some(current) = at {
+            let node = self.geometry.get(current)?;
+            if let NodeKind::Board { .. } = node.kind() {
+                return crate::data::drawn_board::is_drawn(node.kind()).then_some(current);
+            }
+            at = self.geometry.parent(current);
+        }
+        None
+    }
+
+    /// Whether a node of `kind` may go in `parent`, in a drawn board.
+    fn drawn_fits<G>(
+        &self,
+        parent: Option<NodeId>,
+        kind: &NodeKind<G>,
+    ) -> Result<(), ProjectError> {
+        let Some((id, node)) = parent.and_then(|id| self.geometry.get(id).map(|n| (id, n))) else {
+            return Ok(());
+        };
+        let under_vias = self
+            .geometry
+            .parent(id)
+            .and_then(|up| self.geometry.get(up))
+            .is_some_and(|up| matches!(up.kind(), NodeKind::BoardVias));
+        crate::data::drawn_board::fits(node.kind(), under_vias, kind).map_err(|reason| {
+            ProjectError::InvalidNode(format!(
+                "{reason}; '{}' is a {}",
+                self.geometry.path(id),
+                node.kind().name()
+            ))
+        })
+    }
+
+    /// Refuses an edit that would make, delete, move or rename a KiCad
+    /// board's child, or put a node in one: its import does that. In a
+    /// drawn board, each kind goes where it belongs.
     fn check_board_edit(
         &self,
         node: Option<NodeId>,
@@ -1960,26 +2070,52 @@ impl ProjectDefinition {
                  re-import it to change them, or disable them"
             )))
         };
+        let parent_node = parent.and_then(|id| self.geometry.get(id).map(|n| (id, n)));
+        let in_board = parent_node.is_some_and(|(_, n)| {
+            n.kind().of_board() || matches!(n.kind(), NodeKind::Board { .. })
+        });
+        let drawn_parent = parent.and_then(|id| self.drawn_board_of(id));
         if let Some(kind) = kind
-            && kind.of_board()
+            && (kind.of_board() || in_board)
         {
-            return refuse(format!("a {} cannot be made", kind.name()));
+            if drawn_parent.is_none() {
+                return refuse(format!("a {} cannot be made here", kind.name()));
+            }
+            self.drawn_fits(parent, kind)?;
         }
-        if let Some(node) = node.and_then(|id| self.geometry.get(id).map(|n| (id, n)))
-            && node.1.kind().of_board()
-        {
-            return refuse(format!(
-                "'{}' cannot be changed so",
-                self.geometry.path(node.0)
-            ));
+        if let Some((id, own)) = node.and_then(|id| self.geometry.get(id).map(|n| (id, n))) {
+            if own.kind().of_board() {
+                let Some(board) = self.drawn_board_of(id) else {
+                    return refuse(format!("'{}' cannot be changed so", self.geometry.path(id)));
+                };
+                if parent.is_some() {
+                    if drawn_parent != Some(board) {
+                        return Err(ProjectError::InvalidNode(format!(
+                            "'{}' stays in its board",
+                            self.geometry.path(id)
+                        )));
+                    }
+                    self.drawn_fits(parent, own.kind())?;
+                }
+                return Ok(());
+            }
         }
-        if let Some(parent) = parent.and_then(|id| self.geometry.get(id).map(|n| (id, n)))
-            && (parent.1.kind().of_board() || matches!(parent.1.kind(), NodeKind::Board { .. }))
-        {
-            return refuse(format!(
-                "nothing can be put in '{}'",
-                self.geometry.path(parent.0)
-            ));
+        if kind.is_none() && in_board {
+            let (id, _) = parent_node.expect("in a board");
+            if drawn_parent.is_none() {
+                return refuse(format!(
+                    "nothing can be put in '{}'",
+                    self.geometry.path(id)
+                ));
+            }
+            if let Some(own) = node.and_then(|id| self.geometry.get(id)) {
+                self.drawn_fits(parent, own.kind())?;
+            } else {
+                return Err(ProjectError::InvalidNode(format!(
+                    "a board goes in no board; '{}' is in one",
+                    self.geometry.path(id)
+                )));
+            }
         }
         Ok(())
     }
@@ -2009,7 +2145,13 @@ impl ProjectDefinition {
             None => self.pec()?,
         };
         self.check_material(Some(copper))?;
-        let mut node = NodeInput::new(input.name, NodeKind::Board { source });
+        let mut node = NodeInput::new(
+            input.name,
+            NodeKind::Board {
+                source: Some(source),
+                outline: None,
+            },
+        );
         node.parent = input.parent;
         // Not as `create_node` makes a board: with what was asked for.
         self.check_kind(&node.kind)?;
@@ -2089,10 +2231,10 @@ impl ProjectDefinition {
             )
             .collect();
         self.drop_board_elements(id, &boards, &keep, &mut removed)?;
-        if let NodeKind::Board { source: own } =
+        if let NodeKind::Board { source: own, .. } =
             self.geometry.get_mut(id).expect("checked").kind_mut()
         {
-            *own = source;
+            *own = Some(source);
         }
         self.board_children(id, &board, &dielectrics, copper, &stackup, &mut notes)?;
         notes.extend(self.board_elements(
@@ -2118,6 +2260,7 @@ impl ProjectDefinition {
             None => self.geometry.check_parent(None, input.parent.as_ref())?,
         };
         self.check_board_edit(None, Some(&input.kind), parent)?;
+        self.check_board_anchors(&mut input.kind)?;
         if let Some(place) = &mut input.place {
             self.check_place(place)?;
         }
@@ -2146,7 +2289,10 @@ impl ProjectDefinition {
             }
             self.create_node(child, Some(id))?;
         }
-        if let Some(NodeKind::Board { .. }) = self.geometry.get(id).map(|node| node.kind()) {
+        if let Some(NodeKind::Board {
+            source: Some(_), ..
+        }) = self.geometry.get(id).map(|node| node.kind())
+        {
             self.fill_board(id)?;
         }
         Ok(id)
@@ -2181,6 +2327,39 @@ impl ProjectDefinition {
         }
         if let Some(material) = patch.material {
             self.check_material(material)?;
+        }
+        for anchor in [&mut patch.start, &mut patch.end]
+            .into_iter()
+            .filter_map(|anchor| anchor.as_mut().and_then(Option::as_mut))
+            .chain(patch.position.as_mut().and_then(|p| p.anchor.as_mut()))
+            .chain(
+                patch
+                    .footprint
+                    .as_mut()
+                    .and_then(|footprint| footprint.position.anchor.as_mut()),
+            )
+        {
+            self.check_board_anchor(anchor)?;
+        }
+        if patch.outline.is_some()
+            && let Some(node) = self.geometry.get(id)
+            && !crate::data::drawn_board::is_drawn(node.kind())
+        {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{}' takes no outline: only a drawn board has one",
+                self.geometry.path(id)
+            )));
+        }
+        if patch.transform.is_some()
+            && self
+                .geometry
+                .get(id)
+                .is_some_and(|node| node.kind().of_board())
+        {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{}' takes no transform: a board's contents move with it",
+                self.geometry.path(id)
+            )));
         }
         let parent = match &patch.parent {
             Some(parent) => Some(self.geometry.check_parent(Some(id), parent.as_ref())?),
@@ -2553,7 +2732,10 @@ impl ProjectDefinition {
                     ));
                 }
             }
-            if let NodeKind::Board { source, .. } = node.kind()
+            if let NodeKind::Board {
+                source: Some(source),
+                ..
+            } = node.kind()
                 && !self.boards.contains_key(source)
             {
                 return Err(format!(
@@ -2612,9 +2794,11 @@ impl Serialize for Project {
             .geometry
             .iter()
             .filter_map(|(_, node)| match node.kind() {
-                NodeKind::Board { source, .. } | NodeKind::Mesh { source, .. } => {
-                    Some(source.as_str())
+                NodeKind::Board {
+                    source: Some(source),
+                    ..
                 }
+                | NodeKind::Mesh { source, .. } => Some(source.as_str()),
                 _ => None,
             })
             .collect();
@@ -3547,9 +3731,26 @@ impl Project {
 
     /// A board node's board as the GUI shows it, in project units.
     pub fn board_view(&self, id: NodeId) -> Result<board::BoardView, ProjectError> {
+        if let Some(node) = self.definition.geometry.get(id)
+            && crate::data::drawn_board::is_drawn(node.kind())
+        {
+            let units = &self.definition.units;
+            let drawn =
+                crate::data::drawn_board::evaluate(&self.definition, id, &|q| units.si_factor(q))
+                    .map_err(ProjectError::InvalidNode)?;
+            return Ok(crate::data::drawn_board::view(
+                &self.definition,
+                id,
+                &drawn,
+                units.si_factor(Quantity::Length),
+            ));
+        }
         let board = self.board(id)?;
         let definition = &self.definition;
-        let Some(NodeKind::Board { source, .. }) = definition.geometry.get(id).map(|n| n.kind())
+        let Some(NodeKind::Board {
+            source: Some(source),
+            ..
+        }) = definition.geometry.get(id).map(|n| n.kind())
         else {
             unreachable!("read");
         };
@@ -10190,13 +10391,19 @@ mod tests {
         assert!(project.create_node(layer_input).is_err());
 
         // A board made again, as undo does, makes its children again.
-        let NodeKind::Board { source } = project.definition.geometry.get(board).unwrap().kind()
+        let NodeKind::Board { source, .. } = project.definition.geometry.get(board).unwrap().kind()
         else {
             unreachable!("a board");
         };
         let source = source.clone();
         let again = project
-            .create_node(NodeInput::new("again", NodeKind::Board { source }))
+            .create_node(NodeInput::new(
+                "again",
+                NodeKind::Board {
+                    source,
+                    outline: None,
+                },
+            ))
             .unwrap();
         assert_eq!(project.definition.children(Some(again)).len(), 5);
         assert!(project.update_model().is_valid());
@@ -10407,6 +10614,143 @@ mod tests {
             .unwrap();
         let unusable = warnings(&mut project, IssueCode::PartModelUnusable).join("\n");
         assert!(unusable.contains("it is no diode"), "{unusable}");
+    }
+
+    #[test]
+    fn a_drawn_board_builds_its_layers_copper_pads_and_vias() {
+        let mut project = Project::new(
+            "drawn".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        let rectangle = |x: f64, y: f64| {
+            serde_json::json!({"type": "box", "min": {"x": "0", "y": "0"},
+                               "max": {"x": x.to_string(), "y": y.to_string()}})
+        };
+        // Without an outline a board is imported, not drawn.
+        assert!(
+            project
+                .create_node(node(serde_json::json!({"name": "b", "kind": "board"})))
+                .is_err()
+        );
+        let board = project
+            .create_node(node(serde_json::json!({
+                "name": "board", "kind": "board", "outline": rectangle(20.0, 10.0),
+                "children": [
+                    {"name": "F.Cu", "kind": "board_layer", "material": PEC, "copper": true},
+                    {"name": "core", "kind": "board_layer", "material": VACUUM, "thickness": "1.6"},
+                    {"name": "B.Cu", "kind": "board_layer", "material": PEC, "copper": true},
+                    {"name": "parts", "kind": "board_parts", "children": [
+                        {"name": "R1", "kind": "board_part", "footprint": {
+                            "package": "0402", "position": {"x": "5", "y": "5"},
+                            "layer": "F.Cu", "pads": {"1": "in", "2": "out"}}}
+                    ]},
+                    {"name": "vias", "kind": "board_vias"}
+                ]
+            })))
+            .unwrap();
+        let path = |p: &str| NodeRef::Path(format!("board/{p}"));
+        let layer = project.resolve_node(&path("F.Cu")).unwrap();
+        let net = project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(layer)),
+                ..node(serde_json::json!({"name": "in", "kind": "board_net", "net": "in"}))
+            })
+            .unwrap();
+        // A trace from (1, 5) mm to pad R1.1, 1 mm wide.
+        project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(net)),
+                ..node(serde_json::json!({
+                    "name": "line", "kind": "copper",
+                    "shape": {"type": "path", "width": "1",
+                              "points": [{"x": "1", "y": "5"}, {"x": "0", "y": "0"}]},
+                    "end": {"node": "board", "at": "R1.1"}
+                }))
+            })
+            .unwrap();
+        // Copper goes in a net of a copper layer only.
+        let core = project.resolve_node(&path("core")).unwrap();
+        let refused = project.create_node(NodeInput {
+            parent: Some(NodeRef::Id(core)),
+            ..node(serde_json::json!({"name": "x", "kind": "board_net", "net": "x"}))
+        });
+        assert!(refused.is_err());
+        let vias = project.resolve_node(&path("vias")).unwrap();
+        let ground = project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(vias)),
+                ..node(serde_json::json!({"name": "in", "kind": "board_net", "net": "in"}))
+            })
+            .unwrap();
+        project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(ground)),
+                ..node(serde_json::json!({
+                    "name": "v1", "kind": "via", "drill": "0.3", "size": "0.6",
+                    "from": "F.Cu", "to": "B.Cu",
+                    "position": {"anchor": {"node": "board/F.Cu/in/line", "at": "start"},
+                                 "x": "0", "y": "0"}
+                }))
+            })
+            .unwrap();
+
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let core = model
+            .geometry
+            .iter()
+            .find(|o| o.name == "board/core")
+            .unwrap();
+        let outline = core.outline(Dimension::Three).unwrap();
+        let at =
+            |x: f64, y: f64, z: f64| Point::new(Some(x * 1e-3), Some(y * 1e-3), Some(z * 1e-3));
+        assert!(outline.contains(&at(10.0, 5.0, 0.8)));
+        assert!(!outline.contains(&at(10.0, 5.0, 1.7)));
+        // Pad R1.1 sits at x = 5 − 0.51 mm, on top, and the line ends there.
+        let line = model
+            .sheets
+            .iter()
+            .find(|s| s.name == "board/F.Cu/in/line")
+            .unwrap();
+        assert_eq!(line.at.constant(), Some(1.6e-3));
+        let Shape::Path { points, .. } =
+            crate::data::shapes::constant_shape(&line.profile).unwrap()
+        else {
+            panic!("a path")
+        };
+        let last = points.last().unwrap();
+        assert!((last.x.unwrap() - 4.49e-3).abs() < 1e-9, "{last:?}");
+        assert!((last.y.unwrap() - 5e-3).abs() < 1e-9, "{last:?}");
+        assert!(model.sheets.iter().any(|s| s.name == "board/R1.1 pad"));
+        assert!(model.sheets.iter().any(|s| s.name == "board/R1.2 pad"));
+        // The via goes down from the line's start, with a pad on each side.
+        let via = model
+            .geometry
+            .iter()
+            .find(|o| o.name == "board/vias/in/v1")
+            .unwrap();
+        let rod = via.outline(Dimension::Three).unwrap();
+        assert!(rod.contains(&at(1.0, 5.0, 0.8)));
+        // Its view draws the line, the pads and the via's pads.
+        let view = project.board_view(board).unwrap();
+        assert_eq!(view.layers.len(), 3);
+        assert_eq!(view.copper.iter().filter(|c| c.layer == "F.Cu").count(), 4);
+        assert_eq!(view.barrels.len(), 1);
+        assert!(view.anchors.iter().any(|a| a.name == "R1.2@B.Cu"));
+        assert_eq!(view.footprints[0].pads, ["R1.1", "R1.2"]);
+        assert_eq!(
+            model
+                .sheets
+                .iter()
+                .filter(|s| s.name.starts_with("board/vias/in/v1 "))
+                .count(),
+            2
+        );
     }
 
     #[test]

@@ -2651,6 +2651,11 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             return Vec::new();
         };
         let path = nodes.path(id);
+        if let Some(node) = nodes.get(id)
+            && crate::data::drawn_board::is_drawn(node.kind())
+        {
+            return self.drawn_board(id, map);
+        }
         let board = match definition.board_of(id) {
             Ok(board) => board,
             Err(message) => {
@@ -2747,6 +2752,147 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 thickness: sheet.thickness.map(value),
                 transform: map,
             });
+        }
+        objects
+    }
+
+    /// Drawn board `id` where `map` puts it: its dielectrics and vias as
+    /// objects, returned, and its copper and pads as sheets. What its
+    /// disabled or left-out nodes hold is left out.
+    fn drawn_board(&mut self, id: NodeId, map: Affine) -> Vec<ModelObject> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let path = nodes.path(id);
+        let si = self.si;
+        let drawn = match crate::data::drawn_board::evaluate(definition, id, &|q| si(q)) {
+            Ok(drawn) => drawn,
+            Err(message) => {
+                self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: None,
+                    code: IssueCode::Unevaluable,
+                    message,
+                });
+                return Vec::new();
+            }
+        };
+        for (node, message) in &drawn.issues {
+            self.issues.push(ModelIssue {
+                target: IssueTarget::Node { id: *node },
+                field: None,
+                code: IssueCode::InvalidShape,
+                message: message.clone(),
+            });
+        }
+        let kept = |me: &Self, owners: &[NodeId]| owners.iter().all(|&o| me.enabled_here(o));
+        let value = |value: Real| ExpressionValue::Value { value };
+        let shape = |shape: Shape<Real>| Box::new(shape.map(&mut |_, v| value(v)));
+        let layer_of = |name: &str| drawn.layers.iter().find(|layer| layer.name == name);
+        let mut objects = Vec::new();
+        let outline = drawn
+            .outline
+            .clone()
+            .expect("a drawn board has its outline");
+        for layer in &drawn.layers {
+            if layer.copper || !self.enabled_here(layer.id) || layer.top <= layer.bottom {
+                continue;
+            }
+            objects.push(ModelObject {
+                id: layer.id,
+                name: format!("{path}/{}", layer.name),
+                material: layer.material,
+                body: Body::Shape {
+                    id: layer.id,
+                    shape: shape(Shape::Extrusion {
+                        axis: Axis::Z,
+                        from: layer.bottom,
+                        to: layer.top,
+                        profile: Box::new(outline.clone()),
+                        taper: None,
+                    }),
+                    transform: map,
+                },
+            });
+        }
+        let sheet = |me: &mut Self, id: NodeId, name: String, layer: &str, profile| {
+            let Some(layer) = layer_of(layer) else {
+                return;
+            };
+            if !me.enabled_here(layer.id) {
+                return;
+            }
+            me.sheets.push(ModelSheet {
+                id,
+                name,
+                material: layer.material,
+                axis: Axis::Z,
+                at: value(layer.top),
+                profile: shape(profile),
+                thickness: layer.thickness.map(value),
+                transform: map,
+            });
+        };
+        for piece in &drawn.copper {
+            if !kept(self, &piece.owners) {
+                continue;
+            }
+            sheet(
+                self,
+                piece.id,
+                format!("{path}/{}", piece.name),
+                &piece.layer,
+                piece.shape.clone(),
+            );
+        }
+        for hole in &drawn.holes {
+            if !kept(self, &hole.owners) {
+                continue;
+            }
+            let (Some(from), Some(to)) = (drawn.copper_z(&hole.from), drawn.copper_z(&hole.to))
+            else {
+                continue;
+            };
+            let Some(material) = layer_of(&hole.from).map(|layer| layer.material) else {
+                continue;
+            };
+            let point = |z: Real| Point {
+                anchor: None,
+                x: Some(hole.at[0]),
+                y: Some(hole.at[1]),
+                z: Some(z),
+            };
+            objects.push(ModelObject {
+                id: hole.id,
+                name: format!("{path}/vias/{}/{}", hole.net, hole.name),
+                material,
+                body: Body::Shape {
+                    id: hole.id,
+                    shape: shape(Shape::Cylinder {
+                        start: point(from.min(to)),
+                        end: point(from.max(to)),
+                        radius: hole.drill / 2.0,
+                    }),
+                    transform: map,
+                },
+            });
+            for layer in [&hole.from, &hole.to] {
+                let pad = Shape::Circle {
+                    center: Point {
+                        anchor: None,
+                        x: Some(hole.at[0]),
+                        y: Some(hole.at[1]),
+                        z: None,
+                    },
+                    radius: hole.size / 2.0,
+                };
+                sheet(
+                    self,
+                    hole.id,
+                    format!("{path}/vias/{}/{} {layer}", hole.net, hole.name),
+                    layer,
+                    pad,
+                );
+            }
         }
         objects
     }
@@ -5499,7 +5645,7 @@ fn board_of_part(nodes: &Nodes, part: NodeId) -> Option<NodeId> {
     let is = |id: NodeId, kind: fn(&NodeKind<ExprField>) -> bool| {
         nodes.get(id).is_some_and(|node| kind(node.kind()))
     };
-    if !is(part, |kind| matches!(kind, NodeKind::BoardPart)) {
+    if !is(part, |kind| matches!(kind, NodeKind::BoardPart { .. })) {
         return None;
     }
     let parts = nodes.parent(part)?;

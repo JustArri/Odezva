@@ -689,7 +689,7 @@ impl Solid {
 
 /// A profile in the plane of `plane` as a plane outline: its first axis
 /// as x, its second as z.
-fn plane_profile(
+pub(crate) fn plane_profile(
     profile: &Shape<Real>,
     plane: [Axis; 2],
     whose: &str,
