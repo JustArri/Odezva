@@ -1,6 +1,7 @@
 import type {
     Axis,
     ExprInfo,
+    NodeInfo,
     Operation,
     PointExprInfo,
     ProjectDetails,
@@ -11,7 +12,7 @@ import type {
 import type { BooleanInfo, ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
 import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
-import { ancestors } from '$lib/transform';
+import { isPlaced, nodeHolders } from '$lib/transform';
 import { edgeBevels, type EdgeBevel } from '$lib/bevels';
 
 const TAU = 2 * Math.PI;
@@ -99,16 +100,27 @@ export function transform3(transform: TransformExprInfo | undefined): Affine3 | 
     };
 }
 
-/** Where an object's shape is: its transform, then its groups'. */
-export function objectWorld3(details: ProjectDetails, object: ObjectInfo): Affine3 | null {
-    let world = transform3(object.transform);
-    for (const group of ancestors(details, object.parent)) {
-        const map = transform3(group.transform);
+/** A node's map to its holder's frame: its placement, or its transform. */
+export function ownMap3(node: Pick<NodeInfo, 'transform' | 'place' | 'top_level' | 'placed_map'>) {
+    if (!isPlaced(node)) return transform3(node.transform);
+    const placed = node.placed_map;
+    return placed ? ({ m: placed.matrix, o: placed.offset } as Affine3) : null;
+}
+
+/** Where a node's own frame is: its own map, then those of the nodes it is in. */
+export function nodeWorld3(details: ProjectDetails, node: NodeInfo): Affine3 | null {
+    let world = ownMap3(node);
+    for (const holder of nodeHolders(details, node)) {
+        const map = ownMap3(holder);
         if (!world || !map) return null;
         world = compose3(map, world);
     }
     return world;
 }
+
+/** Where an object's shape is: its own map, then its groups'. */
+export const objectWorld3 = (details: ProjectDetails, object: ObjectInfo) =>
+    nodeWorld3(details, object);
 
 /** The plane axes of an extrusion's profile, read as its x and z. */
 export const profileAxes: Record<Axis, [Axis, Axis]> = {

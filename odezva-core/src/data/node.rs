@@ -1014,6 +1014,16 @@ pub struct NodeInfo {
     pub place: Option<Place>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub top_level: bool,
+    /// A placed or top-level node's map to its parent's frame (to the
+    /// project's, top level), in project units, as placed; absent while it
+    /// cannot be placed, and for other nodes, whose transform gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_map: Option<crate::data::transform::Affine>,
+    /// The box around it and all it holds, in its own frame and project
+    /// units, that its bounds anchors name; absent while a size has no
+    /// constant value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<NodeBounds>,
     pub parent: Option<NodeId>,
     /// Its place among its siblings, from 0; where objects overlap, the
     /// later in the tree wins.
@@ -1026,6 +1036,14 @@ pub struct NodeInfo {
     /// draw; only when it has stretches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled_path: Option<Vec<Vertex<ExprInfo>>>,
+}
+
+/// A box around a node, in its own frame.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NodeBounds {
+    pub min: [crate::Real; 3],
+    pub max: [crate::Real; 3],
 }
 
 /// A tag of the geometry, and what has it.
@@ -1665,6 +1683,8 @@ impl Nodes {
             transform: field_infos(&node.transform, engine),
             place: node.place.clone(),
             top_level: node.top_level,
+            placed_map: None,
+            bounds: None,
             parent: node.parent,
             index,
             sampled: crate::data::stretches::sampled_info(

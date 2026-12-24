@@ -9,8 +9,8 @@ import type {
 } from '$lib/generated/editor/models';
 import { constant } from '$lib/geometry';
 import { copyMaps, isCopying } from '$lib/copies';
-import { compose3, apply3, transform3, profileAxes, type Affine3, type Vec3 } from '$lib/solids';
-import { ancestors, groupEnabled } from '$lib/transform';
+import { compose3, apply3, ownMap3, profileAxes, type Affine3, type Vec3 } from '$lib/solids';
+import { groupEnabled, nodeHolders } from '$lib/transform';
 import { isProfile } from '$lib/swept';
 import { formatNumber } from '$lib/units';
 import { outline, outlineLoops, type Outline } from '$lib/shapes';
@@ -56,16 +56,16 @@ const value = (info: ExprInfo | undefined | null) => (info ? constant(info.value
  * copies of every copy node around it; empty while one has no place.
  */
 export function nodeMaps(details: ProjectDetails, node: NodeInfo): Affine3[] {
-    const own = transform3(node.transform);
+    const own = ownMap3(node);
     if (!own) return [];
     let maps = [own];
-    for (const holder of ancestors(details, node.parent)) {
+    for (const holder of nodeHolders(details, node)) {
         if (isCopying(holder)) {
             const copies = copyMaps(holder);
             if (!copies) return [];
             maps = copies.flatMap(({ map }) => maps.map((inner) => compose3(map, inner)));
         }
-        const outer = transform3(holder.transform);
+        const outer = ownMap3(holder);
         if (!outer) return [];
         maps = maps.map((inner) => compose3(outer, inner));
     }

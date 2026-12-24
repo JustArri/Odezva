@@ -874,6 +874,27 @@ fn value(value: Real) -> ExpressionValue {
 }
 
 impl Placer {
+    /// A node's placed map, for placed and top-level nodes, and its
+    /// bounds, both in project units of length `length` (meters per
+    /// unit).
+    pub(crate) fn node_frame(
+        &self,
+        id: NodeId,
+        length: Real,
+    ) -> (Option<Affine>, Option<crate::data::node::NodeBounds>) {
+        let placed = self.locals.get(&id).copied().flatten().map(|map| Affine {
+            offset: map.offset.map(|v| v / length),
+            ..map
+        });
+        let bounds = self.extents.get(&id).copied().flatten().map(|(low, high)| {
+            crate::data::node::NodeBounds {
+                min: low.map(|v| v / length),
+                max: high.map(|v| v / length),
+            }
+        });
+        (placed, bounds)
+    }
+
     pub(crate) fn new(definition: &ProjectDefinition, si: &impl Fn(Quantity) -> Real) -> Self {
         let nodes = &definition.geometry;
         let maps = BTreeMap::new();

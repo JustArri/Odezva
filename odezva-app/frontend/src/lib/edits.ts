@@ -129,6 +129,8 @@ function nodeFields(info: NodeInfo): NodeInput {
         enabled: info.enabled,
         tags: info.tags ?? [],
         transform: toSource(info.transform ?? {}) as TransformString,
+        place: info.place ?? null,
+        top_level: !!info.top_level,
         parent: info.parent ?? null,
         index: info.index
     };

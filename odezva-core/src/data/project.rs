@@ -2621,12 +2621,32 @@ impl Project {
 
     /// Every geometry node, in id order.
     pub fn geometry(&self) -> Vec<NodeInfo> {
+        let placer = self.placer();
         self.definition
             .geometry
             .ids()
             .into_iter()
-            .filter_map(|id| self.node(id))
+            .filter_map(|id| self.node_info(id, &placer))
             .collect()
+    }
+
+    fn placer(&self) -> crate::data::placing::Placer {
+        let units = self.definition.units;
+        crate::data::placing::Placer::new(&self.definition, &|quantity| units.si_factor(quantity))
+    }
+
+    /// The node with its placed map and bounds from `placer`.
+    fn node_info(&self, id: NodeId, placer: &crate::data::placing::Placer) -> Option<NodeInfo> {
+        let definition = &self.definition;
+        let mut info =
+            definition
+                .geometry
+                .info(id, &definition.expressions, definition.node_index(id))?;
+        let length = definition.units.si_factor(Quantity::Length);
+        let (placed_map, bounds) = placer.node_frame(id, length);
+        info.placed_map = placed_map;
+        info.bounds = bounds;
+        Some(info)
     }
 
     /// Every tag of the geometry, in order, with the nodes that carry it
@@ -2638,10 +2658,11 @@ impl Project {
     /// The nodes of `tag`, with all in them, and the boards whose content
     /// carries it, in id order.
     pub fn tagged_nodes(&self, tag: &str) -> Vec<NodeInfo> {
+        let placer = self.placer();
         self.definition
             .tagged(tag)
             .into_iter()
-            .filter_map(|id| self.node(id))
+            .filter_map(|id| self.node_info(id, &placer))
             .collect()
     }
 
@@ -2657,10 +2678,8 @@ impl Project {
     }
 
     pub fn node(&self, id: NodeId) -> Option<NodeInfo> {
-        let definition = &self.definition;
-        definition
-            .geometry
-            .info(id, &definition.expressions, definition.node_index(id))
+        self.definition.geometry.get(id)?;
+        self.node_info(id, &self.placer())
     }
 
     /// The geometry as a tree: the top's nodes in order, each with its
