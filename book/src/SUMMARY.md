@@ -90,6 +90,7 @@
 - [3D projects](design/project-3d.md)
 - [Geometry tree](design/geometry-tree.md)
 - [Geometry review](design/geometry-review.md)
+- [A board as a node tree](design/board-tree.md)
 - [2D FDTD](design/fdtd-2d.md)
 - [2D FDTD materials](design/fdtd-2d-materials.md)
 - [2D FDTD ports](design/fdtd-2d-ports.md)

@@ -21,7 +21,12 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 ├── symmetric { group, axis?, origin? }          a point group's copies of one part
 ├── sheet   { axis, at, profile, material?, thickness? }  a conductor of no thickness
 ├── wire    { path, radius, material, straight } a thin wire, 3D
-├── board   { source, copper, dielectrics?, components?, leave_out?, stackup? }   a KiCad board
+├── board   { source }                         a KiCad board, holding what its import makes:
+│   ├── board_layer { material, thickness? }     a layer of its stackup
+│   │   └── board_net { net }                    a net's copper on a copper layer
+│   ├── board_vias                               its plated holes, by net
+│   └── board_parts                              its footprints
+│       └── board_part                           one, named by reference
 └── mesh    { source, material, scale? }         a triangle mesh, such as an STL file
 
 shape
@@ -283,16 +288,16 @@ gathers them in one place: `["radome"]`, `["feed", "metal"]`.
   control characters; a node lists each once. Nothing declares a tag: it
   exists while some node carries it. `tags` in a patch replaces them all.
 - A tag on a group or boolean covers what is in it.
-- A [board](#kicad-boards)'s content carries tags without being given
-  any: `layer:` and each layer's name (`layer:F.Cu`, `layer:dielectric
-  1`), `net:` and each net's (`net:GND`).
-- `GET …/geometry/tags` lists each tag with the nodes that carry it and
-  the boards whose content does; `GET …/geometry?tag=radome` lists the
-  nodes of a tag, what is in them, and those boards.
+- A [board](#kicad-boards)'s import tags its layer nodes with `layer:`
+  and the layer's name (`layer:F.Cu`, `layer:dielectric 1`), and its
+  net nodes with `net:` and the net's (`net:GND`, `net:/RF`), so one
+  tag reaches a net on every layer and in the vias.
+- `GET …/geometry/tags` lists each tag with the nodes that carry it;
+  `GET …/geometry?tag=radome` lists the nodes of a tag and what is in
+  them.
 - `POST …/geometry/tags/enabled` with `{ "tag": "radome", "enabled":
-  false }` disables the nodes that carry it, and what is in them follows;
-  on a board a `layer:` or `net:` tag goes into, or comes out of, its
-  `leave_out`. It answers the nodes it changed.
+  false }` disables the nodes that carry it, and what is in them
+  follows. It answers the nodes it changed.
 - A [setup](setups.md#leaving-entities-out) leaves a tag out of its model
   alone with `disabled: { tags: ["radome"] }`.
 
@@ -436,24 +441,31 @@ Resolving them would cost cells for nothing.
 
 ## KiCad boards
 
-A board laid out in KiCad comes in as one node, from its `.kicad_pcb`
-file (KiCad 6 or later), which the project keeps, so it runs the same
-anywhere:
+A board laid out in KiCad comes in as a board node, from its
+`.kicad_pcb` file (KiCad 6 or later), which the project keeps, so it
+runs the same anywhere. The import opens it into nodes of its own, so
+the geometry tree does for its layers, nets and parts what it does for
+any node: disable, hide, tag, leave out of a setup.
 
 ```
 POST /api/projects/{id}/geometry/boards
 { "name": "rf", "file_name": "rf.kicad_pcb", "content": "(kicad_pcb …)",
-  "components": "lumped",
   "parameters": { "thickness": true, "copper": true, "dielectric": true } }
 ```
 
-```json
-{ "kind": "board", "name": "rf", "source": "6f1c…", "copper": 2,
-  "dielectrics": { "dielectric 1": 7 },
-  "leave_out": { "layers": ["In2.Cu"], "nets": ["USB_D+", "USB_D-"] },
-  "components": "lumped",
-  "stackup": { "dielectric 1": { "expression": "pcb_h_dielectric_1", … },
-               "F.Cu": { "expression": "pcb_t_f_cu", … } } }
+```
+rf               board { source: "6f1c…" }
+├── F.Cu         board_layer { material: PEC, thickness: pcb_t_f_cu }   tag layer:F.Cu
+│   ├── GND      board_net { net: "GND" }                               tag net:GND
+│   └── RF       board_net { net: "/RF" }                               tag net:/RF
+├── dielectric 1 board_layer { material: FR4, thickness: pcb_h_dielectric_1 }
+├── B.Cu         board_layer { material: PEC }
+│   └── GND      board_net { net: "GND" }
+├── vias         board_vias
+│   └── GND      board_net { net: "GND" }
+└── parts        board_parts
+    ├── C16      board_part                 element C16 on it
+    └── U1       board_part
 ```
 
 - The board sits as KiCad draws it seen from above: x as KiCad's, y
@@ -462,7 +474,7 @@ POST /api/projects/{id}/geometry/boards
   3D projects only.
 - Its **dielectric layers** are the outline (`Edge.Cuts`, arcs kept)
   extruded through each, less cutouts and holes without plating. Each
-  takes the material `dielectrics` names; an import makes them from the
+  takes its layer node's material; an import makes them from the
   stackup's εr and loss tangent (taken at 1 GHz, as KiCad gives no
   frequency), named by the stackup's material alone (`FR4`, `FR4 2` for
   another FR4 of other values), so the name stays true when its
@@ -471,9 +483,16 @@ POST /api/projects/{id}/geometry/boards
   names it, with each layer's thickness, εr and tan δ. A board
   without a stackup is FR4 (εr 4.5) as thick as KiCad says.
 - Its **copper** (tracks and arcs, filled zones, pads, vias' pads and
-  drawn copper) is [sheets](#sheets-and-wires) of `copper`, PEC unless
-  given, each at its layer's height with the stackup's copper thickness.
-  Plated holes are copper rods between their layers.
+  drawn copper) is [sheets](#sheets-and-wires) of its layer node's
+  material, PEC unless the import's `copper` names another conductor,
+  each at its layer's height with the stackup's copper thickness. A net
+  node holds one net's copper on its layer, named by the net with its
+  path separators turned into `∕` (`/BTN_USR` is `BTN_USR`), copper of
+  no net `no net`.
+- Its **vias**, every plated hole a copper rod between its layers, of
+  the copper of the layer it starts on, are a node of their own, by
+  net, so they can be shown, hidden or left out apart from the copper
+  they join.
 - **Board parameters**: `parameters` picks which of the file's values
   become [parameters](parameters.md), so they can be changed, swept or
   optimized like any other; the GUI asks with a box for each. Absent,
@@ -486,27 +505,30 @@ POST /api/projects/{id}/geometry/boards
     `pcb_er_<material>` and `pcb_tand_<material>` (`pcb_er_fr4`).
 
   A name taken already gets `_2` and on, so a second board's parameters
-  are its own. The thicknesses go in the node's `stackup`, one
-  expression per layer in place of the file's thickness; the GUI shows
-  them in the stackup's *Thickness* column, and any expression may go
-  there.
-- `leave_out` takes layers (copper or dielectric) and nets out of the
-  model. The GUI shows the stackup and the nets with a box each. Its
-  content's [tags](#tags), `layer:…` and `net:…`, reach the same lists
-  from a tag's **Disable** or a setup.
+  are its own. A thickness goes in its layer node's `thickness`, in
+  place of the file's; the GUI shows it in the stackup, and any
+  expression may go there.
+- **Disabling** a layer, net, the vias or a part takes it out of the
+  model; hiding it in a view only hides it. The board's panel shows
+  the stackup with a box per layer. A board's children come from its
+  file: they cannot be made, deleted, moved or renamed, and take only
+  `enabled`, `tags`, and on a layer `material` and `thickness`.
 - **Pads anchor** points: `{ "anchor": { "node": "rf", "at": "J1.1" } }`
   is the center of pad 1 of J1 on its topmost copper, and `J1.1@B.Cu`
   the same point on another copper layer, so a port from a pad to the
   ground plane below runs from `J1.1` to `J1.1@B.Cu`.
-- With `"components": "lumped"`, each two-pad resistor, inductor or
-  capacitor becomes an element between its pads' centers, in the board
-  node, named by its reference. Its kind and value come from its
+- **Parts**: each footprint is a part node, named by its reference.
+  Each two-pad resistor, inductor or capacitor becomes an element
+  between its pads' centers, on its part node, named by its reference;
+  the tree shows it there, and disabling the part takes it out. Its kind and value come from its
   simulation fields (`Sim.Device`, `Sim.Params`), else its value
   (`10pF`, `2.2nH`, `4k7`) and reference (R, L, C). A 0 Ω resistor
   becomes 1 mΩ; parts marked do-not-place are left out.
 - **Re-import**, `PUT …/geometry/{node}/board` with `file_name` and
-  `content`, reads the new file and keeps the node's settings: layers
-  still there keep their materials, and the components are made again.
+  `content`, reads the new file and keeps its nodes by name: a layer,
+  net or part still there keeps whether it is enabled, its tags, and a
+  layer its material and thickness; new ones come enabled, gone ones go,
+  with a note. Its parts' elements are made again.
   Both answer with notes on what the file had and the board left out.
   - A board parameter that still holds a plain number takes the new
     file's value; one you made an expression of keeps it, with a note.
@@ -517,6 +539,8 @@ POST /api/projects/{id}/geometry/boards
     else uses stays, with a note. The GUI asks, its boxes checked as the
     board has them now; without `parameters`, nothing is added or
     removed.
+- A board node made with `createNode`, as undo makes it again, makes
+  its children from its file as an import that asks for nothing.
 - `GET …/geometry/{node}/board` gives the board as the GUI draws it:
   layers with their heights, nets, footprints with their pads' anchor
   names, and the copper and outline as loops.

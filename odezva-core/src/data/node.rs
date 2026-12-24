@@ -20,7 +20,6 @@
 
 use crate::{
     data::{
-        board::{Components, LeaveOut},
         collection::{Collection, Entity, entity_id},
         copies::{
             Binding, Cells, Copying, LatticeStep, PointGroup, check_copy_axis, check_partial_point,
@@ -45,7 +44,6 @@ use crate::{
     },
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
 
 entity_id!(NodeId);
 
@@ -266,23 +264,29 @@ pub enum NodeKind<F> {
         straight: bool,
     },
     /// 3D: a KiCad board, its file kept in the project's `boards` under
-    /// `source`, its hash ([`crate::data::board`]). Its copper is sheets
-    /// of `copper`, its dielectric layers the outline extruded through
-    /// them, each of its material in `dielectrics` by layer name.
-    Board {
-        source: String,
-        copper: MaterialId,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        dielectrics: BTreeMap<String, MaterialId>,
-        #[serde(default, skip_serializing_if = "LeaveOut::is_empty")]
-        leave_out: LeaveOut,
-        #[serde(default, skip_serializing_if = "Components::is_none")]
-        components: Components,
-        /// Its stackup's layer thicknesses in place of the file's, by layer
-        /// name: a dielectric's height, a copper layer's thickness.
-        #[serde(default = "BTreeMap::new", skip_serializing_if = "BTreeMap::is_empty")]
-        stackup: BTreeMap<String, F>,
+    /// `source`, its hash ([`crate::data::board`]). Its children, which
+    /// its import makes, are its layers, its vias and its parts.
+    Board { source: String },
+    /// A board's layer, named as KiCad names it: a copper layer's copper,
+    /// as sheets of `material`, holding its nets; or a dielectric layer,
+    /// the outline extruded through it, filled with `material`.
+    /// `thickness` takes the place of the file's.
+    BoardLayer {
+        material: MaterialId,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        thickness: Option<F>,
     },
+    /// The copper of net `net`, as KiCad names it, on the copper layer it
+    /// is in; or its plated holes, in a board's vias.
+    BoardNet { net: String },
+    /// A board's plated holes, rods of copper between their layers, by
+    /// net.
+    BoardVias,
+    /// A board's footprints.
+    BoardParts,
+    /// A footprint of a board, named by its reference; a two-pad
+    /// resistor, inductor or capacitor has its lumped element on it.
+    BoardPart,
     /// 3D: a closed triangle mesh of `material`, its triangles kept in the
     /// project's `meshes` under `source`, their hash
     /// ([`crate::data::mesh`]). `scale` is the project's length units per
@@ -319,11 +323,19 @@ impl<F> FieldSet<F> for NodeKind<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let origin = origin_fields;
         match self {
-            NodeKind::Group => Vec::new(),
-            NodeKind::Board { stackup, .. } => stackup
-                .iter()
-                .map(|(layer, value)| (format!("stackup[{layer}]"), &LAYER_THICKNESS, value))
-                .collect(),
+            NodeKind::Group
+            | NodeKind::Board { .. }
+            | NodeKind::BoardLayer {
+                thickness: None, ..
+            }
+            | NodeKind::BoardNet { .. }
+            | NodeKind::BoardVias
+            | NodeKind::BoardParts
+            | NodeKind::BoardPart => Vec::new(),
+            NodeKind::BoardLayer {
+                thickness: Some(thickness),
+                ..
+            } => vec![("thickness".to_owned(), &LAYER_THICKNESS, thickness)],
             NodeKind::Boolean { bevels, .. } => bevels
                 .iter()
                 .enumerate()
@@ -522,24 +534,18 @@ impl<F> FieldSet<F> for NodeKind<F> {
                     straight,
                 }
             }
-            NodeKind::Board {
-                source,
-                copper,
-                dielectrics,
-                leave_out,
-                components,
-                stackup,
-            } => NodeKind::Board {
-                source,
-                copper,
-                dielectrics,
-                leave_out,
-                components,
-                stackup: stackup
-                    .into_iter()
-                    .map(|(layer, value)| (layer, f(&LAYER_THICKNESS, value)))
-                    .collect(),
+            NodeKind::Board { source } => NodeKind::Board { source },
+            NodeKind::BoardLayer {
+                material,
+                thickness,
+            } => NodeKind::BoardLayer {
+                material,
+                thickness: thickness.map(|value| f(&LAYER_THICKNESS, value)),
             },
+            NodeKind::BoardNet { net } => NodeKind::BoardNet { net },
+            NodeKind::BoardVias => NodeKind::BoardVias,
+            NodeKind::BoardParts => NodeKind::BoardParts,
+            NodeKind::BoardPart => NodeKind::BoardPart,
             NodeKind::Mesh {
                 source,
                 material,
@@ -570,6 +576,11 @@ impl NodeKind<ExpressionValue> {
             | NodeKind::Sheet { .. }
             | NodeKind::Wire { .. }
             | NodeKind::Board { .. }
+            | NodeKind::BoardLayer { .. }
+            | NodeKind::BoardNet { .. }
+            | NodeKind::BoardVias
+            | NodeKind::BoardParts
+            | NodeKind::BoardPart
             | NodeKind::Mesh { .. } => return None,
             NodeKind::Array { steps, .. } => steps
                 .iter()
@@ -646,6 +657,11 @@ impl<F> NodeKind<F> {
             NodeKind::Sheet { .. } => "sheet",
             NodeKind::Wire { .. } => "wire",
             NodeKind::Board { .. } => "board",
+            NodeKind::BoardLayer { .. } => "board_layer",
+            NodeKind::BoardNet { .. } => "board_net",
+            NodeKind::BoardVias => "board_vias",
+            NodeKind::BoardParts => "board_parts",
+            NodeKind::BoardPart => "board_part",
             NodeKind::Mesh { .. } => "mesh",
         }
     }
@@ -668,27 +684,33 @@ impl<F> NodeKind<F> {
             | NodeKind::Extrude { material, .. }
             | NodeKind::Revolve { material, .. }
             | NodeKind::Sheet { material, .. } => *material,
-            NodeKind::Wire { material, .. } | NodeKind::Mesh { material, .. } => Some(*material),
-            NodeKind::Board { copper, .. } => Some(*copper),
+            NodeKind::Wire { material, .. }
+            | NodeKind::Mesh { material, .. }
+            | NodeKind::BoardLayer { material, .. } => Some(*material),
             _ => None,
         }
     }
 
-    /// Every material it uses: a board's dielectrics' too.
+    /// Every material it uses.
     pub fn materials(&self) -> Vec<MaterialId> {
-        let mut all: Vec<MaterialId> = self.material().into_iter().collect();
-        if let NodeKind::Board { dielectrics, .. } = self {
-            all.extend(dielectrics.values().copied());
-        }
-        all
+        self.material().into_iter().collect()
     }
 
-    /// Whether its material must be a conductor: a sheet's, a wire's, a
-    /// board's copper.
+    /// Whether its material must be a conductor: a sheet's, a wire's.
     pub fn conductor(&self) -> bool {
+        matches!(self, NodeKind::Sheet { .. } | NodeKind::Wire { .. })
+    }
+
+    /// Whether it is part of a board, made by its import: a layer, a net,
+    /// its vias, its parts or a part.
+    pub fn of_board(&self) -> bool {
         matches!(
             self,
-            NodeKind::Sheet { .. } | NodeKind::Wire { .. } | NodeKind::Board { .. }
+            NodeKind::BoardLayer { .. }
+                | NodeKind::BoardNet { .. }
+                | NodeKind::BoardVias
+                | NodeKind::BoardParts
+                | NodeKind::BoardPart
         )
     }
 
@@ -705,8 +727,9 @@ impl<F> NodeKind<F> {
             NodeKind::Object { .. }
                 | NodeKind::Sheet { .. }
                 | NodeKind::Wire { .. }
-                | NodeKind::Board { .. }
                 | NodeKind::Mesh { .. }
+                | NodeKind::BoardNet { .. }
+                | NodeKind::BoardPart
         )
     }
 }
@@ -909,7 +932,8 @@ pub struct NodePatch {
     pub at: Option<String>,
     /// A sheet's.
     pub profile: Option<Shape<String>>,
-    /// A sheet's; `null` clears it.
+    /// A sheet's, or a board layer's in place of its file's; `null`
+    /// clears it.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub thickness: Option<Option<String>>,
@@ -920,15 +944,6 @@ pub struct NodePatch {
     /// A wire's: straight from each point to the next rather than along
     /// x, then y, then z.
     pub straight: Option<bool>,
-    /// A board's: its dielectric layers' materials; replaces them all.
-    pub dielectrics: Option<BTreeMap<String, MaterialId>>,
-    /// A board's; replaces it whole.
-    pub leave_out: Option<LeaveOut>,
-    /// A board's.
-    pub components: Option<Components>,
-    /// A board's layer thicknesses in place of the file's; replaces them
-    /// all.
-    pub stackup: Option<BTreeMap<String, String>>,
     /// A mesh's; `null` clears it.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
@@ -976,8 +991,6 @@ pub struct TagInfo {
     pub tag: String,
     /// The nodes that carry it themselves; what is in them has it too.
     pub nodes: Vec<NodeId>,
-    /// The boards whose content carries it: a layer's or a net's.
-    pub boards: Vec<NodeId>,
 }
 
 impl TagInfo {
@@ -985,7 +998,6 @@ impl TagInfo {
         Self {
             tag: tag.to_owned(),
             nodes: Vec::new(),
-            boards: Vec::new(),
         }
     }
 }
@@ -1243,7 +1255,9 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         }
         NodeKind::Sheet { axis, profile, .. } => check_sheet(*axis, profile, dimension)?,
         NodeKind::Wire { path, .. } => check_wire(path, dimension)?,
-        NodeKind::Board { .. } | NodeKind::Mesh { .. } if dimension != Dimension::Three => {
+        NodeKind::Board { .. } | NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+            if dimension != Dimension::Three =>
+        {
             return Err(ProjectError::DimensionMismatch(format!(
                 "{}s need a 3D project; {} has none",
                 kind.name(),
@@ -1266,6 +1280,11 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         NodeKind::Group
         | NodeKind::Boolean { .. }
         | NodeKind::Board { .. }
+        | NodeKind::BoardLayer { .. }
+        | NodeKind::BoardNet { .. }
+        | NodeKind::BoardVias
+        | NodeKind::BoardParts
+        | NodeKind::BoardPart
         | NodeKind::Mesh { .. } => {}
     }
     check_fields(kind)?;
@@ -1800,7 +1819,14 @@ impl Nodes {
                 patch.material.is_some(),
                 "material",
                 &[
-                    "object", "boolean", "extrude", "revolve", "sheet", "wire", "board", "mesh",
+                    "object",
+                    "boolean",
+                    "extrude",
+                    "revolve",
+                    "sheet",
+                    "wire",
+                    "mesh",
+                    "board_layer",
                 ][..],
             ),
             (patch.shape.is_some(), "shape", &["object"]),
@@ -1818,14 +1844,10 @@ impl Nodes {
             (patch.end_angle.is_some(), "end_angle", &["revolve"]),
             (patch.at.is_some(), "at", &["sheet"]),
             (patch.profile.is_some(), "profile", &["sheet"]),
-            (patch.thickness.is_some(), "thickness", &["sheet"]),
+            (patch.thickness.is_some(), "thickness", &["sheet", "board_layer"]),
             (patch.path.is_some(), "path", &["wire"]),
             (patch.radius.is_some(), "radius", &["wire"]),
             (patch.scale.is_some(), "scale", &["mesh"]),
-            (patch.dielectrics.is_some(), "dielectrics", &["board"]),
-            (patch.leave_out.is_some(), "leave_out", &["board"]),
-            (patch.components.is_some(), "components", &["board"]),
-            (patch.stackup.is_some(), "stackup", &["board"]),
             (
                 patch.origin.is_some(),
                 "origin",
@@ -1853,14 +1875,15 @@ impl Nodes {
         if conductor && !sheet && patch.material == Some(None) {
             return refuse("empty material: it is a conductor");
         }
-        if matches!(node.kind, NodeKind::Mesh { .. }) && patch.material == Some(None) {
+        if matches!(node.kind, NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. })
+            && patch.material == Some(None)
+        {
             return refuse("empty material: it fills one");
         }
         let copying = (node.kind.copies()
-            || conductor && !matches!(node.kind, NodeKind::Board { .. })
-            || matches!(node.kind, NodeKind::Mesh { .. })
+            || conductor
+            || matches!(node.kind, NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. })
             || node.kind.sweeps()
-            || matches!(node.kind, NodeKind::Board { .. }) && patch.stackup.is_some()
             || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {
             let mut source: NodeKind<String> =
@@ -2007,9 +2030,15 @@ impl Nodes {
                         *scale = new;
                     }
                 }
-                NodeKind::Board { stackup, .. } => {
-                    if let Some(new) = patch.stackup.clone() {
-                        *stackup = new;
+                NodeKind::BoardLayer {
+                    material,
+                    thickness,
+                } => {
+                    if let Some(Some(new)) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.thickness.clone() {
+                        *thickness = new;
                     }
                 }
                 _ => {}
@@ -2062,26 +2091,6 @@ impl Nodes {
                 }
                 if let Some(new) = patch.operation {
                     *operation = new;
-                }
-            }
-            NodeKind::Board {
-                copper,
-                dielectrics,
-                leave_out,
-                components,
-                ..
-            } => {
-                if let Some(Some(new)) = patch.material {
-                    *copper = new;
-                }
-                if let Some(new) = patch.dielectrics {
-                    *dielectrics = new;
-                }
-                if let Some(new) = patch.leave_out {
-                    *leave_out = new;
-                }
-                if let Some(new) = patch.components {
-                    *components = new;
                 }
             }
             _ => {}

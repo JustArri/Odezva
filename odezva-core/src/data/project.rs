@@ -11,7 +11,6 @@ use crate::{
         anchors::{Placing, Spot},
         board::{
             self, BoardFile, BoardFiles, BoardImport, BoardImported, BoardReimport, BoardText,
-            Components,
         },
         domain::{Dimension, Domain, DomainInfo, DomainPatch},
         element::{ElementId, ElementInfo, ElementInput, ElementPatch, Elements},
@@ -364,23 +363,6 @@ fn parents(nodes: &Nodes) -> impl Fn(NodeId) -> Option<NodeId> + '_ {
 }
 
 impl ProjectDefinition {
-    /// Each board's content tags, for the boards whose file reads.
-    fn board_tags(&self) -> Vec<(NodeId, Vec<String>)> {
-        self.geometry
-            .ids()
-            .into_iter()
-            .filter(|&id| {
-                self.geometry
-                    .get(id)
-                    .is_some_and(|node| matches!(node.kind(), NodeKind::Board { .. }))
-            })
-            .filter_map(|id| {
-                let board = self.board_of(id).ok()?;
-                Some((id, crate::data::board::tags(&board)))
-            })
-            .collect()
-    }
-
     fn geometry_tags(&self) -> Vec<TagInfo> {
         let mut tags: BTreeMap<String, TagInfo> = BTreeMap::new();
         for id in self.geometry.ids() {
@@ -392,58 +374,27 @@ impl ProjectDefinition {
                     .push(id);
             }
         }
-        for (id, own) in self.board_tags() {
-            for tag in own {
-                tags.entry(tag.clone())
-                    .or_insert_with(|| TagInfo::new(&tag))
-                    .boards
-                    .push(id);
-            }
-        }
         tags.into_values().collect()
     }
 
-    /// The nodes of `tag`, and the boards whose content carries it.
+    /// The nodes of `tag`.
     fn tagged(&self, tag: &str) -> Vec<NodeId> {
-        let mut ids = self.geometry.tagged(tag);
-        ids.extend(
-            self.board_tags()
-                .into_iter()
-                .filter(|(_, own)| own.iter().any(|known| known == tag))
-                .map(|(id, _)| id),
-        );
-        ids.sort();
-        ids.dedup();
-        ids
+        self.geometry.tagged(tag)
     }
 
     fn set_tag_enabled(&mut self, tag: &str, enabled: bool) -> Result<Vec<NodeId>, ProjectError> {
         check_tag(tag)?;
-        let boards: Vec<NodeId> = self
-            .board_tags()
-            .into_iter()
-            .filter(|(_, own)| own.iter().any(|known| known == tag))
-            .map(|(id, _)| id)
-            .collect();
         let carried = self.geometry.ids().into_iter().any(|id| {
             self.geometry
                 .get(id)
                 .is_some_and(|node| node.tags().iter().any(|own| own == tag))
         });
-        if !carried && boards.is_empty() {
+        if !carried {
             return Err(ProjectError::InvalidNode(format!(
-                "no node or board has the tag '{tag}'"
+                "no node has the tag '{tag}'"
             )));
         }
         let mut changed = self.geometry.set_enabled(tag, enabled);
-        for id in boards {
-            let node = self.geometry.get_mut(id).expect("listed");
-            if let NodeKind::Board { leave_out, .. } = node.kind_mut()
-                && leave_out.set(tag, !enabled)
-            {
-                changed.push(id);
-            }
-        }
         changed.sort();
         Ok(changed)
     }
@@ -508,7 +459,7 @@ impl ProjectDefinition {
     }
 
     /// The children of `parent` (none: the top) in the tree's order.
-    fn children(&self, parent: Option<NodeId>) -> Vec<NodeId> {
+    pub(crate) fn children(&self, parent: Option<NodeId>) -> Vec<NodeId> {
         self.order.children(parent, parents(&self.geometry))
     }
 
@@ -638,10 +589,7 @@ impl ProjectDefinition {
             .geometry
             .get(id)
             .ok_or_else(|| format!("there is no node {id}"))?;
-        let NodeKind::Board {
-            source, stackup, ..
-        } = node.kind()
-        else {
+        let NodeKind::Board { source } = node.kind() else {
             return Err(format!(
                 "'{}' is a {}, not a board",
                 self.geometry.path(id),
@@ -654,10 +602,24 @@ impl ProjectDefinition {
             .ok_or_else(|| format!("board '{}' has lost its file", self.geometry.path(id)))?;
         let board = board::read(file)
             .map_err(|error| format!("board '{}': {error}", self.geometry.path(id)))?;
+        let stackup: BTreeMap<&str, _> = self
+            .children(Some(id))
+            .into_iter()
+            .filter_map(|child| {
+                let node = self.geometry.get(child)?;
+                match node.kind() {
+                    NodeKind::BoardLayer {
+                        thickness: Some(thickness),
+                        ..
+                    } => Some((node.name(), thickness)),
+                    _ => None,
+                }
+            })
+            .collect();
         if stackup.is_empty() {
             return Ok(board);
         }
-        // The stackup's thicknesses, mm, where its fields give them; a
+        // The layers' thicknesses, mm, where their fields give them; a
         // field without a value keeps the file's, and the model reports it.
         let mm = self.units.si_factor(Quantity::Length) / 1e-3;
         let thickness = |layer: &str| {
@@ -1045,33 +1007,54 @@ impl ProjectDefinition {
         name
     }
 
-    /// Replaces the lumped elements board node `id` made from `old`'s
-    /// components with those of `board` (none unless it asks for them);
-    /// returns notes on what it left out.
-    fn board_elements(
+    /// The part node of board `id` for `reference`.
+    fn board_part(&self, id: NodeId, reference: &str) -> Option<NodeId> {
+        let parts = self.board_child(id, board::PARTS, |kind| {
+            matches!(kind, NodeKind::BoardParts)
+        })?;
+        self.board_child(parts, reference, |kind| matches!(kind, NodeKind::BoardPart))
+    }
+
+    /// The child of `parent` named `name` whose kind `is`.
+    fn board_child(
+        &self,
+        parent: NodeId,
+        name: &str,
+        is: impl Fn(&NodeKind<ExprField>) -> bool,
+    ) -> Option<NodeId> {
+        self.children(Some(parent)).into_iter().find(|&child| {
+            self.geometry
+                .get(child)
+                .is_some_and(|node| node.name() == name && is(node.kind()))
+        })
+    }
+
+    /// Deletes the elements board `id`'s import made: those on its parts,
+    /// or on the board itself, named by a component of `boards`.
+    fn drop_board_elements(
         &mut self,
         id: NodeId,
-        old: Option<&crate::data::kicad::Board>,
-        board: &crate::data::kicad::Board,
-    ) -> Result<Vec<String>, ProjectError> {
-        use crate::data::element::{Circuit, Topology};
-        let Some(NodeKind::Board {
-            components: wanted, ..
-        }) = self.geometry.get(id).map(|node| node.kind().clone())
-        else {
-            return Ok(Vec::new());
-        };
-        let (found, mut notes) = board::components(board);
-        let mut references: HashSet<String> = found.iter().map(|c| c.reference.clone()).collect();
-        if let Some(old) = old {
-            references.extend(board::components(old).0.into_iter().map(|c| c.reference));
-        }
+        boards: &[&crate::data::kicad::Board],
+    ) -> Result<(), ProjectError> {
+        let references: HashSet<String> = boards
+            .iter()
+            .flat_map(|board| board::components(board).0)
+            .map(|component| component.reference)
+            .collect();
         let made: Vec<ElementId> = self
             .elements
             .iter()
             .filter(|(_, element)| {
-                element.placing().parent == Some(NodeRef::Id(id))
-                    && references.contains(element.name())
+                let on = match element.placing().parent {
+                    Some(NodeRef::Id(parent)) => {
+                        parent == id
+                            || self.geometry.parent(parent).and_then(|parts| {
+                                self.geometry.parent(parts)
+                            }) == Some(id)
+                    }
+                    _ => false,
+                };
+                on && references.contains(element.name())
             })
             .map(|(element, _)| element)
             .collect();
@@ -1079,12 +1062,25 @@ impl ProjectDefinition {
             self.elements.delete(element, &mut self.expressions)?;
             self.setups.forget(Switchable::Element(element));
         }
-        if wanted == Components::None {
-            return Ok(Vec::new());
-        }
+        Ok(())
+    }
+
+    /// Makes the lumped elements of board `id`'s two-pad resistors,
+    /// inductors and capacitors, each on its part node; answers notes on
+    /// those it could not.
+    fn board_elements(
+        &mut self,
+        id: NodeId,
+        board: &crate::data::kicad::Board,
+    ) -> Result<Vec<String>, ProjectError> {
+        use crate::data::element::{Circuit, Topology};
+        let (found, mut notes) = board::components(board);
         let si = |quantity| self.units.si_factor(quantity);
         let (henry, farad) = (si(Quantity::Inductance), si(Quantity::Capacitance));
         for component in found {
+            let Some(part) = self.board_part(id, &component.reference) else {
+                continue;
+            };
             if self
                 .elements
                 .iter()
@@ -1133,7 +1129,7 @@ impl ProjectDefinition {
                     capacitance,
                 },
                 placing: Placing {
-                    parent: Some(NodeRef::Id(id)),
+                    parent: Some(NodeRef::Id(part)),
                     gap: false,
                 },
             };
@@ -1141,6 +1137,242 @@ impl ProjectDefinition {
                 .create(input, self.domain.dimension(), &mut self.expressions)?;
         }
         Ok(notes)
+    }
+
+    /// Board `id`'s layers' settings, by layer name: the dielectrics'
+    /// materials, every layer's thickness as its expression.
+    fn board_settings(&self, id: NodeId) -> (BTreeMap<String, MaterialId>, BTreeMap<String, String>) {
+        let mut materials = BTreeMap::new();
+        let mut thicknesses = BTreeMap::new();
+        for child in self.children(Some(id)) {
+            let Some(node) = self.geometry.get(child) else {
+                continue;
+            };
+            if let NodeKind::BoardLayer { material, .. } = node.kind() {
+                materials.insert(node.name().to_owned(), *material);
+            }
+            if let NodeKind::BoardLayer {
+                thickness: Some(info),
+                ..
+            } = crate::data::field::field_infos(node.kind(), &self.expressions)
+            {
+                thicknesses.insert(node.name().to_owned(), info.expression);
+            }
+        }
+        (materials, thicknesses)
+    }
+
+    /// Makes board `id`'s children what `board` has, keeping those still
+    /// there with their settings: its layers, top down, a dielectric of
+    /// its material in `dielectrics`, a new copper layer of `copper`, each
+    /// of its thickness in `stackup`; their nets; its vias; its parts.
+    /// Notes what is gone.
+    fn board_children(
+        &mut self,
+        id: NodeId,
+        board: &crate::data::kicad::Board,
+        dielectrics: &BTreeMap<String, MaterialId>,
+        copper: MaterialId,
+        stackup: &BTreeMap<String, String>,
+        notes: &mut Vec<String>,
+    ) -> Result<(), ProjectError> {
+        let mut wanted = Vec::new();
+        for (layer, is_copper) in board::layer_names(board) {
+            let existing =
+                self.board_child(id, &layer, |kind| matches!(kind, NodeKind::BoardLayer { .. }));
+            let material = if is_copper {
+                existing
+                    .and_then(|child| self.geometry.get(child)?.kind().material())
+                    .unwrap_or(copper)
+            } else {
+                *dielectrics.get(&layer).ok_or_else(|| {
+                    ProjectError::InvalidNode(format!("board layer '{layer}' has no material"))
+                })?
+            };
+            let thickness = stackup.get(&layer).cloned();
+            let child = match existing {
+                Some(child) => {
+                    let patch = NodePatch {
+                        material: Some(Some(material)),
+                        thickness: Some(thickness),
+                        ..Default::default()
+                    };
+                    self.geometry.update(
+                        child,
+                        patch,
+                        None,
+                        self.domain.dimension(),
+                        &mut self.expressions,
+                    )?;
+                    child
+                }
+                None => self.board_node(
+                    id,
+                    &layer,
+                    NodeKind::BoardLayer {
+                        material,
+                        thickness,
+                    },
+                    Some(format!("{}{layer}", board::LAYER_TAG)),
+                )?,
+            };
+            wanted.push(child);
+            if is_copper {
+                self.board_nets(child, &board::layer_nets(board, &layer), notes)?;
+            }
+        }
+        let nets = board::via_nets(board);
+        if !nets.is_empty() {
+            let vias = match self.board_child(id, board::VIAS, |kind| {
+                matches!(kind, NodeKind::BoardVias)
+            }) {
+                Some(vias) => vias,
+                None => self.board_node(id, board::VIAS, NodeKind::BoardVias, None)?,
+            };
+            wanted.push(vias);
+            self.board_nets(vias, &nets, notes)?;
+        }
+        let references = board::part_references(board);
+        if !references.is_empty() {
+            let parts = match self.board_child(id, board::PARTS, |kind| {
+                matches!(kind, NodeKind::BoardParts)
+            }) {
+                Some(parts) => parts,
+                None => self.board_node(id, board::PARTS, NodeKind::BoardParts, None)?,
+            };
+            wanted.push(parts);
+            let mut kept = Vec::new();
+            for reference in &references {
+                let part = match self.board_child(parts, reference, |kind| {
+                    matches!(kind, NodeKind::BoardPart)
+                }) {
+                    Some(part) => part,
+                    None => self.board_node(parts, reference, NodeKind::BoardPart, None)?,
+                };
+                kept.push(part);
+            }
+            self.keep_board_children(parts, &kept, notes)?;
+        }
+        self.keep_board_children(id, &wanted, notes)
+    }
+
+    /// Makes `parent`'s nets those of `nets`, keeping those still there.
+    fn board_nets(
+        &mut self,
+        parent: NodeId,
+        nets: &[String],
+        notes: &mut Vec<String>,
+    ) -> Result<(), ProjectError> {
+        let mut kept = Vec::new();
+        for net in nets {
+            let existing = self.children(Some(parent)).into_iter().find(|&child| {
+                self.geometry.get(child).is_some_and(
+                    |node| matches!(node.kind(), NodeKind::BoardNet { net: own } if own == net),
+                )
+            });
+            let child = match existing {
+                Some(child) => child,
+                None => {
+                    // Nets whose names differ by their separators alone
+                    // get numbers.
+                    let base = board::net_node_name(net);
+                    let mut name = base.clone();
+                    let mut number = 1;
+                    while self.board_child(parent, &name, |_| true).is_some() {
+                        number += 1;
+                        name = format!("{base} {number}");
+                    }
+                    let tag = (!net.is_empty()).then(|| format!("{}{net}", board::NET_TAG));
+                    self.board_node(
+                        parent,
+                        &name,
+                        NodeKind::BoardNet { net: net.clone() },
+                        tag,
+                    )?
+                }
+            };
+            kept.push(child);
+        }
+        self.keep_board_children(parent, &kept, notes)
+    }
+
+    /// Creates a child of a board's, last in `parent`, with `tag` when it
+    /// makes one.
+    fn board_node(
+        &mut self,
+        parent: NodeId,
+        name: &str,
+        kind: NodeKind<String>,
+        tag: Option<String>,
+    ) -> Result<NodeId, ProjectError> {
+        let mut input = NodeInput::new(name, kind);
+        input.tags = tag.into_iter().filter(|tag| check_tag(tag).is_ok()).collect();
+        let (child, _) = self.geometry.create(
+            input,
+            Some(parent),
+            self.domain.dimension(),
+            &mut self.expressions,
+        )?;
+        self.place(child, Some(parent), None);
+        Ok(child)
+    }
+
+    /// Deletes `parent`'s children other than `kept`, with what is on
+    /// them, noting each, and orders `kept` as listed.
+    fn keep_board_children(
+        &mut self,
+        parent: NodeId,
+        kept: &[NodeId],
+        notes: &mut Vec<String>,
+    ) -> Result<(), ProjectError> {
+        for child in self.children(Some(parent)) {
+            if !kept.contains(&child) {
+                notes.push(format!(
+                    "the board has no '{}' any more: removed",
+                    self.geometry.path(child)
+                ));
+                self.remove_node(child, true)?;
+            }
+        }
+        for (index, &child) in kept.iter().enumerate() {
+            self.place(child, Some(parent), Some(index));
+        }
+        Ok(())
+    }
+
+    /// Refuses an edit that would make, delete, move or rename a board's
+    /// child, or put a node in a board: its import does that.
+    fn check_board_edit(
+        &self,
+        node: Option<NodeId>,
+        kind: Option<&NodeKind<String>>,
+        parent: Option<NodeId>,
+    ) -> Result<(), ProjectError> {
+        let refuse = |what: String| {
+            Err(ProjectError::InvalidNode(format!(
+                "{what}: a board's layers, nets, vias and parts come from its file; \
+                 re-import it to change them, or disable them"
+            )))
+        };
+        if let Some(kind) = kind
+            && kind.of_board()
+        {
+            return refuse(format!("a {} cannot be made", kind.name()));
+        }
+        if let Some(node) = node.and_then(|id| self.geometry.get(id).map(|n| (id, n)))
+            && node.1.kind().of_board()
+        {
+            return refuse(format!("'{}' cannot be changed so", self.geometry.path(node.0)));
+        }
+        if let Some(parent) = parent.and_then(|id| self.geometry.get(id).map(|n| (id, n)))
+            && (parent.1.kind().of_board() || matches!(parent.1.kind(), NodeKind::Board { .. }))
+        {
+            return refuse(format!(
+                "nothing can be put in '{}'",
+                self.geometry.path(parent.0)
+            ));
+        }
+        Ok(())
     }
 
     /// Imports a KiCad board as a new board node.
@@ -1165,57 +1397,65 @@ impl ProjectDefinition {
         )?;
         let copper = match input.copper {
             Some(copper) => copper,
-            None => self
-                .materials
-                .find_builtin(crate::data::material::BuiltinMaterial::Pec)
-                .ok_or_else(|| ProjectError::InvalidNode("the project has no PEC".into()))?,
+            None => self.pec()?,
         };
-        let mut node = NodeInput::new(
-            input.name,
-            NodeKind::Board {
-                source,
-                copper,
-                dielectrics,
-                leave_out: Default::default(),
-                components: input.components,
-                stackup,
-            },
-        );
+        self.check_material(Some(copper))?;
+        let mut node = NodeInput::new(input.name, NodeKind::Board { source });
         node.parent = input.parent;
-        let id = self.create_node(node, None)?;
-        notes.extend(self.board_elements(id, None, &board)?);
+        // Not as `create_node` makes a board: with what was asked for.
+        self.check_kind(&node.kind)?;
+        let parent = self.geometry.check_parent(None, node.parent.as_ref())?;
+        self.check_board_edit(None, None, parent)?;
+        let index = node.index;
+        let (id, _) = self.geometry.create(
+            node,
+            parent,
+            self.domain.dimension(),
+            &mut self.expressions,
+        )?;
+        self.place(id, parent, index);
+        self.board_children(id, &board, &dielectrics, copper, &stackup, &mut notes)?;
+        notes.extend(self.board_elements(id, &board)?);
         Ok(BoardImported { node: id, notes })
     }
 
-    /// Replaces board node `id`'s file, keeping its settings: materials of
-    /// layers still there, what it leaves out, its components' choice.
+    fn pec(&self) -> Result<MaterialId, ProjectError> {
+        self.materials
+            .find_builtin(crate::data::material::BuiltinMaterial::Pec)
+            .ok_or_else(|| ProjectError::InvalidNode("the project has no PEC".into()))
+    }
+
+    /// Replaces board node `id`'s file, keeping its children's settings by
+    /// name: whether each is enabled, its tags, a layer's material and
+    /// thickness. Its parts' elements are made again.
     fn reimport_board(
         &mut self,
         id: NodeId,
         input: BoardReimport,
     ) -> Result<BoardImported, ProjectError> {
-        let old = self.board_of(id).ok();
-        let stackup_before: BTreeMap<String, String> = match self
-            .geometry
-            .get(id)
-            .map(|node| crate::data::field::field_infos(node.kind(), &self.expressions))
-        {
-            Some(NodeKind::Board { stackup, .. }) => stackup
-                .into_iter()
-                .map(|(layer, info)| (layer, info.expression))
-                .collect(),
-            _ => BTreeMap::new(),
-        };
-        let Some(NodeKind::Board {
-            dielectrics,
-            leave_out,
-            ..
-        }) = self.geometry.get(id).map(|node| node.kind().clone())
-        else {
+        if !matches!(
+            self.geometry.get(id).map(|node| node.kind()),
+            Some(NodeKind::Board { .. })
+        ) {
             return Err(ProjectError::InvalidNode(format!(
                 "'{}' is not a board",
                 self.geometry.path(id)
             )));
+        }
+        let old = self.board_of(id).ok();
+        let (materials, stackup_before) = self.board_settings(id);
+        // A new copper layer takes the copper of those there.
+        let copper = match self.children(Some(id)).into_iter().find_map(|child| {
+            let node = self.geometry.get(child)?;
+            let is_copper = old.as_ref().is_some_and(|old| {
+                board::layer_names(old)
+                    .iter()
+                    .any(|(name, copper)| *copper && name == node.name())
+            });
+            is_copper.then(|| node.kind().material()).flatten()
+        }) {
+            Some(copper) => copper,
+            None => self.pec()?,
         };
         let (source, board) = self.store_board(&input.file_name, input.content)?;
         let mut notes = board.notes.clone();
@@ -1223,58 +1463,24 @@ impl ProjectDefinition {
         let mut removed = Vec::new();
         let dielectrics = self.dielectric_materials(
             &board,
-            &dielectrics,
+            &materials,
             choice.map(|choice| choice.dielectric),
             &mut notes,
             &mut removed,
         )?;
         let stackup =
             self.stackup_parameters(&board, &stackup_before, choice, &mut notes, &mut removed)?;
-        let layers: Vec<&str> = board
-            .stack
-            .iter()
-            .map(|layer| match layer {
-                crate::data::kicad::Layer::Copper { name, .. }
-                | crate::data::kicad::Layer::Dielectric { name, .. } => name.as_str(),
-            })
-            .collect();
-        for layer in &leave_out.layers {
-            if !layers.contains(&layer.as_str()) {
-                notes.push(format!(
-                    "the board has no layer '{layer}' to leave out any more"
-                ));
-            }
-        }
-        for net in &leave_out.nets {
-            if !board.copper.iter().any(|copper| &copper.net == net) {
-                notes.push(format!(
-                    "the board has no net '{net}' to leave out any more"
-                ));
-            }
-        }
-        let node = self.geometry.get_mut(id).expect("checked");
-        if let NodeKind::Board {
-            source: own_source,
-            dielectrics: own,
-            ..
-        } = node.kind_mut()
+        let boards: Vec<&crate::data::kicad::Board> =
+            old.as_deref().into_iter().chain([&*board]).collect();
+        self.drop_board_elements(id, &boards)?;
+        if let NodeKind::Board { source: own } =
+            self.geometry.get_mut(id).expect("checked").kind_mut()
         {
-            *own_source = source;
-            *own = dielectrics;
+            *own = source;
         }
-        let patch = NodePatch {
-            stackup: Some(stackup),
-            ..Default::default()
-        };
-        self.geometry.update(
-            id,
-            patch,
-            None,
-            self.domain.dimension(),
-            &mut self.expressions,
-        )?;
+        self.board_children(id, &board, &dielectrics, copper, &stackup, &mut notes)?;
         self.drop_board_parameters(removed, &mut notes)?;
-        notes.extend(self.board_elements(id, old.as_deref(), &board)?);
+        notes.extend(self.board_elements(id, &board)?);
         Ok(BoardImported { node: id, notes })
     }
 
@@ -1290,6 +1496,7 @@ impl ProjectDefinition {
             Some(parent) => Some(parent),
             None => self.geometry.check_parent(None, input.parent.as_ref())?,
         };
+        self.check_board_edit(None, Some(&input.kind), parent)?;
         let index = input.index;
         let children = std::mem::take(&mut input.children);
         if !children.is_empty() && !input.kind.holds_nodes() {
@@ -1315,7 +1522,23 @@ impl ProjectDefinition {
             }
             self.create_node(child, Some(id))?;
         }
+        if let Some(NodeKind::Board { .. }) = self.geometry.get(id).map(|node| node.kind()) {
+            self.fill_board(id)?;
+        }
         Ok(id)
+    }
+
+    /// Makes new board `id`'s children from its file, as an import with
+    /// nothing asked for makes them, and its parts' elements.
+    fn fill_board(&mut self, id: NodeId) -> Result<(), ProjectError> {
+        let board = self.board_of(id).map_err(ProjectError::InvalidNode)?;
+        let (mut notes, mut removed) = (Vec::new(), Vec::new());
+        let dielectrics =
+            self.dielectric_materials(&board, &BTreeMap::new(), None, &mut notes, &mut removed)?;
+        let copper = self.pec()?;
+        self.board_children(id, &board, &dielectrics, copper, &BTreeMap::new(), &mut notes)?;
+        self.board_elements(id, &board)?;
+        Ok(())
     }
 
     fn update_node(&mut self, id: NodeId, patch: NodePatch) -> Result<(), ProjectError> {
@@ -1325,17 +1548,17 @@ impl ProjectDefinition {
         if let Some(material) = patch.material {
             self.check_material(material)?;
         }
-        for &material in patch.dielectrics.iter().flat_map(|all| all.values()) {
-            self.check_material(Some(material))?;
-        }
-        let components_before = match self.geometry.get(id).map(|node| node.kind()) {
-            Some(NodeKind::Board { components, .. }) => Some(*components),
-            _ => None,
-        };
         let parent = match &patch.parent {
             Some(parent) => Some(self.geometry.check_parent(Some(id), parent.as_ref())?),
             None => None,
         };
+        if patch.name.is_some()
+            || patch.parent.is_some()
+            || patch.index.is_some()
+            || patch.transform.is_some()
+        {
+            self.check_board_edit(Some(id), None, parent.flatten())?;
+        }
         let before = self.geometry.parent(id);
         let index = patch.index;
         self.geometry.update(
@@ -1349,15 +1572,6 @@ impl ProjectDefinition {
         if after != before || index.is_some() {
             self.place(id, after, index);
         }
-        let components_after = match self.geometry.get(id).map(|node| node.kind()) {
-            Some(NodeKind::Board { components, .. }) => Some(*components),
-            _ => None,
-        };
-        if components_after != components_before
-            && let Ok(board) = self.board_of(id)
-        {
-            self.board_elements(id, None, &board)?;
-        }
         Ok(())
     }
 
@@ -1365,6 +1579,14 @@ impl ProjectDefinition {
         if !self.geometry.contains(id) {
             return Err(ProjectError::NodeNotFound(id));
         }
+        self.check_board_edit(Some(id), None, None)?;
+        // A board goes with its children: they are its file's.
+        let board = matches!(self.geometry.get(id).map(|node| node.kind()), Some(NodeKind::Board { .. }));
+        self.remove_node(id, with_contents || board)
+    }
+
+    /// Deletes a node, one holding others only `with_contents`.
+    fn remove_node(&mut self, id: NodeId, with_contents: bool) -> Result<(), ProjectError> {
         let children = self.children(Some(id));
         if !children.is_empty() && !with_contents {
             return Err(ProjectError::InUse {
@@ -8030,11 +8252,8 @@ mod tests {
     }
 
     #[test]
-    fn a_boards_layers_and_nets_are_tags() {
-        use crate::data::{
-            board::{BoardImport, Components},
-            node::NodeKind,
-        };
+    fn a_boards_layers_and_nets_are_tagged_nodes() {
+        use crate::data::{board::BoardImport, node::NodeKind};
 
         let mut project = Project::new(
             "board".into(),
@@ -8050,25 +8269,42 @@ mod tests {
                 content: include_str!("kicad/sample.kicad_pcb").into(),
                 parent: None,
                 copper: None,
-                components: Components::Lumped,
                 parameters: Default::default(),
             })
             .unwrap()
             .node;
         // None asked for: the file's values, no parameters.
         assert!(project.parameters().is_empty());
+        let geometry = &project.definition.geometry;
+        let paths = |ids: &[NodeId]| -> Vec<String> {
+            ids.iter().map(|&id| geometry.path(id)).collect()
+        };
+        let children = |id| paths(&project.definition.children(Some(id)));
+        assert_eq!(
+            children(board),
+            ["pcb/F.Cu", "pcb/dielectric 1", "pcb/B.Cu", "pcb/vias", "pcb/parts"]
+        );
+        let at = |path: &str| {
+            geometry
+                .ids()
+                .into_iter()
+                .find(|&id| geometry.path(id) == path)
+                .unwrap_or_else(|| panic!("no {path}"))
+        };
+        assert!(children(at("pcb/F.Cu")).contains(&"pcb/F.Cu/RF".to_owned()));
+        assert!(matches!(
+            geometry.get(at("pcb/F.Cu/RF")).unwrap().kind(),
+            NodeKind::BoardNet { net } if net == "/RF"
+        ));
+        assert_eq!(children(at("pcb/parts")), ["pcb/parts/AE1", "pcb/parts/C1", "pcb/parts/J1", "pcb/parts/R1"]);
         let tags = project.geometry_tags();
-        for tag in ["layer:B.Cu", "layer:F.Cu", "net:GND", "net:/RF"] {
-            let info = tags.iter().find(|info| info.tag == tag).expect(tag);
-            assert_eq!(info.boards, [board]);
-            assert!(info.nodes.is_empty());
-        }
-        let ids: Vec<NodeId> = project
-            .tagged_nodes("net:GND")
-            .iter()
-            .map(|node| node.id)
-            .collect();
-        assert_eq!(ids, [board]);
+        let tagged = |tag: &str| paths(&tags.iter().find(|info| info.tag == tag).expect(tag).nodes);
+        assert_eq!(tagged("layer:B.Cu"), ["pcb/B.Cu"]);
+        assert_eq!(tagged("net:/RF"), ["pcb/F.Cu/RF", "pcb/B.Cu/RF", "pcb/vias/RF"]);
+        let ground = tagged("net:GND");
+        assert!(ground.contains(&"pcb/B.Cu/GND".to_owned()));
+        assert!(ground.contains(&"pcb/vias/GND".to_owned()));
+        let layer = at("pcb/B.Cu");
         let gnd = |model: &Model| {
             model
                 .sheets
@@ -8095,25 +8331,50 @@ mod tests {
                 .any(|sheet| sheet.name.starts_with("pcb/F.Cu/"))
         );
 
-        // Disabling the tag leaves the net out of the board itself.
-        let leave_out =
-            |project: &Project| match project.definition.geometry.get(board).unwrap().kind() {
-                NodeKind::Board { leave_out, .. } => leave_out.clone(),
-                _ => unreachable!(),
-            };
-        assert_eq!(project.set_tag_enabled("net:GND", false).unwrap(), [board]);
-        assert_eq!(leave_out(&project).nets, ["GND"]);
+        // Disabling the tag disables the net's nodes.
+        assert_eq!(
+            project.set_tag_enabled("net:GND", false).unwrap().len(),
+            ground.len()
+        );
         assert!(!gnd(&project.update_model().clone()));
-        assert_eq!(project.set_tag_enabled("net:GND", true).unwrap(), [board]);
-        assert!(leave_out(&project).is_empty());
+        project.set_tag_enabled("net:GND", true).unwrap();
+        assert!(gnd(&project.update_model().clone()));
         assert!(project.set_tag_enabled("net:VCC", false).is_err());
+
+        // The import makes and names a board's children.
+        let renamed = project.update_node(
+            layer,
+            NodePatch {
+                name: Some("bottom".into()),
+                ..Default::default()
+            },
+        );
+        assert!(renamed.is_err());
+        assert!(project.delete_node(layer, true).is_err());
+        let mut stray = NodeInput::new("stray", NodeKind::Group);
+        stray.parent = Some(NodeRef::Id(board));
+        assert!(project.create_node(stray).is_err());
+        let mut layer_input = NodeInput::new("extra", NodeKind::BoardParts);
+        layer_input.parent = None;
+        assert!(project.create_node(layer_input).is_err());
+
+        // A board made again, as undo does, makes its children again.
+        let NodeKind::Board { source } = project.definition.geometry.get(board).unwrap().kind()
+        else {
+            unreachable!("a board");
+        };
+        let source = source.clone();
+        let again = project
+            .create_node(NodeInput::new("again", NodeKind::Board { source }))
+            .unwrap();
+        assert_eq!(project.definition.children(Some(again)).len(), 5);
+        assert!(project.update_model().is_valid());
     }
 
     #[test]
     fn boards_import_model_anchor_and_reimport() {
         use crate::data::{
-            board::{BoardImport, BoardReimport, Components, LeaveOut},
-            node::NodeKind,
+            board::{BoardImport, BoardReimport},
         };
 
         const SAMPLE: &str = include_str!("kicad/sample.kicad_pcb");
@@ -8144,7 +8405,6 @@ mod tests {
                 content: SAMPLE.into(),
                 parent: None,
                 copper: None,
-                components: Components::Lumped,
                 parameters: crate::data::board::BoardParameters {
                     thickness: true,
                     copper: true,
@@ -8160,6 +8420,20 @@ mod tests {
             imported.notes
         );
         assert_eq!(project.definition.elements.iter().count(), 2);
+        let path = |project: &Project, id: NodeId| project.definition.geometry.path(id);
+        let parent_of = |project: &Project, name: &str| {
+            let (_, element) = project
+                .definition
+                .elements
+                .iter()
+                .find(|(_, e)| e.name() == name)
+                .unwrap();
+            match element.placing().parent {
+                Some(NodeRef::Id(parent)) => path(project, parent),
+                _ => panic!("{name} has no parent"),
+            }
+        };
+        assert_eq!(parent_of(&project, "C1"), "pcb/parts/C1");
         assert_eq!(project.definition.boards.len(), 1);
         assert!(
             project
@@ -8229,15 +8503,37 @@ mod tests {
         set(&mut project, "pcb_h_dielectric_1", "1.6");
         set(&mut project, "pcb_er_fr4", "4 + 0.3");
 
+        // A disabled part takes its element out.
+        let part = |project: &Project, reference: &str| {
+            let geometry = &project.definition.geometry;
+            geometry
+                .ids()
+                .into_iter()
+                .find(|&id| geometry.path(id) == format!("pcb/parts/{reference}"))
+        };
+        let c1 = part(&project, "C1").unwrap();
+        let enable = |project: &mut Project, id, enabled| {
+            project
+                .update_node(
+                    id,
+                    NodePatch {
+                        enabled: Some(enabled),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+        enable(&mut project, c1, false);
+        let model = project.update_model().clone();
+        assert!(model.elements.iter().all(|e| e.name != "C1"));
+        enable(&mut project, c1, true);
+
         // Leaving out the ground net and moving the board.
+        project.set_tag_enabled("net:GND", false).unwrap();
         project
             .update_node(
                 board,
                 NodePatch {
-                    leave_out: Some(LeaveOut {
-                        layers: Vec::new(),
-                        nets: vec!["GND".into()],
-                    }),
                     transform: Some(crate::data::transform::Transform {
                         translate: Some(p("0", "0", "1")),
                         ..Default::default()
@@ -8331,12 +8627,19 @@ mod tests {
             .map(|(_, e)| e.name().to_owned())
             .collect();
         assert!(names.contains(&"C9".to_owned()) && !names.contains(&"C1".to_owned()));
-        let Some(NodeKind::Board { leave_out, .. }) =
-            project.definition.geometry.get(board).map(|n| n.kind())
-        else {
-            panic!("a board");
-        };
-        assert_eq!(leave_out.nets, ["GND"]);
+        assert_eq!(parent_of(&project, "C9"), "pcb/parts/C9");
+        assert!(part(&project, "C1").is_none());
+        assert!(
+            again.notes.iter().any(|note| note.contains("pcb/parts/C1")),
+            "{:?}",
+            again.notes
+        );
+        // The ground net's nodes stay disabled.
+        let ground = project.definition.geometry.tagged("net:GND");
+        assert!(!ground.is_empty());
+        assert!(ground.iter().all(|&id| {
+            !project.definition.geometry.get(id).unwrap().enabled()
+        }));
         let model = project.update_model().clone();
         let c9 = model.elements.iter().find(|e| e.name == "C9").unwrap();
         let z = c9
@@ -8379,7 +8682,6 @@ mod tests {
                 content: SAMPLE.into(),
                 parent: None,
                 copper: None,
-                components: Components::None,
                 parameters: Default::default(),
             })
             .is_err()
@@ -9796,8 +10098,7 @@ mod tests {
         let names: Vec<&str> = tags.iter().map(|info| info.tag.as_str()).collect();
         assert_eq!(names, ["end", "shell"]);
         assert_eq!(tags[1].nodes, [group, last]);
-        assert!(tags[1].boards.is_empty());
-        let ids = |nodes: Vec<NodeInfo>| -> Vec<NodeId> {
+                let ids = |nodes: Vec<NodeInfo>| -> Vec<NodeId> {
             nodes.into_iter().map(|node| node.id).collect()
         };
         // A group's tag covers what is in it.

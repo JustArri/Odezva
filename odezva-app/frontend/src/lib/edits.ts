@@ -223,12 +223,22 @@ function nodeFields(info: NodeInfo): NodeInput {
             return {
                 ...common,
                 kind: 'board',
-                source: info.source,
-                copper: info.copper,
-                dielectrics: info.dielectrics ?? {},
-                leave_out: info.leave_out ?? {},
-                components: info.components ?? 'none'
+                source: info.source
             };
+        // A board's import makes these; they come back with it.
+        case 'board_layer':
+            return {
+                ...common,
+                kind: 'board_layer',
+                material: info.material,
+                ...(info.thickness ? { thickness: info.thickness.expression } : {})
+            };
+        case 'board_net':
+            return { ...common, kind: 'board_net', net: info.net };
+        case 'board_vias':
+        case 'board_parts':
+        case 'board_part':
+            return { ...common, kind: info.kind };
         case 'mesh':
             return {
                 ...common,
@@ -242,8 +252,9 @@ function nodeFields(info: NodeInfo): NodeInput {
 
 /** A node and what it holds, to create them again. */
 function nodeTree(details: ProjectDetails, info: NodeInfo, depth = 0): NodeInput {
+    // A board makes its children again from its file.
     const children =
-        depth > details.geometry.length
+        depth > details.geometry.length || info.kind === 'board'
             ? []
             : details.geometry
                   .filter((entry) => entry.parent === info.id)
@@ -263,12 +274,20 @@ function nodePatch(info: NodeInfo): NodePatch {
     const fields: Partial<NodeInput> = nodeFields(info);
     delete fields.kind;
     if (info.kind === 'board') {
-        // A board's file changes by re-import only; its copper is its material.
+        // A board's file changes by re-import only.
         const board = { ...fields } as Partial<Extract<NodeInput, { kind: 'board' }>>;
-        const material = board.copper;
         delete board.source;
-        delete board.copper;
-        return { ...board, material } as NodePatch;
+        return board as NodePatch;
+    }
+    if (info.kind.startsWith('board_')) {
+        // Its import names and places it: only these change.
+        return {
+            enabled: info.enabled,
+            tags: info.tags ?? [],
+            ...(info.kind === 'board_layer'
+                ? { material: info.material, thickness: info.thickness?.expression ?? null }
+                : {})
+        };
     }
     if (info.kind === 'mesh') {
         // A mesh's triangles change by re-import only.
@@ -360,10 +379,7 @@ export async function setTagEnabled(target: Target, tag: string, enabled: boolea
         label: `${enabled ? 'enable' : 'disable'} tag ‘${tag}’`,
         undo: async () => {
             for (const info of was) {
-                const patch: NodePatch = {
-                    enabled: info.enabled,
-                    ...(info.kind === 'board' ? { leave_out: info.leave_out ?? {} } : {})
-                };
+                const patch: NodePatch = { enabled: info.enabled };
                 await api.updateNode(project, resolve(project, 'nodes', info.id), patch);
             }
         },

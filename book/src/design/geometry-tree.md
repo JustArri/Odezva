@@ -400,6 +400,10 @@ one entry. STL is read in-house, vertices shared where equal.
 The common case: a circuit with an on-board antenna, laid out in KiCad,
 simulated here, changed in KiCad, simulated again.
 
+*Since 2026-12-24 a board opens into layer, net, vias and part nodes in
+place of `leave_out`, `components`, `dielectrics` and `stackup`: see
+[A board as a node tree](board-tree.md).*
+
 ```json
 { "kind": "board", "name": "board", "source": "rf.kicad_pcb",
   "copper": "sheets", "region": { "min": { ... }, "max": { ... } },
@@ -589,11 +593,10 @@ radome, every feed, a board's ground net.
   carries it. Only geometry nodes carry them; elements, excitations and
   outputs are switched one by one.
 - **A group's tag covers what is in it**, as disabling a group does.
-- **Board content carries tags with nothing stored**: `layer:` and
-  `net:` and the names in its file. A board is one node, and its layers
-  and nets are not nodes, so these tags reach its `leave_out` instead:
-  a setup that leaves out `net:GND` builds the board as if `leave_out`
-  listed GND, and disabling the tag adds GND to it.
+- **A board's layers and nets are tagged nodes**: its import tags them
+  `layer:` and `net:` and the names in its file ([A board as a node
+  tree](board-tree.md)); at first they were tags with nothing stored,
+  reaching a `leave_out` list on the board.
 - **What uses them:** a setup's `disabled.tags`, expanded where the
   model resolves what a setup leaves out; enabling or disabling a tag,
   which sets `enabled` on the nodes that carry it (what is in them

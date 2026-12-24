@@ -16,7 +16,13 @@ import { formatNumber } from '$lib/units';
 import { outline, outlineLoops, type Outline } from '$lib/shapes';
 import { oriented, signedArea } from '$lib/contours';
 import type { XZ } from '$lib/transform';
-import { boardCopper, boardSummary, isBoard, type BoardInfo } from '$lib/boards';
+import {
+    boardCopper,
+    boardCopperMaterial,
+    boardSummary,
+    isBoard,
+    type BoardInfo
+} from '$lib/boards';
 import type { BoardView } from '$lib/generated/editor/models';
 
 type BoardViews = (details: ProjectDetails, node: BoardInfo) => BoardView | null;
@@ -37,9 +43,11 @@ export type ConductorInfo = SheetInfo | WireInfo | BoardInfo;
 export const isConductor = (node: NodeInfo): node is ConductorInfo =>
     node.kind === 'sheet' || node.kind === 'wire' || node.kind === 'board';
 
-/** A conductor's material: a board's copper. */
-export const conductorMaterial = (node: ConductorInfo) =>
-    node.kind === 'board' ? node.copper : node.material;
+/** A conductor's material: a board's copper, its first copper layer's. */
+export const conductorMaterial = (details: ProjectDetails, node: ConductorInfo) =>
+    node.kind === 'board'
+        ? boardCopperMaterial(details, node, boardView(details, node))
+        : node.material;
 
 const value = (info: ExprInfo | undefined | null) => (info ? constant(info.value) : null);
 
@@ -218,12 +226,16 @@ export function conductorPieces(details: ProjectDetails, node: ConductorInfo): V
  * Each copy's faces where they are: a sheet's, holes and all, or a wire's
  * path and each piece of a board's copper as a face without holes.
  */
-export function conductorFaces(details: ProjectDetails, node: ConductorInfo): SheetFace[] {
+export function conductorFaces(
+    details: ProjectDetails,
+    node: ConductorInfo,
+    skip?: (id: number) => boolean
+): SheetFace[] {
     const space = details.domain.dimension === 'three';
     if (node.kind === 'board') {
         const view = boardView(details, node);
         if (!view) return [];
-        const pieces = boardCopper(view, node);
+        const pieces = boardCopper(view, details, node, skip);
         return nodeMaps(details, node).flatMap((map) =>
             pieces.map((piece) => ({ outer: piece.map((p) => apply3(map, p)), holes: [] }))
         );
@@ -265,17 +277,19 @@ export function boardOutlines(details: ProjectDetails): Vec3[][] {
 
 /**
  * The enabled sheets and wires, each with its copies' faces where they are,
- * and every loop of them, holes too, as pieces.
+ * and every loop of them, holes too, as pieces; a board's copper less what
+ * `skip` names.
  */
 export function shownConductors(
-    details: ProjectDetails
+    details: ProjectDetails,
+    skip?: (id: number) => boolean
 ): { node: ConductorInfo; pieces: Vec3[][]; faces: SheetFace[] }[] {
     return details.geometry
         .filter(isConductor)
         .filter((node) => node.enabled && groupEnabled(details, node.parent))
         .filter((node) => !isProfile(details, node))
         .map((node) => {
-            const faces = conductorFaces(details, node);
+            const faces = conductorFaces(details, node, skip);
             return { node, faces, pieces: faces.flatMap((face) => [face.outer, ...face.holes]) };
         })
         .filter((entry) => entry.pieces.length);

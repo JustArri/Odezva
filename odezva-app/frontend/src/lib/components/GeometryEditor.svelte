@@ -26,11 +26,22 @@
     import minus from '@iconify-icons/lucide/minus';
     import extrudeIcon from '@iconify-icons/lucide/arrow-up-from-line';
     import revolveIcon from '@iconify-icons/lucide/rotate-3d';
+    import layerIcon from '@iconify-icons/lucide/layers';
+    import netIcon from '@iconify-icons/lucide/spline';
+    import viasIcon from '@iconify-icons/lucide/circle-dot';
+    import partsIcon from '@iconify-icons/lucide/component';
+    import partIcon from '@iconify-icons/lucide/microchip';
     import { isProfile, isSweep, sweptSheet, type SweepInfo } from '$lib/swept';
     import { toSource } from '$lib/source';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type { BoardView, NodeInfo, NodePatch, Operation } from '$lib/generated/editor/models';
+    import type {
+        BoardView,
+        LayerView,
+        NodeInfo,
+        NodePatch,
+        Operation
+    } from '$lib/generated/editor/models';
     import {
         appendConductor,
         appendGroup,
@@ -49,6 +60,7 @@
         isOperand,
         kindLabel,
         objectNoun,
+        nodeOf,
         objectOf,
         operationLabels,
         type HolderInfo,
@@ -63,6 +75,7 @@
     import {
         children,
         groupContentBounds,
+        isCollapsed,
         isInside,
         middle,
         shapeBounds,
@@ -82,7 +95,7 @@
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
     import { setupsLeavingOut } from '$lib/leaveOut';
-    import { loadTags, tagsOf } from '$lib/tags.svelte';
+    import { tagsOf } from '$lib/tags.svelte';
     import { isOfTag, parseTags } from '$lib/tags';
     import {
         conductorMaterial,
@@ -91,7 +104,16 @@
         type ConductorInfo
     } from '$lib/conductors';
     import { boardError, boardView, loadBoards } from '$lib/boards.svelte';
-    import { pickBoardFile, type BoardInfo } from '$lib/boards';
+    import {
+        boardChild,
+        isBoard,
+        isBoardLeaf,
+        isOfBoard,
+        ownTags,
+        pickBoardFile,
+        type BoardInfo,
+        type BoardLayerInfo
+    } from '$lib/boards';
     import { loadMeshes, meshError, meshView } from '$lib/meshes.svelte';
     import { isMesh, meshSummary, pickMeshFile, type MeshInfo } from '$lib/meshes';
     import meshIcon from '@iconify-icons/lucide/pyramid';
@@ -149,14 +171,22 @@
         polar: polarIcon,
         symmetric: symmetricIcon
     } as const;
-    const holderIcons = { ...copyIcons, extrude: extrudeIcon, revolve: revolveIcon } as const;
+    const holderIcons = {
+        ...copyIcons,
+        extrude: extrudeIcon,
+        revolve: revolveIcon,
+        board_layer: layerIcon,
+        board_net: netIcon,
+        board_vias: viasIcon,
+        board_parts: partsIcon,
+        board_part: partIcon
+    } as const;
     // 1D projects copy along z only: arrays and mirrors.
     const copyKinds = $derived<CopyKind[]>(
         booleans ? ['array', 'mirror', 'polar', 'symmetric'] : ['array', 'mirror']
     );
 
     $effect(() => loadBoards(details));
-    $effect(() => loadTags(details));
 
     const tags = $derived(tagsOf(details));
     /** The tag whose nodes the tree shows, the others dimmed. */
@@ -201,8 +231,14 @@
 
     /** Which kinds of `pcb_` parameters a board has now. */
     function boardParameters(board: BoardInfo) {
-        const stackup = Object.values(board.stackup ?? {}).map((info) => info.expression.trim());
-        const dielectric = Object.values(board.dielectrics ?? {}).some((id) => {
+        const layers = details.geometry.filter(
+            (node): node is BoardLayerInfo =>
+                node.parent === board.id && node.kind === 'board_layer'
+        );
+        const stackup = layers.flatMap((layer) =>
+            layer.thickness ? [layer.thickness.expression.trim()] : []
+        );
+        const dielectric = layers.some(({ material: id }) => {
             const kind = materialOf(id)?.kind;
             return (
                 kind?.type === 'normal' && kind.epsilon_r.expression.trim().startsWith('pcb_er_')
@@ -294,22 +330,11 @@
             boardDialog?.showModal();
         });
 
-    /** A board's stackup thicknesses, as sources, with one layer's set. */
-    function stackupWith(board: BoardInfo, layer: string, expression: string) {
-        const sources = Object.fromEntries(
-            Object.entries(board.stackup ?? {}).map(([name, info]) => [name, info.expression])
-        );
-        return { ...sources, [layer]: expression };
-    }
-
-    /** A board's leave-out lists with one layer or net in or out. */
-    function leaveOutWith(board: BoardInfo, list: 'layers' | 'nets', name: string, kept: boolean) {
-        const current = {
-            layers: board.leave_out?.layers ?? [],
-            nets: board.leave_out?.nets ?? []
-        };
-        const rest = current[list].filter((entry) => entry !== name);
-        return { ...current, [list]: kept ? rest : [...rest, name] };
+    /** The board a board's child is in. */
+    function boardOf(node: NodeInfo): BoardInfo {
+        let next: NodeInfo | undefined = node;
+        while (next && !isBoard(next)) next = nodeOf(details, next.parent);
+        return next as BoardInfo;
     }
 
     let collapsed = $state(new Set<number>());
@@ -534,7 +559,7 @@
     const opensInto = (target: Drop) =>
         target.place === 'after' &&
         holds(target.row) &&
-        !collapsed.has(target.row.item.id) &&
+        !isCollapsed(collapsed, target.row.item) &&
         children(details, target.row.item.id).length > 0;
 
     // Raw: a deep proxy of the row would never equal the row itself.
@@ -591,6 +616,60 @@
         else select(store.id, 'geometry', next.item.id);
     }
 </script>
+
+{#snippet boardLayerRow(layerNode: BoardLayerInfo, layer: LayerView)}
+    <div class="border-line grid gap-1.5 border-b pb-2 text-sm">
+        <label class="flex items-center gap-2">
+            <input
+                type="checkbox"
+                checked={layerNode.enabled}
+                onchange={(event) =>
+                    attempt(() => patch(layerNode.id, { enabled: event.currentTarget.checked }))} />
+            <span class:text-muted={!layerNode.enabled}>{layer.name}</span>
+            <span
+                class="text-muted ml-auto text-xs tabular-nums"
+                title="Height in the board, {unit}">
+                {layer.copper
+                    ? `at ${formatNumber(layer.top)}`
+                    : `${formatNumber(layer.bottom)} – ${formatNumber(layer.top)}`}
+                {unit}
+            </span>
+        </label>
+        {#if layerNode.enabled}
+            <div class="grid grid-cols-2 gap-2 pl-6">
+                {#if layerNode.thickness}
+                    <ExprInput
+                        label="Thickness"
+                        {unit}
+                        info={layerNode.thickness}
+                        commit={(thickness) => patch(layerNode.id, { thickness })} />
+                {:else}
+                    <span
+                        class="text-muted self-end pb-1.5 text-xs"
+                        title="Re-import to make it a parameter">
+                        Thickness from the file
+                    </span>
+                {/if}
+                <label class="flex min-w-0 flex-col gap-1">
+                    <span class="label">{layer.copper ? 'Copper' : 'Material'}</span>
+                    <select
+                        class="control"
+                        value={layerNode.material}
+                        onchange={(event) =>
+                            attempt(() =>
+                                patch(layerNode.id, {
+                                    material: Number(event.currentTarget.value)
+                                })
+                            )}>
+                        {#each layer.copper ? conductors : details.materials as material (material.id)}
+                            <option value={material.id}>{material.name}</option>
+                        {/each}
+                    </select>
+                </label>
+            </div>
+        {/if}
+    </div>
+{/snippet}
 
 {#snippet sweepFields(target: SweepInfo)}
     {@const sheet = sweptSheet(details, target)}
@@ -790,7 +869,31 @@
             Its copper is sheets, its dielectric layers the outline extruded through them, its
             plated holes rods of copper.
         </p>
-        <p>The project keeps the file; re-import keeps what is set here.</p>
+        <p>
+            It holds a node per layer, each copper layer a node per net, its vias by net and its
+            parts. Disable one to leave it out; hide one to see past it.
+        </p>
+        <p>The project keeps the file; re-import keeps what is set on its nodes.</p>
+    {:else if kind === 'board_layer'}
+        <p>
+            A layer of the board's stackup: its copper's or its dielectric's material, its
+            thickness.
+        </p>
+        <p>Disabled, it and its nets leave the model.</p>
+    {:else if kind === 'board_net'}
+        <p>
+            The copper of one net on a layer, or its plated holes in the vias. It carries the tag
+            <code>net:</code>
+            and the net's name, as every node of that net does.
+        </p>
+    {:else if kind === 'board_vias'}
+        <p>The board's plated holes, rods of copper between their layers, by net.</p>
+        <p>Hidden, they stay in the model; disabled, they leave it.</p>
+    {:else if kind === 'board_parts' || kind === 'board_part'}
+        <p>
+            The board's footprints, by reference. A two-pad resistor, inductor or capacitor has its
+            lumped element on its part; disabling the part takes it out.
+        </p>
     {:else if kind === 'wire'}
         <p>
             A thin wire runs along x, then y, then z from each point to the next, on the mesh lines,
@@ -1337,7 +1440,7 @@
                 {#if row.kind === 'leaf'}
                     {@const entry = row.item}
                     {@const material = materialOf(
-                        entry.kind === 'mesh' ? entry.material : conductorMaterial(entry)
+                        entry.kind === 'mesh' ? entry.material : conductorMaterial(details, entry)
                     )}
                     {@const chosen = entry.id === (conductor ?? meshNode)?.id}
                     <li
@@ -1357,6 +1460,23 @@
                         onclick={(event) => choose(event, row)}
                         onkeydown={() => {}}>
                         <div class="flex items-center gap-2">
+                            {#if entry.kind === 'board'}
+                                <button
+                                    type="button"
+                                    class="text-muted hover:text-fg -ml-5 size-4 shrink-0"
+                                    aria-label={collapsed.has(entry.id) ? 'Expand' : 'Collapse'}
+                                    onclick={(event) => {
+                                        event.stopPropagation();
+                                        toggle(entry.id);
+                                    }}>
+                                    <Icon
+                                        icon={chevron}
+                                        class={[
+                                            'size-3.5 transition-transform',
+                                            !collapsed.has(entry.id) && 'rotate-90'
+                                        ]} />
+                                </button>
+                            {/if}
                             <span
                                 class="shrink-0"
                                 title={label(entry.kind)}
@@ -1406,21 +1526,25 @@
                         style:padding-left="{0.25 + row.depth}rem"
                         onclick={(event) => choose(event, row)}
                         onkeydown={() => {}}>
-                        <button
-                            type="button"
-                            class="text-muted hover:text-fg size-5 shrink-0"
-                            aria-label={collapsed.has(entry.id) ? 'Expand' : 'Collapse'}
-                            onclick={(event) => {
-                                event.stopPropagation();
-                                toggle(entry.id);
-                            }}>
-                            <Icon
-                                icon={chevron}
-                                class={[
-                                    'size-3.5 transition-transform',
-                                    !collapsed.has(entry.id) && 'rotate-90'
-                                ]} />
-                        </button>
+                        {#if isBoardLeaf(entry)}
+                            <span class="size-5 shrink-0"></span>
+                        {:else}
+                            <button
+                                type="button"
+                                class="text-muted hover:text-fg size-5 shrink-0"
+                                aria-label={isCollapsed(collapsed, entry) ? 'Expand' : 'Collapse'}
+                                onclick={(event) => {
+                                    event.stopPropagation();
+                                    toggle(entry.id);
+                                }}>
+                                <Icon
+                                    icon={chevron}
+                                    class={[
+                                        'size-3.5 transition-transform',
+                                        !isCollapsed(collapsed, entry) && 'rotate-90'
+                                    ]} />
+                            </button>
+                        {/if}
                         {#if entry.kind === 'boolean'}
                             <span
                                 class="shrink-0 rounded-sm"
@@ -1441,9 +1565,9 @@
                         {/if}
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                         {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
-                        {@render tagChips(entry.tags ?? [])}
+                        {@render tagChips(ownTags(entry))}
                         <span class="text-muted ml-auto text-xs">
-                            {entry.enabled ? row.size : 'disabled'}
+                            {entry.enabled ? (isBoardLeaf(entry) ? '' : row.size) : 'disabled'}
                         </span>
                         {@render rowToggles(entry.id, entry.enabled, true)}
                         {@render dropLine(row)}
@@ -1493,7 +1617,7 @@
                         {@render dropLine(row)}
                     </li>
                 {/if}
-                {#if row.kind === 'object' || !collapsed.has(row.item.id)}
+                {#if row.kind === 'object' || isBoardLeaf(row.item) || !isCollapsed(collapsed, row.item)}
                     {#each loadsIn(details, row.item.id) as load (`${load.section}-${load.id}`)}
                         <li
                             role="option"
@@ -1618,14 +1742,12 @@
                                 profile of ‘{profileOf.name}’
                             </span>
                         </div>
-                    {:else}
+                    {:else if target.kind !== 'board'}
                         <label class="flex flex-col gap-1">
-                            <span class="label">
-                                {target.kind === 'board' ? 'Copper' : 'Conductor'}
-                            </span>
+                            <span class="label">Conductor</span>
                             <select
                                 class="control"
-                                value={conductorMaterial(target)}
+                                value={conductorMaterial(details, target)}
                                 onchange={(event) =>
                                     attempt(() =>
                                         patch(target.id, {
@@ -1756,8 +1878,6 @@
                     {@const board = target}
                     {@const view = boardView(details, board)}
                     {@const failed = boardError(details, board)}
-                    {@const leftLayers = new Set(board.leave_out?.layers ?? [])}
-                    {@const leftNets = new Set(board.leave_out?.nets ?? [])}
                     <section class="grid gap-3">
                         <div class="flex flex-wrap items-end gap-3">
                             <p class="text-sm">
@@ -1770,23 +1890,6 @@
                                 onclick={() => reimportBoard(board)}>
                                 Re-import…
                             </button>
-                            <label class="ml-auto flex flex-col gap-1">
-                                <span class="label">Components</span>
-                                <select
-                                    class="control"
-                                    value={board.components ?? 'none'}
-                                    onchange={(event) =>
-                                        attempt(() =>
-                                            patch(board.id, {
-                                                components: event.currentTarget.value as
-                                                    | 'none'
-                                                    | 'lumped'
-                                            })
-                                        )}>
-                                    <option value="none">Left out</option>
-                                    <option value="lumped">R, L, C as elements</option>
-                                </select>
-                            </label>
                         </div>
                         {#if failed}
                             <p class="text-danger text-xs">{failed}</p>
@@ -1802,119 +1905,12 @@
                             <div class="grid gap-1">
                                 <span class="label">Stackup, top first</span>
                                 {#each view.layers as layer (layer.name)}
-                                    {@const left = leftLayers.has(layer.name)}
-                                    <div class="border-line grid gap-1.5 border-b pb-2 text-sm">
-                                        <label class="flex items-center gap-2">
-                                            <input
-                                                type="checkbox"
-                                                checked={!left}
-                                                onchange={(event) =>
-                                                    attempt(() =>
-                                                        patch(board.id, {
-                                                            leave_out: leaveOutWith(
-                                                                board,
-                                                                'layers',
-                                                                layer.name,
-                                                                event.currentTarget.checked
-                                                            )
-                                                        })
-                                                    )} />
-                                            <span class:text-muted={left}>{layer.name}</span>
-                                            <span
-                                                class="text-muted ml-auto text-xs tabular-nums"
-                                                title="Height in the board, {unit}">
-                                                {layer.copper
-                                                    ? `at ${formatNumber(layer.top)}`
-                                                    : `${formatNumber(layer.bottom)} – ${formatNumber(layer.top)}`}
-                                                {unit}
-                                            </span>
-                                        </label>
-                                        {#if !left && (board.stackup?.[layer.name] || !layer.copper)}
-                                            <div class="grid grid-cols-2 gap-2 pl-6">
-                                                {#if board.stackup?.[layer.name]}
-                                                    <ExprInput
-                                                        label="Thickness"
-                                                        {unit}
-                                                        info={board.stackup[layer.name]}
-                                                        commit={(expression) =>
-                                                            patch(board.id, {
-                                                                stackup: stackupWith(
-                                                                    board,
-                                                                    layer.name,
-                                                                    expression
-                                                                )
-                                                            })} />
-                                                {:else}
-                                                    <span
-                                                        class="text-muted self-end pb-1.5 text-xs"
-                                                        title="Re-import to make it a parameter">
-                                                        Thickness from the file
-                                                    </span>
-                                                {/if}
-                                                {#if !layer.copper}
-                                                    <label class="flex min-w-0 flex-col gap-1">
-                                                        <span class="label">Material</span>
-                                                        <select
-                                                            class="control"
-                                                            value={board.dielectrics?.[
-                                                                layer.name
-                                                            ] ?? ''}
-                                                            onchange={(event) =>
-                                                                attempt(() =>
-                                                                    patch(board.id, {
-                                                                        dielectrics: {
-                                                                            ...board.dielectrics,
-                                                                            [layer.name]: Number(
-                                                                                event.currentTarget
-                                                                                    .value
-                                                                            )
-                                                                        }
-                                                                    })
-                                                                )}>
-                                                            {#each details.materials as material (material.id)}
-                                                                <option value={material.id}>
-                                                                    {material.name}
-                                                                </option>
-                                                            {/each}
-                                                        </select>
-                                                    </label>
-                                                {/if}
-                                            </div>
-                                        {/if}
-                                    </div>
+                                    {@const layerNode = boardChild(details, board, layer.name)}
+                                    {#if layerNode?.kind === 'board_layer'}
+                                        {@render boardLayerRow(layerNode, layer)}
+                                    {/if}
                                 {/each}
                             </div>
-                            {#if view.nets.length}
-                                <div class="grid gap-1">
-                                    <span class="label">Nets</span>
-                                    <div
-                                        class="grid max-h-48 grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto text-sm">
-                                        {#each view.nets as net (net)}
-                                            <label class="flex items-center gap-2">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={!leftNets.has(net)}
-                                                    onchange={(event) =>
-                                                        attempt(() =>
-                                                            patch(board.id, {
-                                                                leave_out: leaveOutWith(
-                                                                    board,
-                                                                    'nets',
-                                                                    net,
-                                                                    event.currentTarget.checked
-                                                                )
-                                                            })
-                                                        )} />
-                                                <span
-                                                    class="truncate"
-                                                    class:text-muted={leftNets.has(net)}>
-                                                    {net}
-                                                </span>
-                                            </label>
-                                        {/each}
-                                    </div>
-                                </div>
-                            {/if}
                             <div class="text-muted flex items-center gap-1 text-xs">
                                 {view.footprints.length} footprints
                                 <Help title="Pads">
@@ -2107,6 +2103,53 @@
                     center={null}
                     commit={(transform) => patch(target.id, { transform })} />
             </div>
+        {:else if group && isOfBoard(group)}
+            {@const target = group}
+            {@const kindName = label(target.kind)}
+            {@const view = boardView(details, boardOf(target))}
+            <div class="grid max-w-2xl gap-5 p-5">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div class="flex min-w-48 flex-1 flex-col gap-1">
+                        <span class="label flex items-center gap-1">
+                            {kindName}
+                            <Help title={kindName}>{@render kindHelp(target.kind)}</Help>
+                        </span>
+                        <span class="flex h-8 items-center text-sm">
+                            {target.kind === 'board_net' ? target.net || 'no net' : target.name}
+                        </span>
+                    </div>
+                    {@render tagsField(target.id, target.tags ?? [])}
+                </div>
+                {#if error}
+                    <p class="text-danger text-xs">{error}</p>
+                {/if}
+                {#if target.kind === 'board_layer'}
+                    {@const layer = view?.layers.find((layer) => layer.name === target.name)}
+                    {#if layer}
+                        {@render boardLayerRow(target, layer)}
+                    {/if}
+                {:else if target.kind === 'board_part'}
+                    {@const footprint = view?.footprints.find(
+                        (footprint) => footprint.reference === target.name
+                    )}
+                    {#if footprint}
+                        <p class="text-sm">
+                            {footprint.value || 'no value'} · pads {footprint.pads.join(', ')}
+                        </p>
+                    {/if}
+                    {@const loads = loadsIn(details, target.id)}
+                    <p class="text-muted text-xs">
+                        {loads.length
+                            ? `Its element: ${loads.map((load) => load.name).join(', ')}.`
+                            : 'No element: only two-pad resistors, inductors and capacitors with a value get one.'}
+                        Disabling the part takes its element out of the model.
+                    </p>
+                {/if}
+                <p class="text-muted text-xs">
+                    The board's import makes this node; re-import keeps whether it is enabled and
+                    its tags.
+                </p>
+            </div>
         {:else if group}
             {@const target = group}
             {@const inside = groupContentBounds(details, target.id)}
@@ -2174,7 +2217,7 @@
                     center={space ? null : inside && middle(inside)}
                     commit={(transform) => patch(target.id, { transform })} />
                 {@render boxInfo(target.id)}
-                {#if target.kind !== 'group' && target.kind !== 'boolean' && target.kind !== 'extrude' && target.kind !== 'revolve'}
+                {#if target.kind === 'array' || target.kind === 'mirror' || target.kind === 'polar' || target.kind === 'symmetric'}
                     <CopyFields
                         node={target}
                         {unit}

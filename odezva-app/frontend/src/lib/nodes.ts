@@ -9,8 +9,13 @@ export type GroupInfo = Extract<NodeInfo, { kind: 'group' }>;
 export type BooleanInfo = Extract<NodeInfo, { kind: 'boolean' }>;
 /** A node that copies what it holds: an array, a mirror, a polar or a symmetric node. */
 export type CopyInfo = Extract<NodeInfo, { kind: 'array' | 'mirror' | 'polar' | 'symmetric' }>;
-/** A node that holds others. */
-export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo | SweepInfo;
+/** What a board's import makes in it: its layers, nets, vias and parts. */
+export type BoardChildInfo = Extract<
+    NodeInfo,
+    { kind: 'board_layer' | 'board_net' | 'board_vias' | 'board_parts' | 'board_part' }
+>;
+/** A node that holds others, or a board's child, which the tree shows as one. */
+export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo | SweepInfo | BoardChildInfo;
 
 export const isObject = (node: NodeInfo): node is ObjectInfo => node.kind === 'object';
 export const isHolder = (node: NodeInfo): node is HolderInfo =>
@@ -57,11 +62,10 @@ export const materialOf = (node: NodeInfo): number | null =>
     node.kind === 'revolve' ||
     node.kind === 'sheet' ||
     node.kind === 'wire' ||
-    node.kind === 'mesh'
+    node.kind === 'mesh' ||
+    node.kind === 'board_layer'
         ? (node.material ?? null)
-        : node.kind === 'board'
-          ? node.copper
-          : null;
+        : null;
 
 export const kindLabels: Record<NodeInfo['kind'], string> = {
     group: 'Group',
@@ -76,6 +80,11 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     sheet: 'Sheet',
     wire: 'Wire',
     board: 'Board',
+    board_layer: 'Board layer',
+    board_net: 'Net',
+    board_vias: 'Vias',
+    board_parts: 'Parts',
+    board_part: 'Part',
     mesh: 'Mesh'
 };
 

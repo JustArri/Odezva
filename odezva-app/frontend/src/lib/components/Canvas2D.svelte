@@ -1537,7 +1537,9 @@
             {/each}
             <!-- Sheets: segments on the plane, drawn over the objects. -->
             {#each shownConductors(details).filter(({ node }) => !hidden(node.id)) as { node, pieces } (node.id)}
-                {@const fill = details.materials.find((m) => m.id === conductorMaterial(node))}
+                {@const fill = details.materials.find(
+                    (m) => m.id === conductorMaterial(details, node)
+                )}
                 {@const selected = inGeometry && chosen(node.id)}
                 {#each pieces as [a, b], index (index)}
                     <line

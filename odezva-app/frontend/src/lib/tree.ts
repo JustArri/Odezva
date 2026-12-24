@@ -52,6 +52,14 @@ export function children(details: ProjectDetails, parent: number | null): NodeIn
 }
 
 /** The tree as rows, in the list's order; collapsed nodes hide theirs. */
+/**
+ * Whether a row is closed: `collapsed` toggles it from how it starts, a
+ * board's layers, vias and parts closed, as they hold many nets and parts.
+ */
+export const isCollapsed = (collapsed: Set<number>, node: NodeInfo) =>
+    collapsed.has(node.id) !==
+    (node.kind === 'board_layer' || node.kind === 'board_vias' || node.kind === 'board_parts');
+
 export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[] {
     const rows: Row[] = [];
     const visit = (parent: number | null, depth: number) => {
@@ -63,6 +71,9 @@ export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[]
             }
             if (isConductor(child) || isMesh(child)) {
                 rows.push({ kind: 'leaf', item: child, depth });
+                // A board holds its layers, vias and parts.
+                if (child.kind === 'board' && !isCollapsed(collapsed, child))
+                    visit(child.id, depth + 1);
                 continue;
             }
             const inside = descendants(details, child.id);
@@ -74,7 +85,7 @@ export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[]
                     ? children(details, child.id).length
                     : inside.objects.length + inside.holders.length
             });
-            if (!collapsed.has(child.id)) visit(child.id, depth + 1);
+            if (!isCollapsed(collapsed, child)) visit(child.id, depth + 1);
         }
     };
     visit(null, 0);
@@ -234,7 +245,7 @@ export function drawnBodies(details: ProjectDetails, ghosts = false): Drawn[] {
                         }
                     });
                 }
-            } else if (!ghost) {
+            } else if (!ghost && child.kind === 'boolean') {
                 const inner = operands(d, child.id, depth + 1, path);
                 if (!inner.length || (child.operation === 'subtract' && !isFirst(d, child, inner)))
                     continue;

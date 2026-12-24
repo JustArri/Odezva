@@ -806,7 +806,9 @@
         if (extruded) return;
         for (const { node, pieces, faces } of shownConductors(details)) {
             if (hidden(node.id)) continue;
-            const material = details.materials.find((m) => m.id === conductorMaterial(node));
+            const material = details.materials.find(
+                (m) => m.id === conductorMaterial(details, node)
+            );
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
             const line = (points: Vec3[]) =>

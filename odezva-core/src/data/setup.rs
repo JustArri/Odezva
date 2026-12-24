@@ -149,9 +149,9 @@ pub struct Disabled {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputId>,
 
-    /// Geometry tags: the nodes of each, and what is in them, and the
-    /// content of boards that carries it (`layer:F.Cu`, `net:GND`). A tag
-    /// that nothing has leaves nothing out.
+    /// Geometry tags: the nodes of each, and what is in them, a board's
+    /// layers and nets among them (`layer:F.Cu`, `net:GND`). A tag that
+    /// nothing has leaves nothing out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }

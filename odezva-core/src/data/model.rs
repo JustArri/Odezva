@@ -48,7 +48,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     f64::consts::{FRAC_PI_2, PI},
 };
 
@@ -2433,16 +2433,6 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
     fn board(&mut self, id: NodeId, map: Option<Affine>) -> Vec<ModelObject> {
         let definition = self.definition;
         let nodes = &definition.geometry;
-        let node = nodes.get(id).expect("listed");
-        let NodeKind::Board {
-            copper,
-            dielectrics,
-            leave_out,
-            ..
-        } = node.kind()
-        else {
-            unreachable!("a board");
-        };
         let Some(map) = map else {
             self.unplaced.insert(id);
             return Vec::new();
@@ -2460,22 +2450,48 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 return Vec::new();
             }
         };
-        let leave_out = leave_out.with_tags(&self.left_out.tags);
+        // What its disabled or left-out children leave out, and each
+        // layer's material.
+        let mut leave_out = crate::data::board::LeaveOut::default();
+        let mut materials = BTreeMap::new();
+        for child in definition.children(Some(id)) {
+            let node = nodes.get(child).expect("listed");
+            let layer = node.name().to_owned();
+            if !self.enabled_here(child) {
+                leave_out.layers.insert(layer.clone());
+            }
+            if let Some(material) = node.kind().material() {
+                materials.insert(layer.clone(), material);
+            }
+            for net in definition.children(Some(child)) {
+                let node = nodes.get(net).expect("listed");
+                if let NodeKind::BoardNet { net: name } = node.kind()
+                    && !self.enabled_here(net)
+                {
+                    leave_out.nets.insert((layer.clone(), name.clone()));
+                }
+            }
+        }
         let pieces = crate::data::board::pieces(&board, &leave_out);
         let value = |value: Real| ExpressionValue::Value { value };
         let shape = |shape: Shape<Real>| Box::new(shape.map(&mut |_, v| value(v)));
         let mut objects = Vec::new();
-        for (layer, extrusion) in pieces.dielectrics {
-            let Some(&material) = dielectrics.get(&layer) else {
-                self.issues.push(ModelIssue {
+        let material_of = |me: &mut Self, layer: &str| {
+            let material = materials.get(layer).copied();
+            if material.is_none() {
+                me.issues.push(ModelIssue {
                     target: IssueTarget::Node { id },
-                    field: Some("dielectrics".into()),
+                    field: None,
                     code: IssueCode::MissingMaterial,
                     message: format!(
-                        "board '{path}' gives layer '{layer}' no material: give it one, or \
-                         re-import the board"
+                        "board '{path}' has no layer node '{layer}': re-import the board"
                     ),
                 });
+            }
+            material
+        };
+        for (layer, extrusion) in pieces.dielectrics {
+            let Some(material) = material_of(self, &layer) else {
                 continue;
             };
             objects.push(ModelObject {
@@ -2489,11 +2505,14 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 },
             });
         }
-        for (name, rod) in pieces.barrels {
+        for (name, layer, rod) in pieces.barrels {
+            let Some(material) = material_of(self, &layer) else {
+                continue;
+            };
             objects.push(ModelObject {
                 id,
                 name: format!("{path}/{name}"),
-                material: *copper,
+                material,
                 body: Body::Shape {
                     id,
                     shape: shape(rod),
@@ -2502,10 +2521,13 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             });
         }
         for sheet in pieces.sheets {
+            let Some(material) = material_of(self, &sheet.layer) else {
+                continue;
+            };
             self.sheets.push(ModelSheet {
                 id,
                 name: format!("{path}/{}", sheet.name),
-                material: *copper,
+                material,
                 axis: Axis::Z,
                 at: value(sheet.at),
                 profile: shape(sheet.profile),

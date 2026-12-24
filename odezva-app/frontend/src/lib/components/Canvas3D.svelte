@@ -45,7 +45,15 @@
     } from '$lib/solidMeshes';
     import { conductorMaterial, nodeMaps, shownConductors } from '$lib/conductors';
     import { boardView, loadBoards } from '$lib/boards.svelte';
-    import { isBoard } from '$lib/boards';
+    import {
+        boardChild,
+        boardCopperMaterial,
+        boardLeftOut,
+        isBoard,
+        isOfBoard,
+        layerMaterial,
+        VIAS
+    } from '$lib/boards';
     import { loadMeshes, meshView } from '$lib/meshes.svelte';
     import { loadBevels, bevelView } from '$lib/booleanBevels.svelte';
     import { beveledSurface } from '$lib/booleanBevels';
@@ -497,15 +505,18 @@
         for (const node of details.geometry.filter(isBoard)) {
             const view = boardView(details, node);
             if (!view || !view.outline.length || !node.enabled || hidden(node.id)) continue;
-            const left = new Set(node.leave_out?.layers ?? []);
+            // Left out of the model, or only hidden in the view.
+            const out = boardLeftOut(details, node);
+            const unseen = boardLeftOut(details, node, hidden);
             const toVectors = (loop: number[][]) => loop.map(([x, y]) => new THREE.Vector2(x, y));
-            const leftNets = new Set(node.leave_out?.nets ?? []);
             const barrels = view.barrels.filter(
-                (barrel) => barrel.top > barrel.bottom && !leftNets.has(barrel.net ?? '')
+                (barrel) => barrel.top > barrel.bottom && !out(VIAS, barrel.net)
             );
-            const isSelected = inGeometry && chosen(node.id);
+            const isSelected = (id: number) => inGeometry && (chosen(node.id) || chosen(id));
             for (const layer of view.layers) {
-                if (layer.copper || left.has(layer.name) || layer.top <= layer.bottom) continue;
+                if (layer.copper || unseen(layer.name) || layer.top <= layer.bottom) continue;
+                const layerNode = boardChild(details, node, layer.name);
+                const selected = isSelected(layerNode?.id ?? node.id);
                 const outline = new THREE.Shape(toVectors(view.outline[0]));
                 outline.holes = view.outline
                     .slice(1)
@@ -518,7 +529,7 @@
                     hole.absarc(barrel.at[0], barrel.at[1], barrel.radius, 0, 2 * Math.PI, true);
                     outline.holes.push(hole);
                 }
-                const id = node.dielectrics?.[layer.name];
+                const id = layerMaterial(details, node, layer.name);
                 const material = details.materials.find((m) => m.id === id);
                 const { r, g, b } = material?.rgba ?? { r: 60, g: 140, b: 80 };
                 const geometry = new THREE.ExtrudeGeometry(outline, {
@@ -532,8 +543,8 @@
                         geometry,
                         new THREE.MeshStandardMaterial({
                             color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
-                            emissive: isSelected ? accent : new THREE.Color(0),
-                            emissiveIntensity: isSelected ? 0.8 : 0,
+                            emissive: selected ? accent : new THREE.Color(0),
+                            emissiveIntensity: selected ? 0.8 : 0,
                             transparent: true,
                             opacity: 0.45,
                             depthWrite: false,
@@ -546,23 +557,32 @@
                     );
                     slab.matrixAutoUpdate = false;
                     slab.matrix.copy(matrixOf(map));
-                    slab.userData.id = node.id;
-                    slab.userData.kind = node.kind;
+                    slab.userData.id = layerNode?.id ?? node.id;
+                    slab.userData.kind = layerNode?.kind ?? node.kind;
                     pickable.push(slab);
                     content.add(slab);
                 }
             }
-            const copper = details.materials.find((m) => m.id === node.copper);
+            const copper = details.materials.find(
+                (m) => m.id === boardCopperMaterial(details, node, view)
+            );
             const { r, g, b } = copper?.rgba ?? { r: 200, g: 120, b: 60 };
-            const barrelMaterial = new THREE.MeshStandardMaterial({
-                color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
-                emissive: isSelected ? accent : new THREE.Color(0),
-                emissiveIntensity: isSelected ? 0.8 : 0,
-                roughness: 0.6,
-                metalness: 0.2
-            });
+            const barrelMaterial = (selected: boolean) =>
+                new THREE.MeshStandardMaterial({
+                    color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
+                    emissive: selected ? accent : new THREE.Color(0),
+                    emissiveIntensity: selected ? 0.8 : 0,
+                    roughness: 0.6,
+                    metalness: 0.2
+                });
             const shapes = new Map<string, THREE.CylinderGeometry>();
             for (const barrel of barrels) {
+                if (unseen(VIAS, barrel.net)) continue;
+                const netNode = boardChild(details, node, VIAS, barrel.net);
+                const vias = boardChild(details, node, VIAS);
+                const material = barrelMaterial(
+                    isSelected(netNode?.id ?? node.id) || (vias != null && isSelected(vias.id))
+                );
                 const height = barrel.top - barrel.bottom;
                 const key = `${barrel.radius}:${height}`;
                 let geometry = shapes.get(key);
@@ -574,7 +594,7 @@
                     shapes.set(key, geometry);
                 }
                 for (const map of nodeMaps(details, node)) {
-                    const rod = new THREE.Mesh(geometry, barrelMaterial);
+                    const rod = new THREE.Mesh(geometry, material);
                     rod.matrixAutoUpdate = false;
                     rod.matrix
                         .copy(matrixOf(map))
@@ -585,8 +605,8 @@
                                 barrel.bottom
                             )
                         );
-                    rod.userData.id = node.id;
-                    rod.userData.kind = node.kind;
+                    rod.userData.id = netNode?.id ?? node.id;
+                    rod.userData.kind = netNode?.kind ?? node.kind;
                     pickable.push(rod);
                     content.add(rod);
                 }
@@ -596,9 +616,11 @@
 
     /** Sheets as flat polygons, wires as lines, each copy where it is. */
     function addConductors(inGeometry: boolean, accent: THREE.Color, fg: THREE.Color) {
-        for (const { node, pieces, faces } of shownConductors(details)) {
+        for (const { node, pieces, faces } of shownConductors(details, hidden)) {
             if (hidden(node.id)) continue;
-            const material = details.materials.find((m) => m.id === conductorMaterial(node));
+            const material = details.materials.find(
+                (m) => m.id === conductorMaterial(details, node)
+            );
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
             const isSelected = inGeometry && chosen(node.id);
@@ -1281,12 +1303,15 @@
         const nodes: { id: number; boolean: boolean }[] = [];
         for (const hit of hits) {
             const id = hit.object.userData.id as number;
-            // A sweep draws as the object it makes, but is selected as the holder it is.
+            // A sweep draws as the object it makes, and a board's layer or vias as part of
+            // the board, but each is selected as the holder the tree shows it as.
             const node = details.geometry.find((entry) => entry.id === id);
             if (!nodes.some((node) => node.id === id))
                 nodes.push({
                     id,
-                    boolean: hit.object.userData.kind === 'boolean' || (!!node && isSweep(node))
+                    boolean:
+                        hit.object.userData.kind === 'boolean' ||
+                        (!!node && (isSweep(node) || isOfBoard(node)))
                 });
         }
         return nodes;
