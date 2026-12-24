@@ -374,7 +374,8 @@ Left from the [conversion results](conversion.md):
      in the import dialog like the stackup's, so sweeps and the
      optimizer can retune a match; each part's choices (model, file,
      value) kept by reference across re-imports.
-  2. Real parts from their makers' S-parameter files: a two-pad part
+  2. Real parts from their makers' S-parameter files
+     ([proposal](board-part-models.md)): a two-pad part
      measured in series (`.s2p`) becomes its impedance between its
      pads, a one-port Touchstone block. A part gets its file from a
      footprint or symbol field (such as `Sim.SParameters`) or in the
