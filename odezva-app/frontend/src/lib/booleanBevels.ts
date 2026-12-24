@@ -6,7 +6,6 @@
 import type {
     BooleanBevelExprInfo,
     BooleanBevelString,
-    BevelView,
     NodeInfo,
     ProjectDetails
 } from '$lib/generated/editor/models';
@@ -20,9 +19,7 @@ export function shapeFaces(node: NodeInfo): string[] {
         case 'box':
             return ['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max'];
         case 'cylinder':
-            return shape.inner_radius
-                ? ['side', 'inner', 'start', 'end']
-                : ['side', 'start', 'end'];
+            return ['side', 'start', 'end'];
         case 'cone':
         case 'extrusion':
             return ['start', 'end'];
@@ -67,14 +64,3 @@ export function newBevel(faces: string[], size: string): BooleanBevelString {
     const other = faces.find((face) => operand(face) !== operand(a)) ?? b;
     return { between: [a, other], fillet: size };
 }
-
-let bevelView: (details: ProjectDetails, node: BooleanInfo) => BevelView | null = () => null;
-
-/** Lets the canvas look up fetched bevel surfaces; set by `booleanBevels.svelte.ts`. */
-export function useBevelViews(lookup: typeof bevelView) {
-    bevelView = lookup;
-}
-
-/** A beveled boolean's fetched surface, if any. */
-export const beveledSurface = (details: ProjectDetails, node: BooleanInfo) =>
-    node.bevels?.length ? bevelView(details, node) : null;

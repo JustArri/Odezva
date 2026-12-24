@@ -9,7 +9,7 @@ import type {
     TransformExprInfo,
     VertexExprInfo
 } from '$lib/generated/editor/models';
-import type { BooleanInfo, ObjectInfo } from '$lib/nodes';
+import { wrapReach, type BooleanInfo, type ObjectInfo, type WrapInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
 import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
 import { isPlaced, nodeHolders } from '$lib/transform';
@@ -136,7 +136,7 @@ export type Solid =
     /** `bevels` by edge number (see `bevels.ts`), empty when it has none. */
     | { kind: 'box'; min: Vec3; max: Vec3; bevels: (EdgeBevel | null)[] }
     /** Radii at the start and the end; inner ones of 0 leave it solid there. */
-    | { kind: 'cone'; start: Vec3; end: Vec3; radii: [number, number]; inner: [number, number] }
+    | { kind: 'cone'; start: Vec3; end: Vec3; radii: [number, number] }
     | { kind: 'torus'; center: Vec3; axis: Axis; radius: number; tube: number }
     /**
      * `profile` in (x, z) = (the first other axis, `axis`), absolute: its x
@@ -151,7 +151,7 @@ export type Solid =
           sector: { start: number; sweep: number } | null;
       }
     | { kind: 'ellipsoid'; center: Vec3; radii: Vec3 }
-    | { kind: 'cylinder'; start: Vec3; end: Vec3; radius: number; inner: number }
+    | { kind: 'cylinder'; start: Vec3; end: Vec3; radius: number }
     | {
           kind: 'extrusion';
           axis: Axis;
@@ -235,12 +235,8 @@ export function solid(shape: ShapeExprInfo): Solid | null {
         case 'cone': {
             const [start, end] = [vec(shape.start, 0), vec(shape.end, 0)];
             const [r0, r1] = [value(shape.radius, 0), value(shape.end_radius, 0)];
-            const i0 = value(shape.inner_radius, 0);
-            const given = shape.inner_end_radius ? value(shape.inner_end_radius, 0) : undefined;
-            if (!start || !end || r0 == null || r1 == null || i0 == null || given === null)
-                return null;
-            const i1 = given ?? (shape.inner_radius ? Math.max(r1 - (r0 - i0), 0) : 0);
-            return { kind: 'cone', start, end, radii: [r0, r1], inner: [i0, i1] };
+            if (!start || !end || r0 == null || r1 == null) return null;
+            return { kind: 'cone', start, end, radii: [r0, r1] };
         }
         case 'torus': {
             const center = vec(shape.center, 0);
@@ -274,9 +270,9 @@ export function solid(shape: ShapeExprInfo): Solid | null {
         }
         case 'cylinder': {
             const [start, end] = [vec(shape.start, 0), vec(shape.end, 0)];
-            const [radius, inner] = [value(shape.radius, 0), value(shape.inner_radius, 0)];
-            if (!start || !end || radius == null || inner == null) return null;
-            return { kind: 'cylinder', start, end, radius, inner };
+            const radius = value(shape.radius, 0);
+            if (!start || !end || radius == null) return null;
+            return { kind: 'cylinder', start, end, radius };
         }
         case 'extrusion': {
             const [from, to] = [value(shape.from, 0), value(shape.to, 0)];
@@ -406,11 +402,11 @@ export type Placed = {
 /** A boolean's operands placed, as its body combines them. */
 export type SolidTree =
     | { kind: 'solid'; placed: Placed }
-    | { kind: 'boolean'; operation: Operation; operands: SolidTree[] };
+    | { kind: 'boolean'; operation: Operation; operands: SolidTree[]; grow?: number };
 
 /** What the model fills in 3D: an object, or a boolean's tree. */
 export type PlacedBody = {
-    node: ObjectInfo | BooleanInfo;
+    node: ObjectInfo | BooleanInfo | WrapInfo;
     material: number | null;
     tree: SolidTree;
 };
@@ -446,7 +442,8 @@ export function placedBodies(
             return {
                 kind: 'boolean',
                 operation: inner.operation,
-                operands: operands as SolidTree[]
+                operands: operands as SolidTree[],
+                grow: wrapReach(inner.node)
             };
         };
         const built = tree(body);
@@ -477,12 +474,17 @@ function treeBounds(tree: SolidTree): Box3 | null {
     const boxes = tree.operands.map(treeBounds);
     if (boxes.some((box) => !box)) return null;
     const all = boxes as Box3[];
-    if (tree.operation === 'subtract') return all[0];
+    const by = tree.grow ?? 0;
+    const grown = (box: Box3): Box3 => ({
+        min: box.min.map((v) => v - by) as Vec3,
+        max: box.max.map((v) => v + by) as Vec3
+    });
+    if (tree.operation === 'subtract') return grown(all[0]);
     const pick = tree.operation === 'union' ? [Math.min, Math.max] : [Math.max, Math.min];
-    return {
+    return grown({
         min: [0, 1, 2].map((i) => pick[0](...all.map((b) => b.min[i]))) as Vec3,
         max: [0, 1, 2].map((i) => pick[1](...all.map((b) => b.max[i]))) as Vec3
-    };
+    });
 }
 
 /**

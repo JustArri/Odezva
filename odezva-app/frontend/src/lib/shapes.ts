@@ -150,8 +150,7 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
                 type: 'cylinder',
                 start: point(shape.start),
                 end: point(shape.end),
-                radius: shape.radius.expression,
-                inner_radius: optional(shape.inner_radius)
+                radius: shape.radius.expression
             };
         case 'extrusion':
             return {
@@ -168,9 +167,7 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
                 start: point(shape.start),
                 end: point(shape.end),
                 radius: shape.radius.expression,
-                end_radius: shape.end_radius.expression,
-                inner_radius: optional(shape.inner_radius),
-                inner_end_radius: optional(shape.inner_end_radius)
+                end_radius: shape.end_radius.expression
             };
         case 'torus':
             return {
@@ -203,11 +200,7 @@ export function withField(shape: ShapeString, path: string, expression: string):
     let target = copy as Record<string, unknown>;
     for (const key of keys.slice(0, -1)) target = target[key] as Record<string, unknown>;
     const last = keys[keys.length - 1];
-    // A ring needs its inner radius; a cylinder is solid without one.
-    const optional =
-        OPTIONAL.has(last) ||
-        (last === 'inner_radius' && (copy.type === 'cylinder' || copy.type === 'cone'));
-    if (expression.trim() === '' && optional) delete target[last];
+    if (expression.trim() === '' && OPTIONAL.has(last)) delete target[last];
     else target[last] = expression;
     return copy as ShapeString;
 }
@@ -219,7 +212,6 @@ const OPTIONAL = new Set([
     'chamfer',
     'taper',
     'through',
-    'inner_end_radius',
     // A stretch's range: 0 to 1 when absent.
     'from',
     'to'

@@ -640,8 +640,19 @@ fn shapes_within(outline: &crate::data::shapes::Outline) -> Vec<&crate::data::sh
 /// straight along, if any; `None` for a shape with no curved surface.
 fn curvature(outline: &crate::data::shapes::Outline) -> Option<(f64, Option<[f64; 3]>)> {
     use crate::data::shapes::{Outline, Solid};
-    let Outline::Solid { solid, map, .. } = outline else {
-        return None;
+    // A wall's inner surface bends tighter than its child's by its depth,
+    // an offset's by its distance; the smallest radius left counts.
+    let moved = |inner: &Outline, by: f64| {
+        curvature(inner).map(|(radius, straight)| {
+            let moved = radius + by;
+            (if moved > 0.0 { moved } else { radius }, straight)
+        })
+    };
+    let (solid, map) = match outline {
+        Outline::Solid { solid, map, .. } => (solid, map),
+        Outline::Offset { inner, distance } => return moved(inner, *distance),
+        Outline::Shell { inner, into, .. } => return moved(inner, -into),
+        _ => return None,
     };
     let m = &map.matrix;
     let apply =
@@ -664,18 +675,11 @@ fn curvature(outline: &crate::data::shapes::Outline) -> Option<(f64, Option<[f64
     };
     let (radius, straight) = match solid {
         Solid::Ellipsoid { radii, .. } => (smallest(radii), None),
-        Solid::Cylinder {
-            start,
-            end,
-            radius,
-            inner,
-        } => (
-            smallest(&[*radius, *inner]),
+        Solid::Cylinder { start, end, radius } => (
+            smallest(&[*radius]),
             unit(apply(std::array::from_fn(|i| end[i] - start[i]))),
         ),
-        Solid::Cone { radii, inner, .. } => {
-            (smallest(&[radii[0], radii[1], inner[0], inner[1]]), None)
-        }
+        Solid::Cone { radii, .. } => (smallest(&[radii[0], radii[1]]), None),
         Solid::Torus { tube, .. } => (smallest(&[*tube]), None),
         Solid::Extrusion {
             axis,

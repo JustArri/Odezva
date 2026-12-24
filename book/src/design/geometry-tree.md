@@ -295,7 +295,7 @@ included; convex corners that move out become round.
 
 *Built* (phase 3b): cones, tori and revolves as above, with
 `inner_end_radius` on cones so a horn's wall stays as thick as it
-starts; a revolve's `origin` is optional and its profile is drawn
+starts (inner radii since replaced by [shells](shell-offset.md)); a revolve's `origin` is optional and its profile is drawn
 absolute, in the half-plane of the axis and the first other axis. Box
 edge bevels are built on the box shape itself (`bevels` beside `min`
 and `max`) rather than on the node, as level 1 below describes: edges

@@ -431,7 +431,6 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
                 start: point(from.min(to)),
                 end: point(from.max(to)),
                 radius: barrel.radius * MM,
-                inner_radius: None,
             },
         ));
     }

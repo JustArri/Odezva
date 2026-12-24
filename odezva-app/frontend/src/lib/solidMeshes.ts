@@ -95,16 +95,11 @@ export function geometryOf(shape: Solid): THREE.BufferGeometry {
             return geometry;
         }
         case 'cylinder': {
-            const { start, end, radius, inner } = shape;
+            const { start, end, radius } = shape;
             const axis = new THREE.Vector3(...end).sub(new THREE.Vector3(...start));
             const length = axis.length();
             const profile = new THREE.Shape();
             profile.absarc(0, 0, radius, 0, 2 * Math.PI, false);
-            if (inner > 0) {
-                const hole = new THREE.Path();
-                hole.absarc(0, 0, inner, 0, 2 * Math.PI, true);
-                profile.holes.push(hole);
-            }
             const geometry = new THREE.ExtrudeGeometry(profile, {
                 depth: Math.max(length, 1e-9),
                 bevelEnabled: false,
@@ -119,16 +114,16 @@ export function geometryOf(shape: Solid): THREE.BufferGeometry {
             return geometry;
         }
         case 'cone': {
-            const { start, end, radii, inner } = shape;
+            const { start, end, radii } = shape;
             const axis = new THREE.Vector3(...end).sub(new THREE.Vector3(...start));
             const length = axis.length();
             const w = length > 0 ? axis.normalize() : new THREE.Vector3(0, 0, 1);
             const [u, v] = perpendicular(w);
             const loop: XZ[] = [
-                [Math.max(inner[0], 0), 0],
+                [0, 0],
                 [radii[0], 0],
                 [radii[1], length],
-                [Math.max(inner[1], 0), length]
+                [0, length]
             ];
             return revolved([oriented(loop)], null, {
                 origin: start,

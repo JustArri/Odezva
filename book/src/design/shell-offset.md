@@ -1,6 +1,13 @@
 # Shell and offset
 
-*Proposal, accepted 2026-12-24.* Items 1 and 5 of the [geometry review](geometry-review.md):
+*Proposal, accepted and built 2026-12-24*; the [geometry](../project/geometry.md#offset-and-shell)
+page documents it as built. Where the build differs: open faces that
+don't fit the child are an `invalid_shape` issue on the node, found
+when the model is made, not a 400 on the edit; the bevels' route
+became `GET /geometry/{node}/surface`, which serves offsets, shells and
+booleans holding them too; a 2D surface comes as outline loops; and a
+wall through the whole child has a warning code of its own,
+`thick_wall`. Items 1 and 5 of the [geometry review](geometry-review.md):
 every solid gets a distance, which gives two operation nodes, `offset`
 and `shell`, exact or refused.
 

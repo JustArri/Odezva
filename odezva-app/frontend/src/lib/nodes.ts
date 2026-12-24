@@ -14,10 +14,27 @@ export type BoardChildInfo = Extract<
     NodeInfo,
     { kind: 'board_layer' | 'board_net' | 'board_vias' | 'board_parts' | 'board_part' }
 >;
+/** Its one child grown or shrunk, or walled: an offset or a shell. */
+export type WrapInfo = Extract<NodeInfo, { kind: 'offset' | 'shell' }>;
+/**
+ * How far an offset or a shell reaches out of its child's surface, by its
+ * fields' values; 0 for other nodes and while a field has no value.
+ */
+export function wrapReach(node: NodeInfo): number {
+    const valueOf = (info: { value: { kind: string; value?: number } } | undefined) =>
+        info?.value.kind === 'value' ? (info.value.value ?? 0) : 0;
+    if (node.kind === 'offset') return Math.max(0, valueOf(node.distance));
+    if (node.kind !== 'shell') return 0;
+    const thickness = valueOf(node.thickness);
+    return node.side === 'out' ? thickness : node.side === 'centered' ? thickness / 2 : 0;
+}
+
 /** A node that holds others, or a board's child, which the tree shows as one. */
-export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo | SweepInfo | BoardChildInfo;
+export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo | SweepInfo | WrapInfo | BoardChildInfo;
 
 export const isObject = (node: NodeInfo): node is ObjectInfo => node.kind === 'object';
+export const isWrap = (node: NodeInfo): node is WrapInfo =>
+    node.kind === 'offset' || node.kind === 'shell';
 export const isHolder = (node: NodeInfo): node is HolderInfo =>
     node.kind !== 'object' && node.kind !== 'sheet' && node.kind !== 'wire';
 
@@ -36,14 +53,17 @@ export const objectOf = (details: ProjectDetails, id: number | null | undefined)
     return node && isObject(node) ? node : undefined;
 };
 
-/** The boolean `parent` is, or is inside: the one whose operand a child of it is. */
-export function booleanAround(
+/**
+ * The boolean, offset or shell `parent` is, or is inside: the one whose
+ * material fills a child of it.
+ */
+export function fillerAround(
     details: ProjectDetails,
     parent: number | null | undefined
-): BooleanInfo | null {
+): BooleanInfo | WrapInfo | null {
     const seen = new Set<number>();
     for (let next = nodeOf(details, parent); next && !seen.has(next.id); ) {
-        if (next.kind === 'boolean') return next;
+        if (next.kind === 'boolean' || isWrap(next)) return next;
         seen.add(next.id);
         next = nodeOf(details, next.parent);
     }
@@ -52,7 +72,7 @@ export function booleanAround(
 
 /** Whether a node is part of a boolean, so takes no material of its own. */
 export const isOperand = (details: ProjectDetails, node: { parent?: number | null }) =>
-    booleanAround(details, node.parent) != null;
+    fillerAround(details, node.parent) != null;
 
 /** The material a node is filled with, if it is one that fills. */
 export const materialOf = (node: NodeInfo): number | null =>
@@ -60,6 +80,8 @@ export const materialOf = (node: NodeInfo): number | null =>
     node.kind === 'boolean' ||
     node.kind === 'extrude' ||
     node.kind === 'revolve' ||
+    node.kind === 'offset' ||
+    node.kind === 'shell' ||
     node.kind === 'sheet' ||
     node.kind === 'wire' ||
     node.kind === 'mesh' ||
@@ -73,6 +95,8 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     boolean: 'Boolean',
     extrude: 'Extrude',
     revolve: 'Revolve',
+    offset: 'Offset',
+    shell: 'Shell',
     array: 'Array',
     mirror: 'Mirror',
     polar: 'Polar copies',

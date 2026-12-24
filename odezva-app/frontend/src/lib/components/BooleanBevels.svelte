@@ -4,7 +4,7 @@
     import trash from '@iconify-icons/lucide/trash-2';
     import type { BooleanBevelString, ProjectDetails } from '$lib/generated/editor/models';
     import { bevelFaces, bevelSources, newBevel } from '$lib/booleanBevels';
-    import { bevelProblems } from '$lib/booleanBevels.svelte';
+    import { surfaceProblems } from '$lib/surfaces.svelte';
     import type { BooleanInfo } from '$lib/nodes';
     import ExprInput from './ExprInput.svelte';
     import Help from './Help.svelte';
@@ -25,7 +25,7 @@
     } = $props();
 
     const faces = $derived(bevelFaces(details, target));
-    const problems = $derived(bevelProblems(details, target));
+    const problems = $derived(surfaceProblems(details, target));
     const listId = $derived(`bevel-faces-${target.id}`);
 
     const edit = (change: (bevels: BooleanBevelString[]) => BooleanBevelString[]) =>

@@ -92,7 +92,8 @@ Warnings have the same shape as issues.
 | `sidebands_overlap` | A [conversion](outputs.md#conversion) whose modulation frequency is not above the band of a signal an excitation uses: the orders overlap, so one run mixes them |
 | `color_out_of_range` | A constant [preview color](materials.md#preview-color) channel outside 0 to 1: it is drawn clamped. Hue wraps instead, so it is never out of range |
 | `unused_material` | An operand of a [boolean](geometry.md#booleans) has a material, which the boolean's replaces |
-| `empty_boolean` | A boolean with nothing to combine, or nothing left to subtract from: it fills nothing |
+| `empty_boolean` | A boolean with nothing to combine, or nothing left to subtract from, or an [offset](geometry.md#offset-and-shell) that shrinks its child to nothing: it fills nothing |
+| `thick_wall` | A [shell](geometry.md#offset-and-shell) whose wall reaches through its whole child: it fills the child whole |
 
 Problems with a material's preview color are always warnings, since colors never
 affect a run: a channel that does not evaluate (`unevaluable`) or uses an axis

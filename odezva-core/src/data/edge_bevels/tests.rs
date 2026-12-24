@@ -19,7 +19,6 @@ fn rod() -> Shape<Real> {
         start: p(5.0, 5.0, 0.0),
         end: p(5.0, 5.0, 3.0),
         radius: 1.0,
-        inner_radius: None,
     }
 }
 
@@ -189,8 +188,6 @@ fn faces_that_make_no_edge_are_refused_with_a_reason() {
         end: p(0.0, 0.0, 1.0),
         radius: 1.0,
         end_radius: 0.5,
-        inner_radius: None,
-        inner_end_radius: None,
     };
     assert!(
         face_surface(&cone, "side", &Affine::IDENTITY)

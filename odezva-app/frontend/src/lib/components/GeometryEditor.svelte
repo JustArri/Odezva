@@ -4,6 +4,8 @@
     import { nodeBox } from '$lib/nodeBounds';
     import boxIcon from '@iconify-icons/lucide/box';
     import anchorIcon from '@iconify-icons/lucide/anchor';
+    import offsetIcon from '@iconify-icons/lucide/expand';
+    import shellIcon from '@iconify-icons/lucide/box-select';
     import topLevelIcon from '@iconify-icons/lucide/arrow-up-to-line';
     import squareIcon from '@iconify-icons/lucide/square';
     import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
@@ -41,6 +43,8 @@
     import partsIcon from '@iconify-icons/lucide/component';
     import partIcon from '@iconify-icons/lucide/microchip';
     import { isProfile, isSweep, sweptSheet, type SweepInfo } from '$lib/swept';
+    import { surfaceProblems } from '$lib/surfaces.svelte';
+    import { openFaces } from '$lib/surfaces';
     import { toSource } from '$lib/source';
     import * as edits from '$lib/edits';
     import { removeNodes, setNodesEnabled } from '$lib/edits';
@@ -60,12 +64,13 @@
         deleteGroup,
         deleteObject,
         wrapInCopies,
+        wrapIn,
         sweepSheet,
         type CopyKind
     } from '$lib/objects';
     import CopyFields from './CopyFields.svelte';
     import {
-        booleanAround,
+        fillerAround,
         holdersOf,
         isOperand,
         kindLabel,
@@ -74,7 +79,8 @@
         objectOf,
         operationLabels,
         type HolderInfo,
-        type ObjectInfo
+        type ObjectInfo,
+        type WrapInfo
     } from '$lib/nodes';
     import { interval, objectSpans, zRange } from '$lib/geometry';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -145,7 +151,13 @@
     import * as api from '$lib/generated/editor/api';
     import { ok } from '$lib/api/fetch';
     import { profileAxes } from '$lib/solids';
-    import type { Axis, ExprInfo, ShapeString, VertexString } from '$lib/generated/editor/models';
+    import type {
+        Axis,
+        ExprInfo,
+        ShapeString,
+        ShellSide,
+        VertexString
+    } from '$lib/generated/editor/models';
     import OptionalExpr from './OptionalExpr.svelte';
     import Help from './Help.svelte';
 
@@ -200,6 +212,8 @@
         ...copyIcons,
         extrude: extrudeIcon,
         revolve: revolveIcon,
+        offset: offsetIcon,
+        shell: shellIcon,
         board_layer: layerIcon,
         board_net: netIcon,
         board_vias: viasIcon,
@@ -535,6 +549,13 @@
         attempt(async () => {
             const id = await sweepSheet(store, details, sheet, kind);
             await selectGroup(store.id, id);
+        });
+
+    const wrapInto = (kind: 'offset' | 'shell') =>
+        attempt(async () => {
+            const id = await wrapIn(store, details, combining[0], kind);
+            clearPicks();
+            if (id != null) await selectGroup(store.id, id);
         });
 
     const copyInto = (kind: CopyKind) =>
@@ -991,6 +1012,86 @@
     </div>
 {/snippet}
 
+{#snippet wrapFields(target: WrapInfo)}
+    {@const count = details.geometry.filter((node) => node.parent === target.id).length}
+    {@const faces = target.kind === 'shell' ? openFaces(details, target) : []}
+    {@const problems = surfaceProblems(details, target)}
+    <section class="grid gap-3">
+        {#if count !== 1}
+            <p class="text-warning text-xs">
+                {count
+                    ? `It has ${count} children; it takes one: put them in a group or a boolean.`
+                    : 'Put one node in it: drag it onto it in the list.'}
+            </p>
+        {/if}
+        {#if target.kind === 'offset'}
+            <div class="grid grid-cols-3 gap-3">
+                <ExprInput
+                    label="Distance"
+                    {unit}
+                    info={target.distance}
+                    commit={(distance) => patch(target.id, { distance })}>
+                    {#snippet help()}
+                        <p>
+                            How far it grows its child, rounding convex edges; a negative distance
+                            shrinks it.
+                        </p>
+                    {/snippet}
+                </ExprInput>
+            </div>
+        {:else}
+            <div class="grid grid-cols-3 gap-3">
+                <ExprInput
+                    label="Thickness"
+                    {unit}
+                    info={target.thickness}
+                    commit={(thickness) => patch(target.id, { thickness })}>
+                    {#snippet help()}
+                        <p>The wall's thickness, along the child's surface.</p>
+                    {/snippet}
+                </ExprInput>
+                <label class="flex min-w-0 flex-col gap-1">
+                    <span class="label truncate">Side</span>
+                    <select
+                        class="control"
+                        value={target.side}
+                        onchange={(event) =>
+                            attempt(() =>
+                                patch(target.id, {
+                                    side: event.currentTarget.value as ShellSide
+                                })
+                            )}>
+                        <option value="in">Inside: outer sizes stay</option>
+                        <option value="out">Outside: inner sizes stay</option>
+                        <option value="centered">Centered</option>
+                    </select>
+                </label>
+            </div>
+            {#if faces.length}
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                    <span class="label">Open</span>
+                    {#each faces as face (face)}
+                        <label class="flex items-center gap-1">
+                            <input
+                                type="checkbox"
+                                checked={(target.open ?? []).includes(face)}
+                                onchange={(event) => {
+                                    const open = (target.open ?? []).filter((f) => f !== face);
+                                    if (event.currentTarget.checked) open.push(face);
+                                    attempt(() => patch(target.id, { open }));
+                                }} />
+                            <code>{face}</code>
+                        </label>
+                    {/each}
+                </div>
+            {/if}
+        {/if}
+        {#each problems as problem (problem)}
+            <p class="text-warning text-xs">{problem}</p>
+        {/each}
+    </section>
+{/snippet}
+
 {#snippet sweepFields(target: SweepInfo)}
     {@const sheet = sweptSheet(details, target)}
     <section class="grid gap-3">
@@ -1253,6 +1354,29 @@
                 all the way round.
             </li>
             <li>Its transform moves it all.</li>
+        </ul>
+    {:else if kind === 'offset'}
+        <p>
+            An offset fills its one child grown by its distance, or shrunk when the distance is
+            negative.
+        </p>
+        <ul>
+            <li>Growing rounds convex edges and corners, as an etch or a plating does.</li>
+            <li>
+                It grows through unions and shrinks through intersections and subtracts, of shapes
+                without bevels; anything else is an issue, not a guess.
+            </li>
+            <li>Its child takes no material; the server draws its surface.</li>
+        </ul>
+    {:else if kind === 'shell'}
+        <p>A shell fills a wall of its thickness along its one child's surface.</p>
+        <ul>
+            <li>
+                Inside keeps the child's outer sizes, outside its inner sizes; centered goes half
+                each way.
+            </li>
+            <li>Open faces have no wall: it stops flush with them, and the hole goes through.</li>
+            <li>Its child takes no material; the server draws its surface.</li>
         </ul>
     {:else if kind === 'boolean'}
         <p>
@@ -1543,13 +1667,13 @@
 {/snippet}
 
 {#snippet materialPicker(id: number, value: number | null | undefined, holder: boolean)}
-    {@const around = booleanAround(details, details.geometry.find((n) => n.id === id)?.parent)}
+    {@const around = fillerAround(details, details.geometry.find((n) => n.id === id)?.parent)}
     {#if around}
         <div class="flex flex-col gap-1">
             <span class="label">Material</span>
             <span
                 class="text-muted flex h-8 items-center text-sm"
-                title="An operand is filled with its boolean's material">
+                title="An operand is filled with its boolean's, offset's or shell's material">
                 of ‘{around.name}’
                 {#if value != null}
                     <button
@@ -1920,6 +2044,29 @@
                         aria-label={label(kind)}
                         onclick={() => copyInto(kind)}>
                         <Icon icon={copyIcons[kind]} class="size-4" />
+                    </button>
+                {/each}
+            </div>
+            <div
+                class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
+                <span
+                    class="mr-auto min-w-0 truncate"
+                    title="Put the selected node in a new offset, which grows or shrinks it, or a shell, which keeps a wall along its surface">
+                    {combining.length === 1
+                        ? 'Grow or wall the selection'
+                        : 'Grow or wall one node: select one'}
+                </span>
+                {#each ['offset', 'shell'] as const as kind (kind)}
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm text-accent size-7 px-0"
+                        disabled={combining.length !== 1}
+                        title={kind === 'offset'
+                            ? 'Offset: put the selected node in a new offset, which grows it'
+                            : 'Shell: put the selected node in a new shell, a wall inside its surface'}
+                        aria-label={label(kind)}
+                        onclick={() => wrapInto(kind)}>
+                        <Icon icon={holderIcons[kind]} class="size-4" />
                     </button>
                 {/each}
             </div>
@@ -2821,7 +2968,7 @@
                             </select>
                         </label>
                         {@render materialPicker(target.id, target.material, true)}
-                    {:else if target.kind === 'extrude' || target.kind === 'revolve'}
+                    {:else if target.kind === 'extrude' || target.kind === 'revolve' || target.kind === 'offset' || target.kind === 'shell'}
                         {@render materialPicker(target.id, target.material, true)}
                     {/if}
                     {@render tagsField(target.id, target.tags ?? [])}
@@ -2837,6 +2984,9 @@
                 {/if}
                 {#if target.kind === 'extrude' || target.kind === 'revolve'}
                     {@render sweepFields(target)}
+                {/if}
+                {#if target.kind === 'offset' || target.kind === 'shell'}
+                    {@render wrapFields(target)}
                 {/if}
                 {#if target.kind === 'boolean' && space}
                     <BooleanBevels

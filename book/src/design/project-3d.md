@@ -19,13 +19,13 @@ Shape (3D)
 ├── Box        { min, max }                         axis-aligned
 ├── Sphere     { center, radius }
 ├── Ellipsoid  { center, radii: { x, y, z } }
-├── Cylinder   { start, end, radius, inner_radius? }  a rod or tube between two points
+├── Cylinder   { start, end, radius }               a rod between two points
 └── Extrusion  { axis, from, to, profile }           a 2D shape swept along x, y or z
 ```
 
 - **Cylinder** runs from `start` to `end` along any direction, so a
-  slanted via or a rod at an angle needs no rotation. With an
-  `inner_radius` it is a tube; coaxial lines are two tubes and a rod.
+  slanted via or a rod at an angle needs no rotation. A tube is a
+  shelled cylinder ([shell and offset](shell-offset.md)).
 - **Extrusion** sweeps a 2D shape (box, polygon, circle, ellipse or ring)
   along `axis` from `from` to `to`. Its profile is written in the plane's
   two other axes in x, y, z order, its angles turning the first towards

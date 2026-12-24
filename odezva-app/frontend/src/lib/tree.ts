@@ -4,8 +4,11 @@ import {
     type CopyInfo,
     type HolderInfo,
     type ObjectInfo,
+    type WrapInfo,
     holdersOf,
-    isObject
+    isObject,
+    isWrap,
+    wrapReach
 } from '$lib/nodes';
 import { ancestors, compose, groupWorld, inverse, objectWorld, type Affine } from '$lib/transform';
 import { compose3, objectWorld3, type Affine3 } from '$lib/solids';
@@ -120,7 +123,7 @@ export type Body =
     | { kind: 'boolean'; node: HolderInfo; operation: Operation; operands: Body[] };
 
 /** A body the model fills, under the object or boolean that fills it. */
-export type Drawn = { node: ObjectInfo | BooleanInfo; body: Body };
+export type Drawn = { node: ObjectInfo | BooleanInfo | WrapInfo; body: Body };
 
 /** The copies masked arrays leave out, by array id: their indices as JSON. */
 function absentCopies(details: ProjectDetails): Map<number, Set<string>> {
@@ -245,6 +248,14 @@ export function drawnBodies(details: ProjectDetails, ghosts = false): Drawn[] {
                         }
                     });
                 }
+            } else if (!ghost && isWrap(child)) {
+                // Drawn as the server makes it; its child's body stands in.
+                const inner = operands(d, child.id, depth + 1, path);
+                if (inner.length)
+                    result.push({
+                        node: child,
+                        body: { kind: 'boolean', node: child, operation: 'union', operands: inner }
+                    });
             } else if (!ghost && child.kind === 'boolean') {
                 const inner = operands(d, child.id, depth + 1, path);
                 if (!inner.length || (child.operation === 'subtract' && !isFirst(d, child, inner)))
@@ -355,8 +366,20 @@ export function bodyBounds(details: ProjectDetails, body: Body): Bounds | null {
     const inner = body.operands.map((operand) => bodyBounds(details, operand));
     if (inner.some((bounds) => !bounds)) return null;
     const boxes = inner as Bounds[];
-    if (body.operation === 'subtract') return boxes[0];
-    return body.operation === 'intersect' ? meet(boxes) : join(boxes);
+    const combined =
+        body.operation === 'subtract'
+            ? boxes[0]
+            : body.operation === 'intersect'
+              ? meet(boxes)
+              : join(boxes);
+    // An offset or a shell reaches out of its child.
+    const by = wrapReach(body.node);
+    return combined && by
+        ? {
+              x: [combined.x[0] - by, combined.x[1] + by],
+              z: [combined.z[0] - by, combined.z[1] + by]
+          }
+        : combined;
 }
 
 /**

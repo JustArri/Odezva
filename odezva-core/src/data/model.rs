@@ -536,6 +536,25 @@ pub enum Body {
         inner: Box<Body>,
         bevels: Vec<ModelBevel>,
     },
+    /// An offset node's child grown by `distance`, m; shrunk when
+    /// negative.
+    Offset {
+        id: NodeId,
+        #[cfg_attr(feature = "openapi", schema(no_recursion))]
+        inner: Box<Body>,
+        distance: ExpressionValue,
+    },
+    /// A shell node's wall of `thickness`, m, on `side` of its child's
+    /// surface, without one on its `open` faces.
+    Shell {
+        id: NodeId,
+        #[cfg_attr(feature = "openapi", schema(no_recursion))]
+        inner: Box<Body>,
+        thickness: ExpressionValue,
+        side: crate::data::node::ShellSide,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open: Vec<String>,
+    },
 }
 
 /// A bevel of a boolean's edge in meters.
@@ -567,7 +586,9 @@ impl Body {
                 transform,
             } => vec![(*id, shape, transform)],
             Body::Boolean { operands, .. } => operands.iter().flat_map(Body::leaves).collect(),
-            Body::Beveled { inner, .. } => inner.leaves(),
+            Body::Beveled { inner, .. }
+            | Body::Offset { inner, .. }
+            | Body::Shell { inner, .. } => inner.leaves(),
             Body::Mesh { .. } => Vec::new(),
         }
     }
@@ -577,7 +598,9 @@ impl Body {
         match self {
             Body::Mesh { id, .. } => vec![*id],
             Body::Boolean { operands, .. } => operands.iter().flat_map(Body::meshes).collect(),
-            Body::Beveled { inner, .. } => inner.meshes(),
+            Body::Beveled { inner, .. }
+            | Body::Offset { inner, .. }
+            | Body::Shell { inner, .. } => inner.meshes(),
             Body::Shape { .. } => Vec::new(),
         }
     }
@@ -600,7 +623,10 @@ impl Body {
                 .map(Body::union_parts)
                 .collect::<Option<Vec<_>>>()
                 .map(|parts| parts.concat()),
-            Body::Boolean { .. } | Body::Beveled { .. } => None,
+            Body::Boolean { .. }
+            | Body::Beveled { .. }
+            | Body::Offset { .. }
+            | Body::Shell { .. } => None,
         }
     }
 }
@@ -797,6 +823,9 @@ pub enum IssueCode {
     /// A warning: a boolean with nothing to combine, or nothing left to
     /// subtract from, which fills nothing.
     EmptyBoolean,
+    /// A warning: a shell whose wall is as thick as its child, which it
+    /// fills whole.
+    ThickWall,
     /// A point that cannot be placed: its anchor names a feature the shape
     /// does not have, a transform turns a box or a port's face off the
     /// axes, or a gap's faces do not face each other.
@@ -2860,6 +2889,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 NodeKind::Extrude { .. } | NodeKind::Revolve { .. } => self.swept(id, map),
+                NodeKind::Offset { .. } | NodeKind::Shell { .. } => self.wrapped(id, map),
                 NodeKind::Sheet { .. } | NodeKind::Wire { .. } => {
                     self.conductor(id, map);
                     continue;
@@ -3050,6 +3080,116 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         Some(beveled)
     }
 
+    /// An offset's or a shell's body around its one child; none, with an
+    /// issue, when it has not one child or the child's distance is not
+    /// exact where it moves.
+    fn wrapped(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
+        let nodes = &self.definition.geometry;
+        let node = nodes.get(id)?;
+        let kind = node.kind().name();
+        let path = nodes.path(id);
+        let children = self
+            .definition
+            .order
+            .children(Some(id), |node| self.definition.geometry.parent(node));
+        if children.len() != 1 {
+            self.issues.push(ModelIssue {
+                target: IssueTarget::Node { id },
+                field: None,
+                code: IssueCode::InvalidShape,
+                message: format!(
+                    "{kind} '{path}' takes one child, which it {}; it has {}: put them in a \
+                     group or a boolean",
+                    if kind == "offset" { "grows" } else { "walls" },
+                    children.len()
+                ),
+            });
+            return None;
+        }
+        let mut operands = self.operands(id, map);
+        let Some(inner) = operands.pop() else {
+            self.warnings.push(ModelIssue {
+                target: IssueTarget::Node { id },
+                field: None,
+                code: IssueCode::EmptyBoolean,
+                message: format!("{kind} '{path}' has no enabled child and fills nothing"),
+            });
+            return None;
+        };
+        let inner = Box::new(inner);
+        let body = match self.values(id, node.kind()) {
+            NodeKind::Offset { distance, .. } => Body::Offset {
+                id,
+                inner,
+                distance,
+            },
+            NodeKind::Shell {
+                thickness,
+                side,
+                open,
+                ..
+            } => Body::Shell {
+                id,
+                inner,
+                thickness,
+                side,
+                open,
+            },
+            _ => unreachable!("an offset or a shell"),
+        };
+        let dimension = self.definition.domain.dimension();
+        // Where its fields are constant, what it needs is checked now.
+        let (Body::Offset { inner, .. } | Body::Shell { inner, .. }) = &body else {
+            unreachable!("made above")
+        };
+        if let Some(child) = inner.outline(dimension) {
+            if let Body::Shell { open, .. } = &body
+                && let Err(reason) = crate::data::shapes::open_faces(&child, open)
+            {
+                self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: Some("open".into()),
+                    code: IssueCode::InvalidShape,
+                    message: format!("shell '{path}': {reason}"),
+                });
+                return None;
+            }
+            if let Some(outline) = body.outline(dimension) {
+                if let Some(reason) = outline.offset_refusal() {
+                    self.issues.push(ModelIssue {
+                        target: IssueTarget::Node { id },
+                        field: None,
+                        code: IssueCode::Unsupported,
+                        message: format!("{kind} '{path}': {reason}"),
+                    });
+                    return None;
+                }
+                if outline.is_empty_offset() {
+                    self.warnings.push(ModelIssue {
+                        target: IssueTarget::Node { id },
+                        field: Some("distance".into()),
+                        code: IssueCode::EmptyBoolean,
+                        message: format!(
+                            "offset '{path}' shrinks its child to nothing and fills nothing"
+                        ),
+                    });
+                    return None;
+                }
+                if outline.is_solid_shell() {
+                    self.warnings.push(ModelIssue {
+                        target: IssueTarget::Node { id },
+                        field: Some("thickness".into()),
+                        code: IssueCode::ThickWall,
+                        message: format!(
+                            "shell '{path}' has a wall as thick as its child and fills it whole"
+                        ),
+                    });
+                }
+            }
+        }
+        Some(body)
+    }
+
     /// The face `name` names among boolean `id`'s operands in `body`: an
     /// object below it by path, and a face of its shape.
     fn bevel_face(&self, id: NodeId, body: &Body, name: &str) -> Result<ModelFace, String> {
@@ -3159,9 +3299,9 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                     field: Some("material".into()),
                     code: IssueCode::UnusedMaterial,
                     message: format!(
-                        "'{}' is an operand of boolean '{}', whose material fills it; its own is \
-                         not used",
+                        "'{}' is in {} '{}', whose material fills it; its own is not used",
                         nodes.path(id),
+                        nodes.get(parent).map_or("boolean", |p| p.kind().name()),
                         nodes.path(parent)
                     ),
                 });
@@ -3178,6 +3318,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 NodeKind::Extrude { .. } | NodeKind::Revolve { .. } => self.swept(id, map),
+                NodeKind::Offset { .. } | NodeKind::Shell { .. } => self.wrapped(id, map),
                 _ => {
                     let operands: Vec<Body> = self
                         .each_copy(id, map, |me, map| me.operands(id, map))

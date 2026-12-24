@@ -2831,11 +2831,12 @@ impl Project {
             .map_err(ProjectError::InvalidNode)
     }
 
-    /// A boolean's surface with its bevels, as the model has it now.
-    pub fn bevel_view(
+    /// The surface the server makes of a boolean with bevels, an offset or
+    /// a shell, as the model has it now.
+    pub fn surface_view(
         &self,
         id: NodeId,
-    ) -> Result<crate::data::edge_bevels::BevelView, ProjectError> {
+    ) -> Result<crate::data::edge_bevels::SurfaceView, ProjectError> {
         use crate::data::model::{Body, IssueTarget};
 
         let node = self
@@ -2843,15 +2844,32 @@ impl Project {
             .geometry
             .get(id)
             .ok_or(ProjectError::NodeNotFound(id))?;
-        if !matches!(node.kind(), NodeKind::Boolean { bevels, .. } if !bevels.is_empty()) {
+        let nodes = &self.definition.geometry;
+        let beveled = matches!(node.kind(), NodeKind::Boolean { bevels, .. } if !bevels.is_empty());
+        let holds_wraps = matches!(node.kind(), NodeKind::Boolean { .. })
+            && nodes.ids().into_iter().any(|inner| {
+                nodes.get(inner).is_some_and(|inner| inner.kind().wraps())
+                    && nodes.ancestors(Some(inner)).contains(&id)
+            });
+        if !beveled && !holds_wraps && !node.kind().wraps() {
             return Err(ProjectError::InvalidNode(
-                "only a boolean with bevels has a beveled surface".into(),
+                "only an offset, a shell, or a boolean with bevels or either in it has a \
+                 surface the server makes"
+                    .into(),
             ));
         }
         fn find<'a>(body: &'a Body, id: NodeId, out: &mut Vec<&'a Body>) {
             match body {
-                Body::Beveled { id: own, .. } if *own == id => out.push(body),
-                Body::Beveled { inner, .. } => find(inner, id, out),
+                Body::Beveled { id: own, .. }
+                | Body::Offset { id: own, .. }
+                | Body::Shell { id: own, .. }
+                    if *own == id =>
+                {
+                    out.push(body)
+                }
+                Body::Beveled { inner, .. }
+                | Body::Offset { inner, .. }
+                | Body::Shell { inner, .. } => find(inner, id, out),
                 Body::Boolean { operands, .. } => {
                     operands.iter().for_each(|operand| find(operand, id, out))
                 }
@@ -2868,24 +2886,28 @@ impl Project {
         // Each copy, when it is in copy nodes.
         let mut bodies = Vec::new();
         for object in &model.geometry {
-            find(&object.body, id, &mut bodies);
+            if beveled || node.kind().wraps() {
+                find(&object.body, id, &mut bodies);
+            } else if object.id == id {
+                bodies.push(&object.body);
+            }
         }
         if bodies.is_empty() {
             return Err(ProjectError::InvalidNode(match issues.first() {
                 Some(issue) => issue.clone(),
-                None => "the boolean is not in the model, or fills nothing".into(),
+                None => format!(
+                    "the {} is not in the model, or fills nothing",
+                    node.kind().name()
+                ),
             }));
         }
         let outlines = bodies
             .iter()
-            .map(|body| body.outline(Dimension::Three))
+            .map(|body| body.outline(self.definition.domain.dimension()))
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| {
                 ProjectError::InvalidNode("a field of it has no constant value yet".into())
             })?;
-        let Body::Beveled { bevels, .. } = bodies[0] else {
-            unreachable!("found as beveled")
-        };
         let bounds = outlines[0].bounds();
         let corner = |p: &Point<Real>| [p.x.unwrap_or(0.0), p.y.unwrap_or(0.0), p.z.unwrap_or(0.0)];
         let (low, high) = (corner(&bounds.min), corner(&bounds.max));
@@ -2893,11 +2915,16 @@ impl Project {
             .map(|i| (high[i] - low[i]).powi(2))
             .sum::<Real>()
             .sqrt();
-        let smallest = bevels
-            .iter()
-            .filter_map(|bevel| bevel.size.constant())
-            .fold(Real::INFINITY, Real::min);
-        let step = (smallest / 4.0).clamp(diagonal / 400.0, diagonal / 40.0);
+        let step = match bodies[0] {
+            Body::Beveled { bevels, .. } => {
+                let smallest = bevels
+                    .iter()
+                    .filter_map(|bevel| bevel.size.constant())
+                    .fold(Real::INFINITY, Real::min);
+                (smallest / 4.0).clamp(diagonal / 400.0, diagonal / 40.0)
+            }
+            _ => diagonal / 120.0,
+        };
         let unit = self.definition.units.si_factor(Quantity::Length);
         Ok(crate::data::edge_bevels::view(
             &outlines, step, unit, issues,
@@ -8195,6 +8222,292 @@ mod tests {
     }
 
     #[test]
+    fn offsets_and_shells_wrap_one_child_exactly_or_refuse() {
+        use crate::data::{
+            geometry::Axis,
+            node::{NodeKind, Operation, ShellSide},
+        };
+
+        let mut project = Project::new(
+            "walls".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let p =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        let cuboid = |name: &str, min: Point<String>, max: Point<String>| {
+            NodeInput::new(
+                name,
+                NodeKind::Object {
+                    material: None,
+                    shape: Shape::Box {
+                        min,
+                        max,
+                        bevels: Vec::new(),
+                    },
+                },
+            )
+        };
+        let offset = |name: &str, distance: &str| {
+            NodeInput::new(
+                name,
+                NodeKind::Offset {
+                    material: Some(PEC),
+                    distance: distance.into(),
+                },
+            )
+        };
+        let shell = |name: &str, side: ShellSide, open: &[&str]| {
+            NodeInput::new(
+                name,
+                NodeKind::Shell {
+                    material: Some(PEC),
+                    thickness: "0.5".into(),
+                    side,
+                    open: open.iter().map(|face| face.to_string()).collect(),
+                },
+            )
+        };
+        let grown = project
+            .create_node(offset("grown", "1").with_children(vec![cuboid(
+                "core",
+                p("0", "0", "0"),
+                p("4", "2", "1"),
+            )]))
+            .unwrap();
+        let guide =
+            project
+                .create_node(
+                    shell("guide", ShellSide::Out, &["z_min", "z_max"])
+                        .with_children(vec![cuboid("air", p("10", "0", "0"), p("12", "1", "10"))]),
+                )
+                .unwrap();
+        let tube = project
+            .create_node(shell("tube", ShellSide::In, &["start"]).with_children(vec![
+                NodeInput::new(
+                    "rod",
+                    NodeKind::Object {
+                        material: None,
+                        shape: Shape::Cylinder {
+                            start: p("20", "0", "0"),
+                            end: p("20", "0", "5"),
+                            radius: "2".into(),
+                        },
+                    },
+                ),
+            ]))
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let mm = 1e-3;
+        let contains = |id: NodeId, x: Real, y: Real, z: Real| {
+            let object = model
+                .geometry
+                .iter()
+                .find(|object| object.id == id)
+                .unwrap();
+            object
+                .outline(Dimension::Three)
+                .unwrap()
+                .contains(&Point::new(Some(x * mm), Some(y * mm), Some(z * mm)))
+        };
+        // Grown by 1 with round edges.
+        assert!(contains(grown, 4.9, 1.0, 0.5));
+        assert!(!contains(grown, 5.1, 1.0, 0.5));
+        assert!(contains(grown, 4.5, 2.5, 1.5));
+        assert!(!contains(grown, 4.8, 2.8, 1.8));
+        // A guide's wall around its air, flush with its open ends.
+        assert!(contains(guide, 12.25, 0.5, 5.0));
+        assert!(!contains(guide, 11.0, 0.5, 5.0));
+        assert!(!contains(guide, 12.25, 0.5, 10.2));
+        assert!(contains(guide, 9.7, 1.3, 0.1));
+        assert!(!contains(guide, 9.6, 1.4, 0.1));
+        // A tube inside the rod, open at its start, closed at its end.
+        assert!(contains(tube, 21.8, 0.0, 2.5));
+        assert!(!contains(tube, 21.0, 0.0, 2.5));
+        assert!(!contains(tube, 20.0, 0.0, 0.2));
+        assert!(contains(tube, 20.0, 0.0, 4.8));
+
+        // Patched: the guide closed at its start, the offset grown more.
+        project
+            .update_node(
+                guide,
+                NodePatch {
+                    open: Some(vec!["z_max".into()]),
+                    side: Some(ShellSide::Out),
+                    ..NodePatch::default()
+                },
+            )
+            .unwrap();
+        project
+            .update_node(
+                grown,
+                NodePatch {
+                    distance: Some("1.5".into()),
+                    ..NodePatch::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            project
+                .update_node(
+                    grown,
+                    NodePatch {
+                        side: Some(ShellSide::In),
+                        ..NodePatch::default()
+                    },
+                )
+                .is_err()
+        );
+        let patched = project.update_model().clone();
+        let inside = |id: NodeId, x: Real, y: Real, z: Real| {
+            let object = patched
+                .geometry
+                .iter()
+                .find(|object| object.id == id)
+                .unwrap();
+            object
+                .outline(Dimension::Three)
+                .unwrap()
+                .contains(&Point::new(Some(x * mm), Some(y * mm), Some(z * mm)))
+        };
+        assert!(inside(guide, 11.0, 0.5, -0.25));
+        assert!(inside(grown, 5.4, 1.0, 0.5));
+
+        // Their features are the child's, moved out with the surface.
+        let at = |project: &Project, id: NodeId, name: &str| {
+            let anchor = project
+                .anchor_points(id)
+                .unwrap()
+                .into_iter()
+                .find(|anchor| anchor.at.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{name}"));
+            (anchor.point.x, anchor.point.y, anchor.point.z)
+        };
+        assert_eq!(
+            at(&project, grown, "z_max"),
+            (Some(2.0), Some(1.0), Some(2.5))
+        );
+        assert_eq!(
+            at(&project, guide, "x_max"),
+            (Some(12.5), Some(0.5), Some(5.0))
+        );
+        assert_eq!(
+            at(&project, tube, "end"),
+            (Some(20.0), Some(0.0), Some(5.0))
+        );
+
+        // The server draws the grown box: faces, quarter cylinders along
+        // its edges and eighths of a sphere at its corners.
+        let view = project.surface_view(grown).unwrap();
+        let v = &view.vertices;
+        let area: Real = view
+            .triangles
+            .chunks(3)
+            .map(|t| {
+                let at = |k: usize| -> [Real; 3] {
+                    std::array::from_fn(|d| v[t[k] as usize * 3 + d] as Real)
+                };
+                let (a, b, c) = (at(0), at(1), at(2));
+                let e1: [Real; 3] = std::array::from_fn(|d| b[d] - a[d]);
+                let e2: [Real; 3] = std::array::from_fn(|d| c[d] - a[d]);
+                let n = [
+                    e1[1] * e2[2] - e1[2] * e2[1],
+                    e1[2] * e2[0] - e1[0] * e2[2],
+                    e1[0] * e2[1] - e1[1] * e2[0],
+                ];
+                0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+            })
+            .sum();
+        // Grown by 1.5 now.
+        let exact = 28.0
+            + 28.0 * std::f64::consts::FRAC_PI_2 * 1.5
+            + 4.0 * std::f64::consts::PI * 1.5 * 1.5;
+        assert!(
+            (area - exact).abs() < 0.03 * exact,
+            "{area} against {exact}"
+        );
+
+        // Growing an intersection, two children, open faces a sphere
+        // lacks: issues. A shrink to nothing: a warning.
+        let meet = project
+            .create_node(offset("meet", "1").with_children(vec![
+                    NodeInput::new(
+                        "both",
+                        NodeKind::Boolean {
+                            operation: Operation::Intersect,
+                            material: None,
+                            bevels: Vec::new(),
+                        },
+                    )
+                    .with_children(vec![
+                        cuboid("a", p("30", "0", "0"), p("32", "2", "2")),
+                        cuboid("b", p("31", "0", "0"), p("33", "2", "2")),
+                    ]),
+                ]))
+            .unwrap();
+        let pair = project
+            .create_node(offset("pair", "1").with_children(vec![
+                cuboid("a", p("40", "0", "0"), p("41", "1", "1")),
+                cuboid("b", p("42", "0", "0"), p("43", "1", "1")),
+            ]))
+            .unwrap();
+        let ball = project
+            .create_node(
+                shell("ball", ShellSide::Centered, &["x_min"]).with_children(vec![NodeInput::new(
+                    "sphere",
+                    NodeKind::Object {
+                        material: None,
+                        shape: Shape::Sphere {
+                            center: p("50", "0", "0"),
+                            radius: "1".into(),
+                        },
+                    },
+                )]),
+            )
+            .unwrap();
+        let gone = project
+            .create_node(offset("gone", "-1").with_children(vec![cuboid(
+                "thin",
+                p("60", "0", "0"),
+                p("61", "1", "1"),
+            )]))
+            .unwrap();
+        // 0.8 thick, so a wall of 0.5 inward meets itself in the middle.
+        let packed = project
+            .create_node(
+                shell("packed", ShellSide::In, &[]).with_children(vec![cuboid(
+                    "slab",
+                    p("70", "0", "0"),
+                    p("74", "4", "0.8"),
+                )]),
+            )
+            .unwrap();
+        let codes = issue_codes(&mut project);
+        assert!(codes.contains(&(IssueTarget::Node { id: meet }, IssueCode::Unsupported)));
+        assert!(codes.contains(&(IssueTarget::Node { id: pair }, IssueCode::InvalidShape)));
+        assert!(codes.contains(&(IssueTarget::Node { id: ball }, IssueCode::InvalidShape)));
+        let model = project.update_model().clone();
+        assert!(
+            model
+                .warnings
+                .iter()
+                .any(|warning| warning.target == IssueTarget::Node { id: gone }
+                    && warning.code == IssueCode::EmptyBoolean)
+        );
+        let thick: Vec<_> = model
+            .warnings
+            .iter()
+            .filter(|warning| warning.code == IssueCode::ThickWall)
+            .map(|warning| warning.target)
+            .collect();
+        assert_eq!(thick, vec![IssueTarget::Node { id: packed }]);
+        let _ = Axis::Z;
+    }
+
+    #[test]
     fn meshes_import_fill_their_solid_and_cut_booleans() {
         use crate::data::{
             mesh::{MeshContent, MeshImport, MeshReimport},
@@ -8419,7 +8732,6 @@ mod tests {
                         start: p("3", "5", "-1"),
                         end: p("3", "5", "2"),
                         radius: "1".into(),
-                        inner_radius: None,
                     },
                 )
             })
@@ -8496,9 +8808,9 @@ mod tests {
             },
         );
         assert!(refused.is_err());
-        let view = project.bevel_view(board).unwrap();
+        let view = project.surface_view(board).unwrap();
         assert!(view.issues.iter().any(|issue| issue.contains("parallel")));
-        assert!(project.bevel_view(holes).is_err());
+        assert!(project.surface_view(holes).is_err());
         project
             .update_node(
                 board,
@@ -8508,7 +8820,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let view = project.bevel_view(board).unwrap();
+        let view = project.surface_view(board).unwrap();
         assert!(view.issues.is_empty(), "{:?}", view.issues);
         assert_eq!(view.vertices.len(), view.triangles.len() * 3);
         // In millimeters, and on the rounded rim.

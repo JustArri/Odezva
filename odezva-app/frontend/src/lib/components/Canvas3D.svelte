@@ -56,8 +56,8 @@
         VIAS
     } from '$lib/boards';
     import { loadMeshes, meshView } from '$lib/meshes.svelte';
-    import { loadBevels, bevelView } from '$lib/booleanBevels.svelte';
-    import { beveledSurface } from '$lib/booleanBevels';
+    import { loadSurfaces, surfaceView } from '$lib/surfaces.svelte';
+    import { serverSurface } from '$lib/surfaces';
     import { isMesh, meshScale } from '$lib/meshes';
     import { isOperand, kindLabel } from '$lib/nodes';
     import { nodeBox } from '$lib/nodeBounds';
@@ -311,10 +311,11 @@
                 content.add(edges);
             }
         }
-        // A beveled boolean as the server rounds it, every copy at once.
+        // What the server makes, every copy at once: beveled booleans,
+        // offsets and shells.
         const beveledDrawn = new Set<number>();
         for (const { node, material: fill, tree } of bodies) {
-            const surface = node.kind === 'boolean' ? beveledSurface(details, node) : null;
+            const surface = serverSurface(details, node);
             if (hidden(node.id) || (surface && beveledDrawn.has(node.id))) continue;
             const material = details.materials.find((m) => m.id === fill);
             const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
@@ -1238,7 +1239,7 @@
         void [details.excitations, details.outputs, details.elements];
         void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         void details.geometry.filter(isMesh).map((node) => meshView(details, node));
-        void details.geometry.map((node) => node.kind === 'boolean' && bevelView(details, node));
+        void details.geometry.map((node) => surfaceView(details, node));
         untrack(build);
     });
 
@@ -1254,7 +1255,7 @@
     $effect(() => loadMeshes(details));
     $effect(() => {
         void [details.geometry, details.parameters];
-        untrack(() => loadBevels(details));
+        untrack(() => loadSurfaces(details));
     });
 
     // ---- Picking: a click, not a drag, selects the object under it; a

@@ -120,6 +120,9 @@ impl Outline {
     /// A solid's surface as triangles about `step` across, where it is;
     /// empty for a plane outline.
     pub fn facets(&self, step: Real) -> Vec<Facet> {
+        if let Outline::Offset { .. } | Outline::Shell { .. } = self {
+            return self.level_facets(step);
+        }
         if let Outline::Boolean { .. } = self {
             let leaves = self.leaves();
             let point = |at: [Real; 3]| Point {
@@ -356,12 +359,7 @@ impl Solid {
                 };
                 grid_patch(&mut out, rows, columns, point, project);
             }
-            Solid::Cylinder {
-                start,
-                end,
-                radius,
-                inner,
-            } => {
+            Solid::Cylinder { start, end, radius } => {
                 let d = sub(*end, *start);
                 let length = norm(d);
                 let e = d.map(|v| v / length);
@@ -373,10 +371,8 @@ impl Solid {
                         start[i] + t * d[i] + r * (phi.cos() * u[i] + phi.sin() * v[i])
                     })
                 };
-                for r in [*radius, *inner] {
-                    if r <= 0.0 {
-                        continue;
-                    }
+                {
+                    let r = *radius;
                     let point = |row: usize, column: usize| {
                         on(
                             r,
@@ -393,23 +389,18 @@ impl Solid {
                     };
                     grid_patch(&mut out, along, around, point, project);
                 }
-                // The caps, as rings from the inner radius out.
-                let rings = pieces(radius - inner, step, 1);
+                // The caps, as rings from the axis out.
+                let rings = pieces(*radius, step, 1);
                 for t in [0.0, 1.0] {
                     let point = |row: usize, column: usize| {
-                        let r = inner + (radius - inner) * row as Real / rings as Real;
+                        let r = radius * row as Real / rings as Real;
                         on(r, t, TAU * column as Real / around as Real)
                     };
                     let flat = |q: [Real; 3]| (q, e);
                     grid_patch(&mut out, rings, around, point, flat);
                 }
             }
-            Solid::Cone {
-                start,
-                end,
-                radii,
-                inner,
-            } => {
+            Solid::Cone { start, end, radii } => {
                 let d = sub(*end, *start);
                 let length = norm(d);
                 let e = d.map(|v| v / length);
@@ -422,10 +413,8 @@ impl Solid {
                         start[i] + t * d[i] + r * (phi.cos() * u[i] + phi.sin() * v[i])
                     })
                 };
-                for (pair, out_side) in [(*radii, 1.0), (*inner, -1.0)] {
-                    if pair[0] <= 0.0 && pair[1] <= 0.0 {
-                        continue;
-                    }
+                {
+                    let (pair, out_side) = (*radii, 1.0);
                     let radius_at = |t: Real| pair[0] + (pair[1] - pair[0]) * t;
                     let slope = (pair[1] - pair[0]) / length;
                     let point = |row: usize, column: usize| {
@@ -445,15 +434,15 @@ impl Solid {
                     };
                     grid_patch(&mut out, along, around, point, project);
                 }
-                // The caps, as rings between the radii at each end.
+                // The caps, as disks at each end.
                 for (k, t) in [(0, 0.0), (1, 1.0)] {
-                    let (outer, hole) = (radii[k], inner[k].max(0.0));
+                    let outer = radii[k];
                     if outer <= 0.0 {
                         continue;
                     }
-                    let rings = pieces(outer - hole, step, 1);
+                    let rings = pieces(outer, step, 1);
                     let point = |row: usize, column: usize| {
-                        let r = hole + (outer - hole) * row as Real / rings as Real;
+                        let r = outer * row as Real / rings as Real;
                         on(r, t, TAU * column as Real / around as Real)
                     };
                     let flat = |q: [Real; 3]| (q, e);
@@ -1160,7 +1149,9 @@ fn boundary(profile: &Outline, step: Real) -> Vec<Segment> {
         Outline::Interval { .. }
         | Outline::Solid { .. }
         | Outline::Boolean { .. }
-        | Outline::Beveled { .. } => {}
+        | Outline::Beveled { .. }
+        | Outline::Offset { .. }
+        | Outline::Shell { .. } => {}
     }
     out
 }
@@ -1363,8 +1354,6 @@ mod tests {
             end: p(0.0, h, 0.0),
             radius: r0,
             end_radius: r1,
-            inner_radius: None,
-            inner_end_radius: None,
         })
         .facets(0.05);
         let slant = h.hypot(r0 - r1);
@@ -1461,16 +1450,15 @@ mod tests {
     }
 
     #[test]
-    fn a_tube_has_two_mantles_and_two_rings() {
-        let (r, inner, length) = (1.0, 0.5, 3.0);
+    fn a_rod_has_a_mantle_and_two_disks() {
+        let (r, length) = (1.0, 3.0);
         let facets = solid(Shape::Cylinder {
             start: p(0.0, 0.0, 0.0),
             end: p(0.0, length, 0.0),
             radius: r,
-            inner_radius: Some(inner),
         })
         .facets(0.05);
-        let expected = TAU * (r + inner) * length + 2.0 * PI * (r * r - inner * inner);
+        let expected = TAU * r * length + 2.0 * PI * r * r;
         assert!((area(&facets) - expected).abs() < 0.01 * expected);
         // The mantles bend by 1/r across, not along the axis (y).
         for facet in &facets {

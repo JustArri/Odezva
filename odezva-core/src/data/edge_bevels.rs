@@ -87,24 +87,49 @@ impl<F> BooleanBevel<F> {
     }
 }
 
-/// A beveled boolean's surface for drawing, in the project's length unit,
-/// and why bevels were left out.
+/// A surface the server makes for drawing, in the project's length unit:
+/// a beveled boolean's, an offset's or a shell's, or a boolean's with one
+/// in it; and the node's issues.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BevelView {
-    /// x, y, z in turn.
+pub struct SurfaceView {
+    /// 3D: x, y, z in turn.
     pub vertices: Vec<f32>,
-    /// Three vertex indices each.
+    /// 3D: three vertex indices each.
     pub triangles: Vec<u32>,
+    /// 2D: the boundary's closed loops, x and z in turn; what is inside an
+    /// odd number of them is filled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loops: Vec<Vec<f32>>,
     pub issues: Vec<String>,
 }
 
 /// The most triangles a view gives; past it, they grow.
 const MAX_VIEW_FACETS: usize = 300_000;
 
-/// The surfaces of a beveled boolean's copies as triangles about `step`
-/// across.
-pub fn view(outlines: &[Outline], step: Real, unit: Real, issues: Vec<String>) -> BevelView {
+/// The surfaces of a node's copies as triangles about `step` across, or in
+/// 2D their boundaries as loops.
+pub fn view(outlines: &[Outline], step: Real, unit: Real, issues: Vec<String>) -> SurfaceView {
+    let plane = outlines
+        .first()
+        .is_some_and(|outline| outline.bounds().min.y.is_none());
+    if plane {
+        return SurfaceView {
+            vertices: Vec::new(),
+            triangles: Vec::new(),
+            loops: outlines
+                .iter()
+                .flat_map(|outline| outline.level_loops(step))
+                .map(|points| {
+                    points
+                        .into_iter()
+                        .flat_map(|[x, z]| [(x / unit) as f32, (z / unit) as f32])
+                        .collect()
+                })
+                .collect(),
+            issues,
+        };
+    }
     let all = |step: Real| -> Vec<Facet> {
         outlines
             .iter()
@@ -123,9 +148,10 @@ pub fn view(outlines: &[Outline], step: Real, unit: Real, issues: Vec<String>) -
             vertices.extend(corner.map(|v| (v / unit) as f32));
         }
     }
-    BevelView {
+    SurfaceView {
         vertices,
         triangles: (0..facets.len() as u32 * 3).collect(),
+        loops: Vec::new(),
         issues,
     }
 }
@@ -140,13 +166,7 @@ pub fn split_face(name: &str) -> Option<(&str, &str)> {
 pub fn face_names(shape: &Shape<Real>) -> Vec<&'static str> {
     match shape {
         Shape::Box { .. } => vec!["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"],
-        Shape::Cylinder { inner_radius, .. } => {
-            let mut names = vec!["side", "start", "end"];
-            if inner_radius.is_some_and(|r| r > 0.0) {
-                names.push("inner");
-            }
-            names
-        }
+        Shape::Cylinder { .. } => vec!["side", "start", "end"],
         Shape::Cone { .. } | Shape::Extrusion { .. } => vec!["start", "end"],
         _ => Vec::new(),
     }
@@ -256,18 +276,9 @@ pub fn face_surface(shape: &Shape<Real>, face: &str, map: &Affine) -> Result<Sur
                 _ => return Err(unknown()),
             }
         }
-        Shape::Cylinder {
-            start,
-            end,
-            radius,
-            inner_radius,
-        }
+        Shape::Cylinder { start, end, radius }
         | Shape::Cone {
-            start,
-            end,
-            radius,
-            inner_radius,
-            ..
+            start, end, radius, ..
         } => {
             let (a, b) = (point(start), point(end));
             let axis = unit(sub(b, a));
@@ -287,13 +298,7 @@ pub fn face_surface(shape: &Shape<Real>, face: &str, map: &Affine) -> Result<Sur
                     radius: *radius,
                     outward: true,
                 },
-                "inner" if cylinder && inner_radius.is_some_and(|r| r > 0.0) => Surface::Cylinder {
-                    point: a,
-                    axis,
-                    radius: inner_radius.unwrap_or(0.0),
-                    outward: false,
-                },
-                "side" | "inner" => {
+                "side" => {
                     return Err(format!(
                         "a cone's '{face}' is curved two ways; bevels take a cylinder's sides \
                          and flat faces"

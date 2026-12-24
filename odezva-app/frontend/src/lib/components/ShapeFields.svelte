@@ -787,11 +787,6 @@
                 {/each}
             {/each}
             <ExprInput label="Radius" {unit} info={shape.radius} commit={set('radius')} />
-            <ExprInput
-                label="Inner radius"
-                {unit}
-                info={or(shape.inner_radius)}
-                commit={set('inner_radius')} />
         </div>
     {:else if shape.type === 'cone'}
         <div class="grid grid-cols-3 gap-3">
@@ -810,17 +805,6 @@
                 {unit}
                 info={shape.end_radius}
                 commit={set('end_radius')} />
-            <span></span>
-            <ExprInput
-                label="Inner start radius"
-                {unit}
-                info={or(shape.inner_radius)}
-                commit={set('inner_radius')} />
-            <ExprInput
-                label="Inner end radius"
-                {unit}
-                info={or(shape.inner_end_radius)}
-                commit={set('inner_end_radius')} />
         </div>
     {:else if shape.type === 'torus'}
         <div class="grid grid-cols-3 gap-3">

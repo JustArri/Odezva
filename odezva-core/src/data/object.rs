@@ -88,13 +88,11 @@ pub enum Shape<F> {
         center: Point<F>,
         radii: Radii3<F>,
     },
-    /// 3D: a rod from `start` to `end`, a tube with an inner radius.
+    /// 3D: a rod from `start` to `end`; a shell makes it a tube.
     Cylinder {
         start: Point<F>,
         end: Point<F>,
         radius: F,
-        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        inner_radius: Option<F>,
     },
     /// 3D: a plane shape swept along `axis` from `from` to `to`. The
     /// profile's points give the plane's two other axes, in x, y, z order:
@@ -116,18 +114,12 @@ pub enum Shape<F> {
         taper: Option<F>,
     },
     /// 3D: a frustum from `start` to `end`, of `radius` at the start and
-    /// `end_radius` at the end, either 0 for a point. With `inner_radius`
-    /// it is hollow: the hole's radius goes from `inner_radius` to
-    /// `inner_end_radius`, which keeps the wall's thickness when absent.
+    /// `end_radius` at the end, either 0 for a point.
     Cone {
         start: Point<F>,
         end: Point<F>,
         radius: F,
         end_radius: F,
-        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        inner_radius: Option<F>,
-        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        inner_end_radius: Option<F>,
     },
     /// 3D: a ring of `tube_radius` around a circle of `radius` about
     /// `center`, in the plane across `axis`.
@@ -624,9 +616,6 @@ pub static CONE_RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Leng
 pub static END_RADIUS: FieldSpec = FieldSpec::constant("end_radius", Quantity::Length)
     .non_negative()
     .per_copy();
-pub static INNER_END_RADIUS: FieldSpec = FieldSpec::constant("inner_end_radius", Quantity::Length)
-    .non_negative()
-    .per_copy();
 pub static TUBE_RADIUS: FieldSpec = FieldSpec::constant("tube_radius", Quantity::Length)
     .positive()
     .per_copy();
@@ -762,16 +751,10 @@ impl<F> FieldSet<F> for Shape<F> {
                 fields.push(("radii.y".to_owned(), &RADIUS_Y, &radii.y));
                 fields.push(("radii.z".to_owned(), &RADIUS_Z, &radii.z));
             }
-            Shape::Cylinder {
-                start,
-                end,
-                radius,
-                inner_radius,
-            } => {
+            Shape::Cylinder { start, end, radius } => {
                 fields.extend(start.prefixed_fields("start."));
                 fields.extend(end.prefixed_fields("end."));
                 fields.push(("radius".to_owned(), &RADIUS, radius));
-                optional(&mut fields, &INNER_RADIUS, inner_radius);
             }
             Shape::Extrusion {
                 from,
@@ -795,15 +778,11 @@ impl<F> FieldSet<F> for Shape<F> {
                 end,
                 radius,
                 end_radius,
-                inner_radius,
-                inner_end_radius,
             } => {
                 fields.extend(start.prefixed_fields("start."));
                 fields.extend(end.prefixed_fields("end."));
                 fields.push(("radius".to_owned(), &CONE_RADIUS, radius));
                 fields.push(("end_radius".to_owned(), &END_RADIUS, end_radius));
-                optional(&mut fields, &INNER_RADIUS, inner_radius);
-                optional(&mut fields, &INNER_END_RADIUS, inner_end_radius);
             }
             Shape::Torus {
                 center,
@@ -904,16 +883,10 @@ impl<F> FieldSet<F> for Shape<F> {
                     z: f(&RADIUS_Z, radii.z),
                 },
             },
-            Shape::Cylinder {
-                start,
-                end,
-                radius,
-                inner_radius,
-            } => Shape::Cylinder {
+            Shape::Cylinder { start, end, radius } => Shape::Cylinder {
                 start: start.map(f),
                 end: end.map(f),
                 radius: f(&RADIUS, radius),
-                inner_radius: inner_radius.map(|value| f(&INNER_RADIUS, value)),
             },
             Shape::Extrusion {
                 axis,
@@ -933,15 +906,11 @@ impl<F> FieldSet<F> for Shape<F> {
                 end,
                 radius,
                 end_radius,
-                inner_radius,
-                inner_end_radius,
             } => Shape::Cone {
                 start: start.map(f),
                 end: end.map(f),
                 radius: f(&CONE_RADIUS, radius),
                 end_radius: f(&END_RADIUS, end_radius),
-                inner_radius: inner_radius.map(|value| f(&INNER_RADIUS, value)),
-                inner_end_radius: inner_end_radius.map(|value| f(&INNER_END_RADIUS, value)),
             },
             Shape::Torus {
                 center,
