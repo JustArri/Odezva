@@ -1,6 +1,6 @@
 # Elements, excitations and outputs in the geometry tree
 
-*Proposal, 2026-12-24; option B chosen, phase 1 built.* A KiCad board's parts now hold their lumped
+*Proposal, 2026-12-24; option B chosen, phases 1 and 2 built.* A KiCad board's parts now hold their lumped
 elements, and the question is how far to take that: should elements,
 excitations and outputs ("loads") become nodes of the geometry tree?
 
@@ -102,7 +102,8 @@ and `GET …/geometry?tag=` lists the loads of a tag as well.
   hold a listed load stay, opened.
 - A node's loads come after its child nodes, grouped by kind.
 
-## Open questions
-
-- Should a load's points follow its node on re-parenting by default
-  (kept in place), or stay as written (move with the new node)?
+- Dragging a load into another node keeps its points as written, now in
+  the new node's frame, as the form's *In node* does: anchored points
+  name their anchors, which a rewrite in another frame could not keep.
+- A node's loads keep their collections' order; there is no Alt+↑/↓
+  among them.

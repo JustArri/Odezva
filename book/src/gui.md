@@ -274,7 +274,10 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   the same. Its row's eye hides it in the views (and in results' views)
   and its pointer lets clicks pass through it. **Delete** deletes the
   selected one. The buttons beside the filters add an element, an
-  excitation of a kind, or an output of a kind.
+  excitation of a kind, or an output of a kind. **Drag** one onto a node
+  to put it in that node, or onto the empty space below the rows to take
+  it out of any; its points stay as written, now in the new node's frame
+  (as the form's *In node* does).
 - **Filters** above the tree (geometry, elements, excitations, outputs)
   choose what it lists. With the geometry left out, the nodes that hold a
   listed element, excitation or output stay, opened, so each keeps its

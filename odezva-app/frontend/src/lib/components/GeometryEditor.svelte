@@ -420,6 +420,30 @@
         const all = treeRows(details, folded);
         return ui.treeShows('geometry') ? all : all.filter((row) => holding.has(row.item.id));
     });
+    /**
+     * The loads listed after each row: a node's after its last row inside
+     * it, so they follow its child nodes, the innermost node's first.
+     */
+    const loadsAfter = $derived.by(() => {
+        const after = new Map<number, (Load & { depth: number })[]>();
+        const ends: { end: number; depth: number; loads: Load[] }[] = [];
+        rows.forEach((row, index) => {
+            const open =
+                row.kind === 'object' || isBoardLeaf(row.item) || !isCollapsed(folded, row.item);
+            const loads = open ? shownLoadsIn(row.item.id) : [];
+            if (!loads.length) return;
+            let end = index;
+            while (end + 1 < rows.length && rows[end + 1].depth > row.depth) end++;
+            ends.push({ end, depth: row.depth, loads });
+        });
+        ends.sort((a, b) => a.end - b.end || b.depth - a.depth);
+        for (const { end, depth, loads } of ends) {
+            const list = after.get(end) ?? [];
+            list.push(...loads.map((entry) => ({ ...entry, depth: depth + 1 })));
+            after.set(end, list);
+        }
+        return after;
+    });
     const loadIcons = {
         elements: elementIcon,
         excitations: excitationIcon,
@@ -715,8 +739,19 @@
 
     // Raw: a deep proxy of the row would never equal the row itself.
     let drop = $state.raw<Drop | null>(null);
+    /** An element, excitation or output being dragged onto the node it goes in. */
+    let draggedLoad = $state<Load | null>(null);
+
+    /** Puts a load in a node, or in none: its points stay as written, now in the node's frame. */
+    const moveLoad = (entry: Load, parent: number | null) =>
+        attempt(() => edits[entry.section].update(store, entry.id, { parent }));
 
     function dragOver(event: DragEvent, row: Row) {
+        if (draggedLoad) {
+            event.preventDefault();
+            drop = { row, place: 'into' };
+            return;
+        }
         if (dragged == null || row.item.id === dragged) return;
         // Nothing goes into itself or a node inside it: no row inside it takes it.
         const beside = row.item.parent ?? null;
@@ -730,9 +765,14 @@
 
     /** Below the last row: the entry goes last at the top. */
     function listDragOver(event: DragEvent & { currentTarget: HTMLElement }) {
-        if (dragged == null || event.target !== event.currentTarget) return;
+        if ((dragged == null && !draggedLoad) || event.target !== event.currentTarget) return;
         const last = event.currentTarget.lastElementChild;
         const row = rows.at(-1);
+        if (draggedLoad && last && event.clientY >= last.getBoundingClientRect().bottom) {
+            event.preventDefault();
+            if (row) drop = { row, place: 'end' };
+            return;
+        }
         if (!row || !last || event.clientY < last.getBoundingClientRect().bottom) return;
         event.preventDefault();
         drop = { row, place: 'end' };
@@ -740,6 +780,14 @@
 
     function dropOn(event: DragEvent) {
         event.preventDefault();
+        if (draggedLoad) {
+            const [entry, target] = [draggedLoad, drop];
+            draggedLoad = null;
+            drop = null;
+            if (target?.place === 'into') return moveLoad(entry, target.row.item.id);
+            if (target?.place === 'end' || !target) return moveLoad(entry, null);
+            return;
+        }
         const [id, target] = [dragged, drop];
         dragged = null;
         drop = null;
@@ -1149,8 +1197,12 @@
     <li
         role="option"
         aria-selected={chosen}
+        draggable="true"
+        ondragstart={() => (draggedLoad = entry)}
+        ondragend={() => ((draggedLoad = null), (drop = null))}
         class={[
             'group mx-2 flex cursor-pointer items-center gap-2 rounded-md py-1 pr-2.5 transition-colors',
+            draggedLoad?.section === entry.section && draggedLoad.id === entry.id && 'opacity-40',
             chosen ? 'tree-selected' : 'hover:bg-row'
         ]}
         style:padding-left="{0.625 + depth + (depth ? 0.5 : 0)}rem"
@@ -1700,7 +1752,7 @@
                 const into = event.relatedTarget as Element | null;
                 if (!into || !event.currentTarget.contains(into)) drop = null;
             }}>
-            {#each rows as row (row.item.id)}
+            {#each rows as row, index (row.item.id)}
                 {@const isPicked = picked.includes(row.item.id)}
                 {#if row.kind === 'leaf'}
                     {@const entry = row.item}
@@ -1719,6 +1771,7 @@
                         class={[
                             'group relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             chosen ? 'tree-selected' : isPicked ? 'tree-picked' : 'hover:bg-row',
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
                             (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
@@ -1859,6 +1912,7 @@
                                 : isPicked
                                   ? 'tree-picked'
                                   : 'hover:bg-row',
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
                             (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
@@ -1888,11 +1942,9 @@
                         {@render dropLine(row)}
                     </li>
                 {/if}
-                {#if row.kind === 'object' || isBoardLeaf(row.item) || !isCollapsed(folded, row.item)}
-                    {#each shownLoadsIn(row.item.id) as entry (`${entry.section}-${entry.id}`)}
-                        {@render loadRow(entry, row.depth + 1)}
-                    {/each}
-                {/if}
+                {#each loadsAfter.get(index) ?? [] as entry (`${entry.section}-${entry.id}`)}
+                    {@render loadRow(entry, entry.depth)}
+                {/each}
             {:else}
                 {#if ui.treeShows('geometry')}
                     <li class="text-muted px-3 py-2">No {noun}s: the domain has no size yet.</li>
