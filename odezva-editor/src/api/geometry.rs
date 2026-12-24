@@ -319,7 +319,8 @@ async fn geometry_cells(
     path = "/{project_id}/geometry",
     params(ProjectPath),
     request_body = NodeInput,
-    description = "Creates a node, and the nodes in `children` inside it: a group, an object (a shape filled with a material) or a boolean (its children combined, filled with its material). \
+    description = "Creates a node, and the nodes in `children` inside it: a group, an object (a shape filled with a material), a boolean (its children combined, filled with its material), an extrude or a revolve (the solid its one sheet sweeps, filled with its material), a copy node, a sheet, a wire, a board or a mesh. \
+        An extruded or revolved solid is an extrude or a revolve node with its profile as a sheet in `children`. \
         Shape fields are lengths in the project's unit and must be constant. `parent` is an id or a path of names (`board/top`). \
         Nothing is created if any node is rejected.",
     responses(

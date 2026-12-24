@@ -246,17 +246,21 @@ fn box_features(min: [Real; 3], max: [Real; 3], axes: &[Axis]) -> Vec<Feature> {
 
 /// The corners of a plane profile in its own two coordinates, if it has
 /// straight sides: a polygon's points, a box's four corners.
-fn profile_corners(profile: &Shape<Real>) -> Option<Vec<[Real; 2]>> {
+fn profile_corners(profile: &Shape<Real>, [u, v]: [Axis; 2]) -> Option<Vec<[Real; 2]>> {
+    let (u, v) = (index(u), index(v));
     match profile {
         Shape::Polygon { points, .. } => Some(
             points
                 .iter()
-                .map(|p| [p.x.unwrap_or(0.0), p.z.unwrap_or(0.0)])
+                .map(|p| {
+                    let p = [p.x, p.y, p.z].map(|c| c.unwrap_or(0.0));
+                    [p[u], p[v]]
+                })
                 .collect(),
         ),
         Shape::Box { min, max, .. } => {
             let (a, b) = (xyz(min), xyz(max));
-            Some(vec![[a[0], a[2]], [b[0], a[2]], [b[0], b[2]], [a[0], b[2]]])
+            Some(vec![[a[u], a[v]], [b[u], a[v]], [b[u], b[v]], [a[u], b[v]]])
         }
         _ => None,
     }
@@ -323,13 +327,16 @@ fn loop_features(points: &[Vertex<Real>], prefix: &str) -> Vec<Feature> {
 }
 
 /// A plane shape's center in its own two coordinates.
-fn profile_center(profile: &Shape<Real>) -> [Real; 2] {
+fn profile_center(profile: &Shape<Real>, plane: [Axis; 2]) -> [Real; 2] {
     match profile {
         Shape::Circle { center, .. }
         | Shape::Ellipse { center, .. }
-        | Shape::Ring { center, .. } => [center.x.unwrap_or(0.0), center.z.unwrap_or(0.0)],
+        | Shape::Ring { center, .. } => {
+            let c = xyz(center);
+            [c[index(plane[0])], c[index(plane[1])]]
+        }
         other => {
-            let corners: Vec<[Real; 3]> = profile_corners(other)
+            let corners: Vec<[Real; 3]> = profile_corners(other, plane)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|[u, v]| [u, 0.0, v])
@@ -436,8 +443,8 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
                 p
             };
             let mid = (from + to) / 2.0;
-            let c = profile_center(profile);
-            let corners = profile_corners(profile);
+            let c = profile_center(profile, [pa, pb]);
+            let corners = profile_corners(profile, [pa, pb]);
             // A corner where the sides have moved in by `d`.
             let moved = |corners: &[[Real; 2]], k: usize, d: Real| -> [Real; 2] {
                 let n = corners.len();

@@ -174,6 +174,35 @@ pub enum NodeKind<F> {
         #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
         bevels: Vec<BooleanBevel<F>>,
     },
+    /// 3D: its one sheet pushed `height` along the sheet's axis, its sides
+    /// leaning in by `taper` degrees on the way, filled with `material`;
+    /// inside a boolean, an operand without one. The sheet takes no
+    /// material, thickness or transform of its own.
+    Extrude {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialId>,
+        height: F,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        taper: Option<F>,
+    },
+    /// 3D: its one sheet turned about the line along `axis` through
+    /// `origin` (0 when absent) where that crosses the sheet's plane, from
+    /// `start_angle` to `end_angle` degrees counted from the sheet, a
+    /// positive angle turning it towards its own axis; a whole turn when
+    /// both are absent. Filled with `material`; inside a boolean, an
+    /// operand without one. The sheet takes no material, thickness or
+    /// transform of its own.
+    Revolve {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialId>,
+        axis: Axis,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        start_angle: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        end_angle: Option<F>,
+    },
     /// Its contents on a lattice: one to three directions, each a count
     /// and a step; copy (i, j, k) moves by i, j and k steps.
     Array {
@@ -210,14 +239,16 @@ pub enum NodeKind<F> {
         origin: Option<Point<F>>,
     },
     /// A conductor of no thickness: `profile` laid flat at `at` across
-    /// `axis`, its points in the plane's two axes as an extrusion's profile
-    /// gives them. Its `material` is PEC or a lossy metal, whose
-    /// `thickness` gives the sheet its conductance. In 2D its axis is x or
-    /// z and its profile a box along the other: a segment in the plane.
+    /// `axis`, its points in the plane's two axes. Its `material` is PEC
+    /// or a lossy metal, whose `thickness` gives the sheet its
+    /// conductance; in an extrude or a revolve, the profile of a solid
+    /// without either. In 2D its axis is x or z and its profile a box
+    /// along the other: a segment in the plane.
     Sheet {
         axis: Axis,
         at: F,
-        material: MaterialId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialId>,
         profile: Shape<F>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         thickness: Option<F>,
@@ -273,6 +304,10 @@ pub static SCALE: FieldSpec = FieldSpec::constant("scale", Quantity::Dimensionle
     .per_copy();
 /// Where a sheet lies along its axis.
 pub static AT: FieldSpec = FieldSpec::constant("at", Quantity::Length).per_copy();
+/// How far an extrude pushes its sheet.
+pub static HEIGHT: FieldSpec = FieldSpec::constant("height", Quantity::Length)
+    .positive()
+    .per_copy();
 /// A sheet's metal thickness, for its conductance.
 pub static THICKNESS: FieldSpec = FieldSpec::constant("thickness", Quantity::Length)
     .positive()
@@ -299,6 +334,36 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 })
                 .collect(),
             NodeKind::Object { shape, .. } => shape.fields(),
+            NodeKind::Extrude { height, taper, .. } => {
+                let mut fields = vec![("height".to_owned(), &HEIGHT, height)];
+                if let Some(taper) = taper {
+                    fields.push(("taper".to_owned(), &crate::data::object::TAPER, taper));
+                }
+                fields
+            }
+            NodeKind::Revolve {
+                origin: o,
+                start_angle,
+                end_angle,
+                ..
+            } => {
+                let mut fields = origin(o);
+                if let Some(angle) = start_angle {
+                    fields.push((
+                        "start_angle".to_owned(),
+                        &crate::data::object::START_ANGLE,
+                        angle,
+                    ));
+                }
+                if let Some(angle) = end_angle {
+                    fields.push((
+                        "end_angle".to_owned(),
+                        &crate::data::object::END_ANGLE,
+                        angle,
+                    ));
+                }
+                fields
+            }
             NodeKind::Array { steps, cells } => steps
                 .iter()
                 .enumerate()
@@ -367,6 +432,36 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 material,
                 bevels: bevels.into_iter().map(|bevel| bevel.map(f)).collect(),
             },
+            NodeKind::Extrude {
+                material,
+                height,
+                taper,
+            } => {
+                let height = f(&HEIGHT, height);
+                NodeKind::Extrude {
+                    material,
+                    height,
+                    taper: taper.map(|value| f(&crate::data::object::TAPER, value)),
+                }
+            }
+            NodeKind::Revolve {
+                material,
+                axis,
+                origin,
+                start_angle,
+                end_angle,
+            } => {
+                let origin = origin.map(|origin| origin.map(f));
+                let start_angle =
+                    start_angle.map(|value| f(&crate::data::object::START_ANGLE, value));
+                NodeKind::Revolve {
+                    material,
+                    axis,
+                    origin,
+                    start_angle,
+                    end_angle: end_angle.map(|value| f(&crate::data::object::END_ANGLE, value)),
+                }
+            }
             NodeKind::Array { steps, cells } => NodeKind::Array {
                 steps: steps.into_iter().map(|step| step.map(f)).collect(),
                 cells: cells.map(|cells| cells.map(f)),
@@ -470,6 +565,8 @@ impl NodeKind<ExpressionValue> {
             NodeKind::Group
             | NodeKind::Object { .. }
             | NodeKind::Boolean { .. }
+            | NodeKind::Extrude { .. }
+            | NodeKind::Revolve { .. }
             | NodeKind::Sheet { .. }
             | NodeKind::Wire { .. }
             | NodeKind::Board { .. }
@@ -540,6 +637,8 @@ impl<F> NodeKind<F> {
             NodeKind::Group => "group",
             NodeKind::Object { .. } => "object",
             NodeKind::Boolean { .. } => "boolean",
+            NodeKind::Extrude { .. } => "extrude",
+            NodeKind::Revolve { .. } => "revolve",
             NodeKind::Array { .. } => "array",
             NodeKind::Mirror { .. } => "mirror",
             NodeKind::Polar { .. } => "polar",
@@ -564,10 +663,12 @@ impl<F> NodeKind<F> {
 
     pub fn material(&self) -> Option<MaterialId> {
         match self {
-            NodeKind::Object { material, .. } | NodeKind::Boolean { material, .. } => *material,
-            NodeKind::Sheet { material, .. }
-            | NodeKind::Wire { material, .. }
-            | NodeKind::Mesh { material, .. } => Some(*material),
+            NodeKind::Object { material, .. }
+            | NodeKind::Boolean { material, .. }
+            | NodeKind::Extrude { material, .. }
+            | NodeKind::Revolve { material, .. }
+            | NodeKind::Sheet { material, .. } => *material,
+            NodeKind::Wire { material, .. } | NodeKind::Mesh { material, .. } => Some(*material),
             NodeKind::Board { copper, .. } => Some(*copper),
             _ => None,
         }
@@ -589,6 +690,12 @@ impl<F> NodeKind<F> {
             self,
             NodeKind::Sheet { .. } | NodeKind::Wire { .. } | NodeKind::Board { .. }
         )
+    }
+
+    /// Whether it sweeps its one sheet into a solid: an extrude or a
+    /// revolve.
+    pub fn sweeps(&self) -> bool {
+        matches!(self, NodeKind::Extrude { .. } | NodeKind::Revolve { .. })
     }
 
     /// Whether other nodes may be put in it.
@@ -754,7 +861,8 @@ impl NodeInput {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NodePatch {
     pub name: Option<String>,
-    /// An object's or boolean's.
+    /// `null` clears it: a boolean's operand, or an extrude's or a
+    /// revolve's sheet, takes none.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<MaterialId>))]
     pub material: Option<Option<MaterialId>>,
@@ -770,14 +878,29 @@ pub struct NodePatch {
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Cells<String>>))]
     pub cells: Option<Option<Cells<String>>>,
-    /// A mirror's, polar's or symmetric node's.
+    /// A mirror's, polar's, symmetric node's, revolve's or sheet's.
     pub axis: Option<Axis>,
-    /// A mirror's, polar's or symmetric node's; `null` is the origin.
+    /// A mirror's, polar's, symmetric node's or revolve's; `null` is the
+    /// origin.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Point<String>>))]
     pub origin: Option<Option<Point<String>>>,
     /// A polar node's.
     pub count: Option<String>,
+    /// An extrude's.
+    pub height: Option<String>,
+    /// An extrude's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub taper: Option<Option<String>>,
+    /// A revolve's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub start_angle: Option<Option<String>>,
+    /// A revolve's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub end_angle: Option<Option<String>>,
     /// A symmetric node's.
     pub group: Option<PointGroup>,
     /// A copy node's.
@@ -1065,7 +1188,30 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         }
     }
     match kind {
-        NodeKind::Object { shape, .. } => shape.check_axes(dimension)?,
+        NodeKind::Object { shape, .. } => {
+            if matches!(shape, Shape::Extrusion { .. } | Shape::Revolve { .. }) {
+                return Err(invalid(format!(
+                    "an object's shape is no {}: put the profile, as a sheet, in an extrude or \
+                     a revolve node",
+                    shape.kind().name()
+                )));
+            }
+            shape.check_axes(dimension)?
+        }
+        NodeKind::Extrude { .. } | NodeKind::Revolve { .. } if dimension != Dimension::Three => {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "a{} {} sweeps a sheet into a solid, in 3D; {} has none",
+                if matches!(kind, NodeKind::Extrude { .. }) {
+                    "n"
+                } else {
+                    ""
+                },
+                kind.name(),
+                dimension.label()
+            )));
+        }
+        NodeKind::Extrude { .. } => {}
+        NodeKind::Revolve { origin, .. } => check_origin(origin)?,
         NodeKind::Array { steps, cells } => {
             if let Some(cells) = cells
                 && cells.mask.is_some() == cells.states.is_some()
@@ -1653,7 +1799,9 @@ impl Nodes {
             (
                 patch.material.is_some(),
                 "material",
-                &["object", "boolean", "sheet", "wire", "board", "mesh"][..],
+                &[
+                    "object", "boolean", "extrude", "revolve", "sheet", "wire", "board", "mesh",
+                ][..],
             ),
             (patch.shape.is_some(), "shape", &["object"]),
             (patch.operation.is_some(), "operation", &["boolean"]),
@@ -1662,8 +1810,12 @@ impl Nodes {
             (
                 patch.axis.is_some(),
                 "axis",
-                &["mirror", "polar", "symmetric", "sheet"],
+                &["mirror", "polar", "symmetric", "revolve", "sheet"],
             ),
+            (patch.height.is_some(), "height", &["extrude"]),
+            (patch.taper.is_some(), "taper", &["extrude"]),
+            (patch.start_angle.is_some(), "start_angle", &["revolve"]),
+            (patch.end_angle.is_some(), "end_angle", &["revolve"]),
             (patch.at.is_some(), "at", &["sheet"]),
             (patch.profile.is_some(), "profile", &["sheet"]),
             (patch.thickness.is_some(), "thickness", &["sheet"]),
@@ -1677,7 +1829,7 @@ impl Nodes {
             (
                 patch.origin.is_some(),
                 "origin",
-                &["mirror", "polar", "symmetric"],
+                &["mirror", "polar", "symmetric", "revolve"],
             ),
             (patch.count.is_some(), "count", &["polar"]),
             (patch.group.is_some(), "group", &["symmetric"]),
@@ -1697,7 +1849,8 @@ impl Nodes {
         }
         // A copy node's fields, as sources with the patch applied.
         let conductor = node.kind.conductor();
-        if conductor && patch.material == Some(None) {
+        let sheet = matches!(node.kind, NodeKind::Sheet { .. });
+        if conductor && !sheet && patch.material == Some(None) {
             return refuse("empty material: it is a conductor");
         }
         if matches!(node.kind, NodeKind::Mesh { .. }) && patch.material == Some(None) {
@@ -1706,6 +1859,7 @@ impl Nodes {
         let copying = (node.kind.copies()
             || conductor && !matches!(node.kind, NodeKind::Board { .. })
             || matches!(node.kind, NodeKind::Mesh { .. })
+            || node.kind.sweeps()
             || matches!(node.kind, NodeKind::Board { .. }) && patch.stackup.is_some()
             || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {
@@ -1771,7 +1925,7 @@ impl Nodes {
                     if let Some(new) = patch.at.clone() {
                         *at = new;
                     }
-                    if let Some(Some(new)) = patch.material {
+                    if let Some(new) = patch.material {
                         *material = new;
                     }
                     if let Some(new) = patch.profile.clone() {
@@ -1803,6 +1957,44 @@ impl Nodes {
                 NodeKind::Boolean { bevels, .. } => {
                     if let Some(new) = patch.bevels.clone() {
                         *bevels = new;
+                    }
+                }
+                NodeKind::Extrude {
+                    material,
+                    height,
+                    taper,
+                } => {
+                    if let Some(new) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.height.clone() {
+                        *height = new;
+                    }
+                    if let Some(new) = patch.taper.clone() {
+                        *taper = new;
+                    }
+                }
+                NodeKind::Revolve {
+                    material,
+                    axis,
+                    origin,
+                    start_angle,
+                    end_angle,
+                } => {
+                    if let Some(new) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.axis {
+                        *axis = new;
+                    }
+                    if let Some(new) = patch.origin.clone() {
+                        *origin = new;
+                    }
+                    if let Some(new) = patch.start_angle.clone() {
+                        *start_angle = new;
+                    }
+                    if let Some(new) = patch.end_angle.clone() {
+                        *end_angle = new;
                     }
                 }
                 NodeKind::Mesh {

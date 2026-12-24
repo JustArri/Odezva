@@ -2372,16 +2372,27 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 material,
                 profile,
                 thickness,
-            } => self.sheets.push(ModelSheet {
-                id,
-                name,
-                material,
-                axis,
-                at,
-                profile: Box::new(profile),
-                thickness,
-                transform: map,
-            }),
+            } => match material {
+                Some(material) => self.sheets.push(ModelSheet {
+                    id,
+                    name,
+                    material,
+                    axis,
+                    at,
+                    profile: Box::new(profile),
+                    thickness,
+                    transform: map,
+                }),
+                None => self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: Some("material".into()),
+                    code: IssueCode::MissingMaterial,
+                    message: format!(
+                        "sheet '{name}' has no material: give it one, or put it in an extrude \
+                         or a revolve as its profile"
+                    ),
+                }),
+            },
             NodeKind::Wire {
                 material,
                 path,
@@ -2588,6 +2599,115 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         })
     }
 
+    /// Extrude or revolve `id` where `map` puts it: the solid its sheet
+    /// makes. None, with an issue, without one flat sheet in it.
+    fn swept(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let node = nodes.get(id).expect("listed");
+        let kind = node.kind().name();
+        let path = nodes.path(id);
+        let children = self.children(Some(id), map);
+        let invalid = |message: String| ModelIssue {
+            target: IssueTarget::Node { id },
+            field: None,
+            code: IssueCode::InvalidShape,
+            message,
+        };
+        let [(sheet, _)] = children[..] else {
+            self.issues.push(invalid(format!(
+                "{kind} '{path}' needs one sheet in it, its profile; it has {}",
+                match children.len() {
+                    0 => "none".to_owned(),
+                    count => format!("{count} nodes"),
+                }
+            )));
+            return None;
+        };
+        let inner = nodes.get(sheet).expect("listed");
+        let NodeKind::Sheet {
+            material,
+            thickness,
+            ..
+        } = inner.kind()
+        else {
+            self.issues.push(invalid(format!(
+                "{kind} '{path}' needs a sheet in it, its profile; '{}' is a {}",
+                nodes.path(sheet),
+                inner.kind().name()
+            )));
+            return None;
+        };
+        if !inner.transform().is_identity() {
+            self.issues.push(ModelIssue {
+                target: IssueTarget::Node { id: sheet },
+                field: Some("transform".into()),
+                code: IssueCode::InvalidShape,
+                message: format!(
+                    "sheet '{}' is the profile of {kind} '{path}' and takes no transform: \
+                     give it to the {kind}",
+                    nodes.path(sheet)
+                ),
+            });
+            return None;
+        }
+        for (given, field) in [
+            (material.is_some(), "material"),
+            (thickness.is_some(), "thickness"),
+        ] {
+            if given {
+                self.warnings.push(ModelIssue {
+                    target: IssueTarget::Node { id: sheet },
+                    field: Some(field.into()),
+                    code: IssueCode::UnusedMaterial,
+                    message: format!(
+                        "sheet '{}' is the profile of {kind} '{path}'; its {field} is not used",
+                        nodes.path(sheet)
+                    ),
+                });
+            }
+        }
+        let NodeKind::Sheet {
+            axis, at, profile, ..
+        } = self.values(sheet, inner.kind())
+        else {
+            unreachable!("a sheet");
+        };
+        let profile = crate::data::swept::Profile { axis, at, profile };
+        let (shape, frame) = match self.values(id, node.kind()) {
+            NodeKind::Extrude { height, taper, .. } => (
+                crate::data::swept::extrusion(profile, height, taper),
+                Affine::IDENTITY,
+            ),
+            NodeKind::Revolve {
+                axis,
+                origin,
+                start_angle,
+                end_angle,
+                ..
+            } => {
+                match crate::data::swept::revolution(profile, axis, origin, start_angle, end_angle)
+                {
+                    Ok(solid) => solid,
+                    Err(reason) => {
+                        self.issues
+                            .push(invalid(format!("{kind} '{path}': {reason}")));
+                        return None;
+                    }
+                }
+            }
+            _ => unreachable!("an extrude or a revolve"),
+        };
+        if map.is_none() {
+            self.unplaced.insert(id);
+        }
+        Some(Body::Shape {
+            id,
+            shape: Box::new(shape),
+            transform: map.unwrap_or(Affine::IDENTITY).then_after(&frame),
+        })
+    }
+
     /// The model's objects among the children of `parent` and inside its
     /// groups.
     fn top(&mut self, parent: Option<NodeId>, outer: Option<Affine>) -> Vec<ModelObject> {
@@ -2604,6 +2724,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Object { .. } => self.leaf(id, map),
                 NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
+                NodeKind::Extrude { .. } | NodeKind::Revolve { .. } => self.swept(id, map),
                 NodeKind::Sheet { .. } | NodeKind::Wire { .. } => {
                     self.conductor(id, map);
                     continue;
@@ -2919,6 +3040,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Object { .. } => self.leaf(id, map),
                 NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
+                NodeKind::Extrude { .. } | NodeKind::Revolve { .. } => self.swept(id, map),
                 _ => {
                     let operands: Vec<Body> = self
                         .each_copy(id, map, |me, map| me.operands(id, map))

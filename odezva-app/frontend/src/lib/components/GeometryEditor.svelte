@@ -21,8 +21,13 @@
     import symmetricIcon from '@iconify-icons/lucide/snowflake';
     import sheetIcon from '@iconify-icons/lucide/square';
     import wireIcon from '@iconify-icons/lucide/spline';
+    import polygonIcon from '@iconify-icons/lucide/pentagon';
     import boardIcon from '@iconify-icons/lucide/circuit-board';
     import minus from '@iconify-icons/lucide/minus';
+    import extrudeIcon from '@iconify-icons/lucide/arrow-up-from-line';
+    import revolveIcon from '@iconify-icons/lucide/rotate-3d';
+    import { isProfile, isSweep, sweptSheet, type SweepInfo } from '$lib/swept';
+    import { toSource } from '$lib/source';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { BoardView, NodeInfo, NodePatch, Operation } from '$lib/generated/editor/models';
@@ -34,6 +39,7 @@
         deleteGroup,
         deleteObject,
         wrapInCopies,
+        sweepSheet,
         type CopyKind
     } from '$lib/objects';
     import CopyFields from './CopyFields.svelte';
@@ -122,6 +128,17 @@
         details.materials.find((material) => material.id === id);
     const operationIcons = { union: unite, subtract, intersect };
     const conductorIcons = { sheet: sheetIcon, wire: wireIcon, board: boardIcon };
+    const addIcons = { sheet: sheetIcon, polygon: polygonIcon, wire: wireIcon };
+    const addTitles = {
+        sheet: 'Add a sheet: a conductor of no thickness',
+        polygon: 'Add a polygon sheet, its points yours to set',
+        wire: 'Add a thin wire'
+    };
+    const addLabels = {
+        sheet: 'Add a sheet',
+        polygon: 'Add a polygon sheet',
+        wire: 'Add a wire'
+    };
     /** Materials a sheet or a wire may be of: conductors. */
     const conductors = $derived(
         details.materials.filter((m) => m.kind.type === 'pec' || m.kind.type === 'lossy_metal')
@@ -132,6 +149,7 @@
         polar: polarIcon,
         symmetric: symmetricIcon
     } as const;
+    const holderIcons = { ...copyIcons, extrude: extrudeIcon, revolve: revolveIcon } as const;
     // 1D projects copy along z only: arrays and mirrors.
     const copyKinds = $derived<CopyKind[]>(
         booleans ? ['array', 'mirror', 'polar', 'symmetric'] : ['array', 'mirror']
@@ -300,7 +318,12 @@
     let error = $state<string | null>(null);
 
     /** Where new entries go: into the selected group or boolean, or beside the selected object. */
-    const parent = $derived(group ? group.id : ((object ?? conductor)?.parent ?? null));
+    /** Where new nodes go: in the selected holder, or beside the selection; beside a sweep, which holds only its sheet. */
+    const parent = $derived.by(() => {
+        const base = group ? group.id : ((object ?? conductor)?.parent ?? null);
+        const holder = holders.find((entry) => entry.id === base);
+        return holder && isSweep(holder) ? (holder.parent ?? null) : base;
+    });
 
     /** Nodes picked with Ctrl or Shift, to combine; the selected one first. */
     let picked = $state<number[]>([]);
@@ -324,7 +347,7 @@
         attempt(async () =>
             select(store.id, 'geometry', await appendObject(store, details, parent))
         );
-    const addConductor = (kind: 'sheet' | 'wire') =>
+    const addConductor = (kind: 'sheet' | 'polygon' | 'wire') =>
         attempt(async () =>
             select(store.id, 'geometry', await appendConductor(store, details, parent, kind))
         );
@@ -335,6 +358,15 @@
             const id = await combine(store, details, combining, operation);
             picked = [];
             if (id != null) await selectGroup(store.id, id);
+        });
+
+    const sweepInto = (
+        sheet: Extract<ConductorInfo, { kind: 'sheet' }>,
+        kind: 'extrude' | 'revolve'
+    ) =>
+        attempt(async () => {
+            const id = await sweepSheet(store, details, sheet, kind);
+            await selectGroup(store.id, id);
         });
 
     const copyInto = (kind: CopyKind) =>
@@ -560,6 +592,117 @@
     }
 </script>
 
+{#snippet sweepFields(target: SweepInfo)}
+    {@const sheet = sweptSheet(details, target)}
+    <section class="grid gap-3">
+        {#if !sheet}
+            <p class="text-warning text-xs">
+                Put one sheet in it, its profile: drag a sheet onto it in the list.
+            </p>
+        {/if}
+        {#if target.kind === 'extrude'}
+            <div class="grid grid-cols-3 gap-3">
+                <ExprInput
+                    label="Height"
+                    {unit}
+                    info={target.height}
+                    commit={(height) => patch(target.id, { height })}>
+                    {#snippet help()}
+                        <p>How far it rises from its sheet, along the sheet's axis.</p>
+                    {/snippet}
+                </ExprInput>
+                <OptionalExpr
+                    label="Taper"
+                    unit="°"
+                    info={target.taper}
+                    fallback="0"
+                    initial="10"
+                    clearLabel="No taper"
+                    commit={(taper) => patch(target.id, { taper: taper ?? null })}>
+                    {#snippet help()}
+                        <p>
+                            A taper leans the sides in by its angle as it rises; a negative one
+                            leans them out.
+                        </p>
+                    {/snippet}
+                </OptionalExpr>
+            </div>
+        {:else}
+            {@const own = sheet
+                ? (['x', 'y', 'z'] as Axis[]).find((a) => a !== target.axis && a !== sheet.axis)
+                : undefined}
+            <div class="grid grid-cols-3 gap-3">
+                <label class="flex min-w-0 flex-col gap-1">
+                    <span class="label truncate">About</span>
+                    <select
+                        class="control"
+                        value={target.axis}
+                        onchange={(event) =>
+                            attempt(() =>
+                                patch(target.id, { axis: event.currentTarget.value as Axis })
+                            )}>
+                        {#each ['x', 'y', 'z'] as Axis[] as axis (axis)}
+                            <option value={axis} disabled={axis === sheet?.axis}>{axis}</option>
+                        {/each}
+                    </select>
+                </label>
+                {#if own}
+                    <ExprInput
+                        label="Through {own}"
+                        {unit}
+                        info={target.origin?.[own] ?? undefined}
+                        commit={(value) =>
+                            patch(target.id, {
+                                origin: { ...toSource(target.origin ?? {}), [own]: value }
+                            })}>
+                        {#snippet help()}
+                            <p>
+                                It turns about the line along {target.axis} in the sheet's plane, at
+                                this {own}.
+                            </p>
+                        {/snippet}
+                    </ExprInput>
+                {/if}
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+                <OptionalExpr
+                    label="Start angle"
+                    unit="°"
+                    info={target.start_angle}
+                    fallback="0"
+                    initial="0"
+                    clearLabel="Full turn"
+                    commit={(angle) =>
+                        patch(target.id, {
+                            start_angle: angle ?? null,
+                            ...(angle != null && !target.end_angle ? { end_angle: '180' } : {}),
+                            ...(angle == null ? { end_angle: null } : {})
+                        })}>
+                    {#snippet help()}
+                        <p>
+                            Angles count from the sheet, a positive one turning it towards its own
+                            axis ({sheet?.axis ?? 'its axis'}).
+                        </p>
+                    {/snippet}
+                </OptionalExpr>
+                <OptionalExpr
+                    label="End angle"
+                    unit="°"
+                    info={target.end_angle}
+                    fallback="360"
+                    initial="180"
+                    clearLabel="Full turn"
+                    commit={(angle) =>
+                        patch(target.id, {
+                            end_angle: angle ?? null,
+                            ...(angle != null && !target.start_angle ? { start_angle: '0' } : {}),
+                            ...(angle == null ? { start_angle: null } : {})
+                        })} />
+            </div>
+        {/if}
+    </section>
+{/snippet}
+
 {#snippet boxInfo(id: number)}
     {@const box = nodeBox(details, id)}
     {@const open = ui.cardOpen('bounds', true)}
@@ -670,6 +813,23 @@
         <ul>
             <li>Its triangles must close: a mesh with holes fills nothing.</li>
             <li>The project keeps its triangles; re-import keeps what is set here.</li>
+        </ul>
+    {:else if kind === 'extrude'}
+        <p>An extrude fills the solid its sheet sweeps along the sheet's axis, by its height.</p>
+        <ul>
+            <li>Its one child is that sheet, its profile, which takes no material of its own.</li>
+            <li>A taper leans the sides in by its angle; a negative one leans them out.</li>
+            <li>Its transform moves it all.</li>
+        </ul>
+    {:else if kind === 'revolve'}
+        <p>A revolve fills the solid its sheet sweeps turning about a line in the sheet's plane.</p>
+        <ul>
+            <li>Its one child is that sheet, its profile, which takes no material of its own.</li>
+            <li>
+                Angles count from the sheet, turning it towards its own axis; without them it turns
+                all the way round.
+            </li>
+            <li>Its transform moves it all.</li>
         </ul>
     {:else if kind === 'boolean'}
         <p>
@@ -923,17 +1083,15 @@
                         class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
                 </span>
             </button>
-            {#each booleans ? ((space ? ['sheet', 'wire'] : ['sheet']) as ('sheet' | 'wire')[]) : [] as kind (kind)}
+            {#each booleans ? ((space ? ['sheet', 'polygon', 'wire'] : ['sheet']) as ('sheet' | 'polygon' | 'wire')[]) : [] as kind (kind)}
                 <button
                     type="button"
                     class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
-                    title={kind === 'sheet'
-                        ? 'Add a sheet: a conductor of no thickness'
-                        : 'Add a thin wire'}
-                    aria-label={kind === 'sheet' ? 'Add a sheet' : 'Add a wire'}
+                    title={addTitles[kind]}
+                    aria-label={addLabels[kind]}
                     onclick={() => addConductor(kind)}>
                     <span class="relative">
-                        <Icon icon={conductorIcons[kind]} class="size-3.5" />
+                        <Icon icon={addIcons[kind]} class="size-3.5" />
                         <Icon
                             icon={plus}
                             class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
@@ -1276,7 +1434,7 @@
                             </span>
                         {:else if entry.kind !== 'group'}
                             <span class="shrink-0" title={label(entry.kind)}>
-                                <Icon icon={copyIcons[entry.kind]} class="text-accent size-3.5" />
+                                <Icon icon={holderIcons[entry.kind]} class="text-accent size-3.5" />
                             </span>
                         {:else}
                             <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
@@ -1434,6 +1592,10 @@
             </div>
         {:else if conductor}
             {@const target = conductor}
+            {@const profileOf =
+                target.kind === 'sheet' && isProfile(details, target)
+                    ? holders.find((entry) => entry.id === target.parent)
+                    : undefined}
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
@@ -1447,25 +1609,53 @@
                             value={target.name}
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
-                    <label class="flex flex-col gap-1">
-                        <span class="label">
-                            {target.kind === 'board' ? 'Copper' : 'Conductor'}
-                        </span>
-                        <select
-                            class="control"
-                            value={conductorMaterial(target)}
-                            onchange={(event) =>
-                                attempt(() =>
-                                    patch(target.id, {
-                                        material: Number(event.currentTarget.value)
-                                    })
-                                )}>
-                            {#each conductors as material (material.id)}
-                                <option value={material.id}>{material.name}</option>
-                            {/each}
-                        </select>
-                    </label>
+                    {#if profileOf}
+                        <div class="flex flex-col gap-1">
+                            <span class="label">Conductor</span>
+                            <span
+                                class="text-muted flex h-8 items-center text-sm"
+                                title="A profile is filled with its sweep's material">
+                                profile of ‘{profileOf.name}’
+                            </span>
+                        </div>
+                    {:else}
+                        <label class="flex flex-col gap-1">
+                            <span class="label">
+                                {target.kind === 'board' ? 'Copper' : 'Conductor'}
+                            </span>
+                            <select
+                                class="control"
+                                value={conductorMaterial(target)}
+                                onchange={(event) =>
+                                    attempt(() =>
+                                        patch(target.id, {
+                                            material: Number(event.currentTarget.value)
+                                        })
+                                    )}>
+                                {#each conductors as material (material.id)}
+                                    <option value={material.id}>{material.name}</option>
+                                {/each}
+                            </select>
+                        </label>
+                    {/if}
                     {@render tagsField(target.id, target.tags ?? [])}
+                    {#if space && target.kind === 'sheet' && !profileOf}
+                        {@const sheet = target}
+                        {#each ['extrude', 'revolve'] as const as kind (kind)}
+                            <button
+                                type="button"
+                                class="btn"
+                                title={kind === 'extrude'
+                                    ? 'Put the sheet in a new extrude: a solid it sweeps along its axis'
+                                    : 'Put the sheet in a new revolve: a solid it sweeps about a line in its plane'}
+                                onclick={() => sweepInto(sheet, kind)}>
+                                <Icon
+                                    icon={kind === 'extrude' ? extrudeIcon : revolveIcon}
+                                    class="size-4" />
+                                {label(kind)}
+                            </button>
+                        {/each}
+                    {/if}
                     <button
                         type="button"
                         class="btn btn-danger"
@@ -1504,23 +1694,25 @@
                                 {unit}
                                 info={sheet.at}
                                 commit={(at) => patch(sheet.id, { at })} />
-                            <OptionalExpr
-                                label="Thickness"
-                                {unit}
-                                info={sheet.thickness}
-                                fallback="none"
-                                initial="0.035"
-                                clearLabel="No thickness"
-                                commit={(thickness) =>
-                                    patch(sheet.id, { thickness: thickness ?? null })}>
-                                {#snippet help()}
-                                    <p>
-                                        Lossy metal thinner than its skin depth passes some of a
-                                        wave as its sheet conductance σ·t says, so the sheet needs
-                                        its thickness.
-                                    </p>
-                                {/snippet}
-                            </OptionalExpr>
+                            {#if !profileOf}
+                                <OptionalExpr
+                                    label="Thickness"
+                                    {unit}
+                                    info={sheet.thickness}
+                                    fallback="none"
+                                    initial="0.035"
+                                    clearLabel="No thickness"
+                                    commit={(thickness) =>
+                                        patch(sheet.id, { thickness: thickness ?? null })}>
+                                    {#snippet help()}
+                                        <p>
+                                            Lossy metal thinner than its skin depth passes some of a
+                                            wave as its sheet conductance σ·t says, so the sheet
+                                            needs its thickness.
+                                        </p>
+                                    {/snippet}
+                                </OptionalExpr>
+                            {/if}
                         </div>
                         {#if space}
                             {@const [u, v] = profileAxes[sheet.axis]}
@@ -1950,6 +2142,8 @@
                             </select>
                         </label>
                         {@render materialPicker(target.id, target.material, true)}
+                    {:else if target.kind === 'extrude' || target.kind === 'revolve'}
+                        {@render materialPicker(target.id, target.material, true)}
                     {/if}
                     {@render tagsField(target.id, target.tags ?? [])}
                     <button
@@ -1961,6 +2155,9 @@
                 </div>
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
+                {/if}
+                {#if target.kind === 'extrude' || target.kind === 'revolve'}
+                    {@render sweepFields(target)}
                 {/if}
                 {#if target.kind === 'boolean' && space}
                     <BooleanBevels
@@ -1977,7 +2174,7 @@
                     center={space ? null : inside && middle(inside)}
                     commit={(transform) => patch(target.id, { transform })} />
                 {@render boxInfo(target.id)}
-                {#if target.kind !== 'group' && target.kind !== 'boolean'}
+                {#if target.kind !== 'group' && target.kind !== 'boolean' && target.kind !== 'extrude' && target.kind !== 'revolve'}
                     <CopyFields
                         node={target}
                         {unit}

@@ -66,6 +66,62 @@ pub(crate) fn end_of<F>(point: &Point<F>) -> End {
     )
 }
 
+impl ProjectDefinition {
+    /// An object's shape, or the solid an extrude or a revolve makes of
+    /// its sheet, with the map from that solid to the node's frame; its
+    /// fields' values in SI units. `None` for other nodes, and for a sweep
+    /// without one sheet in it.
+    pub(crate) fn solid_of(
+        &self,
+        id: NodeId,
+        si: &impl Fn(Quantity) -> Real,
+    ) -> Option<(Shape<ExpressionValue>, Affine)> {
+        use crate::data::swept::{Profile, extrusion, revolution};
+        let node = self.geometry.get(id)?;
+        if let Some(shape) = node.shape() {
+            return Some((field_values(shape, &self.expressions, si), Affine::IDENTITY));
+        }
+        if !node.kind().sweeps() {
+            return None;
+        }
+        let children = self.order.children(Some(id), |id| self.geometry.parent(id));
+        let [sheet] = children[..] else {
+            return None;
+        };
+        let NodeKind::Sheet {
+            axis, at, profile, ..
+        } = field_values(self.geometry.get(sheet)?.kind(), &self.expressions, si)
+        else {
+            return None;
+        };
+        let profile = Profile { axis, at, profile };
+        match field_values(node.kind(), &self.expressions, si) {
+            NodeKind::Extrude { height, taper, .. } => {
+                Some((extrusion(profile, height, taper), Affine::IDENTITY))
+            }
+            NodeKind::Revolve {
+                axis,
+                origin,
+                start_angle,
+                end_angle,
+                ..
+            } => revolution(profile, axis, origin, start_angle, end_angle).ok(),
+            _ => None,
+        }
+    }
+}
+
+/// `feature` moved by `map`.
+fn mapped(feature: Feature, map: &Affine) -> Feature {
+    Feature {
+        point: map.apply(feature.point),
+        face: feature.face.map(|face| Flat {
+            corners: face.corners.into_iter().map(|c| map.apply(c)).collect(),
+        }),
+        ..feature
+    }
+}
+
 fn invalid(message: String) -> ProjectError {
     ProjectError::InvalidAnchor(message)
 }
@@ -154,7 +210,7 @@ impl ProjectDefinition {
                 return check_wire_name(points.len(), at)
                     .map_err(|error| invalid(format!("{path}.anchor: {error}")));
             }
-            let Some(shape) = node.shape() else {
+            let Some((shape, _)) = self.solid_of(id, &|_| 1.0) else {
                 return Err(invalid(format!(
                     "{path}.anchor: {} '{}' names no features; anchor it without `at`, at its \
                      origin",
@@ -162,7 +218,7 @@ impl ProjectDefinition {
                     self.geometry.path(id)
                 )));
             };
-            check_name(shape, self.domain.dimension(), at)
+            check_name(&shape, self.domain.dimension(), at)
                 .map_err(|error| invalid(format!("{path}.anchor: {error}")))?;
         }
         Ok(())
@@ -219,10 +275,8 @@ impl ProjectDefinition {
                 )));
             }
             let id = self.geometry.resolve(&node)?;
-            let shape = self
-                .geometry
-                .get(id)
-                .and_then(|node| node.shape())
+            let (shape, _) = self
+                .solid_of(id, &|_| 1.0)
                 .expect("checked with the anchor");
             let zeros = shape.clone().map(&mut |_, _| 0.0);
             if feature(&zeros, dimension, &at).is_none_or(|feature| feature.face.is_none()) {
@@ -350,8 +404,12 @@ pub(crate) struct Placer {
     /// Every node's map from its own frame to the world; `None` while a
     /// transform has no constant value.
     maps: BTreeMap<NodeId, Option<Affine>>,
-    /// Every object's shape in meters, when constant.
+    /// Every object's shape in meters, or the solid of an extrude or a
+    /// revolve, when constant.
     shapes: BTreeMap<NodeId, Option<Shape<Real>>>,
+    /// The map from a solid in `shapes` to its node's frame, where that is
+    /// no identity: a revolve's mirror.
+    frames: BTreeMap<NodeId, Affine>,
     /// Every wire's points in its own frame, in meters, when constant.
     /// Each wire's points, if constant, and whether it runs straight.
     wires: BTreeMap<NodeId, (WirePoints, bool)>,
@@ -369,6 +427,7 @@ impl Placer {
         let nodes = &definition.geometry;
         let mut maps = BTreeMap::new();
         let mut shapes = BTreeMap::new();
+        let mut frames = BTreeMap::new();
         let mut wires = BTreeMap::new();
         let mut boards = BTreeMap::new();
         let mut paths = BTreeMap::new();
@@ -383,12 +442,13 @@ impl Placer {
             }
             maps.insert(id, map);
             let node = nodes.get(id).expect("listed");
-            shapes.insert(
-                id,
-                node.shape().and_then(|shape| {
-                    constant_shape(&field_values(shape, &definition.expressions, si))
-                }),
-            );
+            let solid = definition.solid_of(id, si);
+            if let Some((_, frame)) = &solid
+                && !frame.is_identity()
+            {
+                frames.insert(id, *frame);
+            }
+            shapes.insert(id, solid.and_then(|(shape, _)| constant_shape(&shape)));
             if let NodeKind::Wire { path, straight, .. } = node.kind() {
                 let points: Option<Vec<[Real; 3]>> = path
                     .iter()
@@ -412,6 +472,7 @@ impl Placer {
             dimension: definition.domain.dimension(),
             maps,
             shapes,
+            frames,
             wires,
             boards,
             paths,
@@ -472,7 +533,9 @@ impl Placer {
                     self.paths[&id]
                 )
             })?;
+        let frame = self.frames.get(&id).unwrap_or(&Affine::IDENTITY);
         feature(shape, self.dimension, at)
+            .map(|feature| mapped(feature, frame))
             .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]))
     }
 
@@ -815,8 +878,7 @@ impl ProjectDefinition {
     /// The node's origin and its shape's features, where they are now;
     /// `None` where a transform or the shape has no constant value.
     pub fn anchor_points(&self, id: NodeId) -> Result<Vec<AnchorPoint>, ProjectError> {
-        let node = self
-            .geometry
+        self.geometry
             .get(id)
             .ok_or(ProjectError::NodeNotFound(id))?;
         let units = self.units;
@@ -859,12 +921,12 @@ impl ProjectDefinition {
                     }),
             );
         }
-        if node.shape().is_some()
-            && let Some(Some(shape)) = placer.shapes.get(&id)
-        {
+        if let Some(Some(shape)) = placer.shapes.get(&id) {
+            let frame = placer.frames.get(&id).unwrap_or(&Affine::IDENTITY);
             points.extend(
                 crate::data::anchors::features(shape, dimension)
                     .into_iter()
+                    .map(|feature| mapped(feature, frame))
                     .map(|feature| AnchorPoint {
                         at: Some(feature.name),
                         point: point(map.apply(feature.point)),
