@@ -1,6 +1,15 @@
 # Tube and loft
 
-*Proposal, accepted 2026-12-24.* Items 6 and 7 of the [geometry review](geometry-review.md):
+*Proposal, accepted and built 2026-12-24*; the geometry page documents
+the [tube](../project/geometry.md#tubes) and the
+[loft](../project/geometry.md#lofts) as built. Where the build differs:
+a ring's closing corner takes its fillet on its first point; a circle's
+quarters start at 225°, where a box's corners start, not at 45°; a
+loft's copy nodes may only move their sheets along its axis; the GUI
+draws a loft from the server's surface rather than its own strips, and
+the inspector shows no point counts (the issue names them); the thin-wire
+refusal comes from the solver, so *Make a tube* lives in the wire's
+inspector only. Items 6 and 7 of the [geometry review](geometry-review.md):
 a `tube` shape, a solid of a radius along a 3D line, and a `loft` node,
 a solid ruled between sheets.
 

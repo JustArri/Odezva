@@ -15,6 +15,7 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 ├── boolean { operation, material?, bevels? }    union | subtract | intersect
 ├── extrude { material?, height, taper? }        its sheet swept along its axis, 3D
 ├── revolve { material?, axis, origin?, start_angle?, end_angle? }   its sheet turned, 3D
+├── loft    { material?, twist?, origin? }      ruled between its sheets, 3D
 ├── array     { steps: [{ count, step }] }       on a lattice
 ├── mirror    { axis, origin? }                  and the image across a plane
 ├── polar     { axis?, origin?, count }          turned count times about an axis
@@ -40,8 +41,9 @@ shape
 ```
 
 3D adds solids ([below](#solids-in-3d)): `sphere`, `ellipsoid`, `cylinder`,
-`cone` and `torus`; a solid of any other cross-section is a sheet in an
-[extrude or a revolve](#extrude-and-revolve).
+`cone`, `torus` and [`tube`](#tubes); a solid of any other cross-section is
+a sheet in an [extrude or a revolve](#extrude-and-revolve), or sheets in a
+[loft](#lofts).
 
 ```json
 { "kind": "object", "name": "slab", "material": 2,
@@ -179,6 +181,49 @@ torus     { center, axis, radius, tube_radius }
   about `axis` through `center`. The tube must not cross the axis
   (`tube_radius` up to `radius`).
 
+## Tubes
+
+A **tube** is every point within `radius` of a line through its points
+in 3D: a thick wire, a bent rod, a pipe or a helix. It is the 3D
+counterpart of a 2D `path`.
+
+```
+tube { points: [Vertex], radius, ends? }      3D
+```
+
+```json
+{ "kind": "object", "name": "helix", "material": 1,
+  "shape": { "type": "tube", "radius": "0.8",
+             "points": [{ "x": "r * cos(8 * PI * $u)", "y": "r * sin(8 * PI * $u)",
+                          "z": "h * $u", "u": { "segments": 64 } }] } }
+```
+
+- Points are `{ x, y, z }`; the line needs two at least, after
+  stretches. A point takes **`through`**, an arc from the previous point
+  through that point, as in 2D; **`u`**, a stretch, so a helix or a
+  spiral is one entry; and **`fillet`**, which rounds the line's corner
+  there with an arc of that radius, a pipe's bend radius. Both edges at
+  a fillet must be straight, and the fillet must fit them. `chamfer` is
+  refused.
+- A line whose last point is its first is a **ring**; its closing corner
+  takes its fillet on its first point.
+- **`ends`** is `"round"` (the default) or `"flat"`, cut square to the
+  line; a ring has none. Corners without a fillet are round on the
+  outside, a sphere at the joint.
+- **Offset and shell act on the radius**: an offset of `d` is the same
+  line with radius `radius + d`, and a shell's wall lies between two
+  radii. Its open faces are `start` and `end` when its ends are flat. A
+  coaxial line with a bend is a tube shelled `in`, open at both ends,
+  around a thinner tube on the same points.
+- A line whose parts, not neighbors along it, come within `2·radius` of
+  each other is a `tube_crossing` warning: its inside is then where the
+  pieces overlap, and offsets and shells of it are not exact there.
+- **Anchors**: `start` and `end` at the line's ends, their normals along
+  the line, outward; `middle` halfway along it by length, its normal
+  along the line; and `center`. A wire's are the same, so a port that
+  fed a wire feeds the tube that [replaces it](#sheets-and-wires).
+- In 2D a tube is refused: a path is the 2D one.
+
 ## Extrude and revolve
 
 An **extrude** or a **revolve** node fills the solid its one child, a
@@ -218,6 +263,61 @@ A script makes one in one request, the sheet in `children`:
                     { "x": "2", "z": "0" }, { "x": "3", "z": "0" },
                     { "x": "8", "z": "20" }, { "x": "7", "z": "20" }] } } ] }
 ```
+
+## Lofts
+
+A **loft** node fills the solid ruled between its children, two or more
+[sheets](#sheets-and-wires): between two sheets next in height, each
+point of the one runs straight to the matching point of the other. As
+for an extrude, the loft holds the material, and its transform moves it
+all; the sheets take none, no thickness and no transform of their own (a
+sheet's material or thickness is warned of as unused).
+
+```
+loft { material, twist?, origin? }                         3D
+```
+
+```json
+{ "kind": "loft", "name": "transition", "material": 1,
+  "children": [
+    { "kind": "sheet", "name": "waveguide", "axis": "z", "at": "0",
+      "profile": { "type": "box", "min": { "x": "-a/2", "y": "-b/2" },
+                                  "max": { "x": "a/2", "y": "b/2" } } },
+    { "kind": "sheet", "name": "round", "axis": "z", "at": "L",
+      "profile": { "type": "circle", "center": { "x": "0", "y": "0" },
+                   "radius": "r" } } ] }
+```
+
+- The sheets lie across **one axis** at **rising `at`**, in the tree's
+  order. A **copy node** among them counts as its copies, in order, each
+  with its own values, so an array of sheets whose radius is
+  `spline($i, t.key, t.value)` over a [table](tables.md) makes a smooth
+  horn. Its copies may only move along the axis.
+- **Points match one to one**, as written. Each profile becomes its
+  edges: a box (without bevels) its four sides from `min`,
+  counterclockwise; a circle four quarter arcs from its lower left, where
+  a box starts; a polygon its sides, arcs, fillets and chamfers, with its
+  stretches sampled. Every sheet needs as many edges, and as many holes
+  with as many edges each. A profile drawn clockwise is turned around,
+  keeping its first point.
+- **Arcs**: each edge's start, middle and end run straight from sheet to
+  sheet, and at every height the edge is the arc through the three, or a
+  line where they lie on one. A box lofted into a circle rounds its sides
+  as it goes.
+- An ellipse, a ring or a path can't be a profile: an ellipse is not made
+  of arcs (draw it as a polygon with a stretch), a ring has no single
+  outline, a path none at all.
+- **`twist`**, in degrees, turns the profiles about the line along the
+  axis through `origin` (0 when absent; only its two coordinates across
+  the axis count), evenly from none at the first sheet to `twist` at the
+  last. A twisted waveguide is a loft of two equal rectangles with
+  `twist: "90"`.
+- Anything else in it, fewer than two sheets, sheets across different
+  axes, heights that don't rise or edges that don't match are
+  `invalid_shape` issues, naming the sheet and the counts.
+- A loft's sides have no distance in closed form, so an
+  [offset or a shell](#offset-and-shell) of one is refused; a loft's walls
+  are a subtract of two lofts. The server draws its surface.
 
 ## Box bevels
 
@@ -446,8 +546,8 @@ shell  { material, thickness, side, open? }  one child, a wall along its surface
   is its air shelled `out` and open at both ends, so its inner sizes are
   the box's; a radome is its outer form shelled `in`. Open faces are
   flat faces or caps of the child's own shape: a box's six faces,
-  `start` and `end` of a cylinder, a cone or an extrusion, and of a
-  revolve of less than a whole turn. Another name, or a child that is
+  `start` and `end` of a cylinder, a cone, an extrusion or a tube with
+  flat ends, and of a revolve of less than a whole turn. Another name, or a child that is
   not one such shape, is an `invalid_shape` issue naming the faces it
   has.
 - **Exact or refused.** Growing works through unions, shrinking through
@@ -497,7 +597,8 @@ Resolving them would cost cells for nothing.
   the two other axes (x and y across z); in 2D the axis is x or z and
   the profile a box along the other, a segment. The mesher puts a line
   through its plane. In an [extrude or a revolve](#extrude-and-revolve)
-  it is that node's profile instead, and takes no material.
+  or a [loft](#lofts) it is that node's profile instead, and takes no
+  material.
 - Its material is a conductor, PEC or a lossy metal; another is an
   `invalid_reference` issue. A sheet of PEC, or of lossy metal at least
   a skin depth thick at the top of the band, is **opaque**, a conductor's
@@ -509,8 +610,13 @@ Resolving them would cost cells for nothing.
   `radius`, below the cell, sets its inductance (a thin-wire model), so a
   dipole resonates where its length and radius say, whatever the cell
   size. A radius above a cell's width over e is refused: make it a
-  cylinder. Its points and radius must be constant; a lossy wire runs as
-  PEC, with a warning (a straight one takes its loss).
+  [tube](#tubes). Its points and radius must be constant; a lossy wire
+  runs as PEC, with a warning (a straight one takes its loss).
+- `POST /geometry/{node}/tube`, or *Make a tube* in the GUI, replaces a
+  wire by an object with a tube of the same points, radius and material.
+  The node keeps its id, name, place in the tree, transform and tags, so
+  what refers to it still does. A wire along the axes gets its staircase
+  corners as points, written from its points' coordinates.
 - A wire with `"straight": true` runs straight from each point to the
   next, at any angle, and its points need not lie on mesh lines: a
   slanted wire, a loop or a helix drawn as a polygon keeps its length,
@@ -859,6 +965,7 @@ The features, in the shape's own coordinates:
 | Cylinder, cone | `center`, `start`, `end` (its axis' ends) |
 | Torus | `center` |
 | Revolve node | `center` (of its bounds), `origin` |
+| Loft node | `center` (of its bounds); `start` and `end`, its first and last profile's centers (the last turned by the twist), their normals out along the axis |
 | Wire node | `start`, `end`, `middle` (half its length along its runs, or its pieces when straight), `points[k]`; a stretch's last point `points[k] end` |
 | Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
 | Extrude node | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
