@@ -165,16 +165,16 @@ imported geometry comes as [boards](#kicad-boards) and
 ```
 sphere    { center, radius }
 ellipsoid { center, radii: { x, y, z } }
-cylinder  { start, end, radius, inner_radius? }   a rod, or a tube with an inner radius
-cone      { start, end, radius, end_radius,
-            inner_radius?, inner_end_radius? }    a frustum, hollow with inner radii
+cylinder  { start, end, radius }                  a rod between two points
+cone      { start, end, radius, end_radius }      a frustum
 torus     { center, axis, radius, tube_radius }
 ```
 
 - A **cone** runs from `start` (of `radius`) to `end` (of `end_radius`);
-  either radius may be 0, for a point. With `inner_radius` it is hollow;
-  `inner_end_radius` defaults to keeping the wall as thick as at the
-  start, down to 0. Inner radii must stay below the outer ones.
+  either radius may be 0, for a point.
+- A tube is a cylinder [shelled](#offset-and-shell) inward and open at
+  both ends; a hollow cone is the same, or a subtract of two cones when
+  the bore tapers differently from the outside.
 - A **torus** is a tube of `tube_radius` around a circle of `radius`
   about `axis` through `center`. The tube must not cross the axis
   (`tube_radius` up to `radius`).
@@ -384,7 +384,7 @@ standing on it:
 
 - Each face is an operand's path from the boolean, through groups and
   copy nodes, then a face of its shape: a box's `x_min` … `z_max`, a
-  cylinder's `side`, `inner`, `start` and `end`, a cone's or an
+  cylinder's `side`, `start` and `end`, a cone's or an
   extrusion's `start` and `end`. Every copy of a copied operand counts.
 - Flat faces meet at any angle; a cylinder's side meets a flat face
   across its axis. Other pairs are refused with the reason.
@@ -393,7 +393,7 @@ standing on it:
 - A bevel whose faces are missing, parallel or make no edge of the
   boolean is an issue on the boolean. `PATCH` with `bevels` replaces the
   list; the sizes are expressions and may use `$i` in copies.
-- `GET /geometry/{node}/bevels` gives the boolean's surface as the
+- `GET /geometry/{node}/surface` gives the boolean's surface as the
   bevels shape it, in the project's length unit, and the issues of its
   bevels; the GUI draws beveled booleans from it, but one that is itself
   an operand of another boolean without its bevels.
@@ -405,6 +405,79 @@ bevels are for edges no single shape has.
 component. We store transforms on the nodes instead, so a project stays a
 plain document that scripts read and write without replaying a history;
 the composed maps in the model are what a history replay would give.
+
+## Offset and shell
+
+An **offset** grows its one child by `distance`, or shrinks it when the
+distance is negative. A **shell** keeps a wall of `thickness` along its
+one child's surface. The child is a solid, a group, a boolean, a copy
+node or another offset or shell:
+
+```json
+{ "kind": "shell", "name": "guide", "material": 1,
+  "thickness": "1", "side": "out", "open": ["z_min", "z_max"],
+  "children": [
+    { "kind": "object", "name": "air",
+      "shape": { "type": "box", "min": { "x": "0", "y": "0", "z": "0" },
+                 "max": { "x": "22.86", "y": "10.16", "z": "40" } } } ] }
+```
+
+```
+offset { material, distance }                one child, grown or shrunk
+shell  { material, thickness, side, open? }  one child, a wall along its surface
+```
+
+| `side` | Wall | Same as |
+|---|---|---|
+| `in` | inside the surface: the outside sizes stay | the child less the child shrunk by `thickness` |
+| `out` | outside the surface: the inside sizes stay | the child grown by `thickness` less the child |
+| `centered` | half each way | grown by half less shrunk by half |
+
+- **Growing rounds** convex edges and corners with radius `distance`,
+  as an etch or a plating does: a box grown by 1 has edges that are
+  quarter cylinders of radius 1. **Shrinking** keeps convex edges sharp
+  and rounds hollow ones. In 2D an offset moves a profile's outline, in
+  1D both ends of an interval.
+- `side` is required, so that no script gets a wall on a side it didn't
+  mean. `distance` and `thickness` are length expressions, so they may
+  be parameters, swept or optimized: `"distance": "etch"`.
+- **`open`** names faces of the child left without a wall: the wall
+  stops flush with the face, and the hole runs through it. A waveguide
+  is its air shelled `out` and open at both ends, so its inner sizes are
+  the box's; a radome is its outer form shelled `in`. Open faces are
+  flat faces or caps of the child's own shape: a box's six faces,
+  `start` and `end` of a cylinder, a cone or an extrusion, and of a
+  revolve of less than a whole turn. Another name, or a child that is
+  not one such shape, is an `invalid_shape` issue naming the faces it
+  has.
+- **Exact or refused.** Growing works through unions, shrinking through
+  intersections and subtracts (whose first operand shrinks while the
+  rest grow); an offset of an offset adds up while the signs agree.
+  Anything else, such as growing an intersection, or an offset or a
+  shell of a beveled shape, is an `unsupported` issue on the node: the
+  result would not be the offset.
+- The node holds the **material**, as a boolean does; its child takes
+  none (an `unused_material` warning otherwise). Inside a boolean an
+  offset or a shell is an operand like any other.
+- A shrink that leaves nothing is an `empty_boolean` warning and fills
+  nothing. A wall that reaches through the whole child, as 0.5 inward
+  on a slab 0.8 thick, is a `thick_wall` warning: the shell fills the
+  child whole.
+- **Anchors**: besides its bounds, an offset or a shell has its child's
+  features, each moved out along its normal by as far as the outer
+  surface moved: `distance` for an offset, `thickness` for `side:
+  "out"`, half of it for `centered`, none for `in`. A flange placed on a
+  shelled horn's `end` sits on the wall's rim, whatever the thickness.
+- `GET /geometry/{node}/surface` gives the surface the model holds, in
+  the project's length unit: triangles in 3D, outline loops in 2D, with
+  the node's issues. The GUI draws offsets and shells from it, and
+  booleans holding them.
+
+**CST** hollows a solid with *Shell Solid or Thicken Sheet*: a thickness,
+walls inside, outside or centered, and picked faces left open, as here.
+It builds the walls on its B-rep kernel and keeps outer corners sharp;
+ours are the exact offset, round, and a case that can't be exact is
+refused rather than built approximately.
 
 ## Sheets and wires
 
