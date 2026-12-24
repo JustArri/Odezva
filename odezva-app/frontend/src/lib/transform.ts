@@ -1,5 +1,7 @@
 import type {
+    Affine as PlacedMap,
     ExprInfo,
+    NodeInfo,
     ProjectDetails,
     TransformExprInfo,
     TransformString
@@ -136,24 +138,67 @@ export function ancestors(details: ProjectDetails, group: number | null | undefi
     return chain;
 }
 
-/** The map of what is in `group` to where it is: its groups' transforms. */
+type Mapped = Pick<NodeInfo, 'transform' | 'place' | 'top_level' | 'placed_map'>;
+
+/** Whether a node's map is its placement, which the server works out, not its transform. */
+export const isPlaced = (node: Pick<NodeInfo, 'place' | 'top_level'>) =>
+    !!node.place || !!node.top_level;
+
+/**
+ * The holders whose maps move what is in `group`, innermost first: up to
+ * the first top-level one, which has left the rest.
+ */
+export function mapHolders(details: ProjectDetails, group: number | null | undefined) {
+    const chain: HolderInfo[] = [];
+    for (const holder of ancestors(details, group)) {
+        chain.push(holder);
+        if (holder.top_level) break;
+    }
+    return chain;
+}
+
+/** The holders whose maps move `node`: none for a top-level node. */
+export const nodeHolders = (
+    details: ProjectDetails,
+    node: Pick<NodeInfo, 'parent' | 'top_level'>
+) => (node.top_level ? [] : mapHolders(details, node.parent));
+
+/** A placed map's x–z part. */
+export function planeMap(map: PlacedMap): Affine {
+    const { matrix: m, offset: o } = map;
+    return {
+        m: [
+            [m[0][0], m[0][2]],
+            [m[2][0], m[2][2]]
+        ],
+        o: [o[0], o[2]]
+    };
+}
+
+/** A node's map to its holder's frame: its placement, or its transform. */
+export function ownMap(node: Mapped): Affine | null {
+    if (isPlaced(node)) return node.placed_map ? planeMap(node.placed_map) : null;
+    return transformMap(node.transform);
+}
+
+/** The map of what is in `group` to where it is: its groups' maps. */
 export function groupWorld(
     details: ProjectDetails,
     group: number | null | undefined
 ): Affine | null {
     let world: Affine = IDENTITY;
-    for (const entry of ancestors(details, group)) {
-        const map = transformMap(entry.transform);
+    for (const entry of mapHolders(details, group)) {
+        const map = ownMap(entry);
         if (!map) return null;
         world = compose(map, world);
     }
     return world;
 }
 
-/** Where an object's shape is: its transform, then its groups'. */
+/** Where an object's shape is: its own map, then its groups'. */
 export function objectWorld(details: ProjectDetails, object: ObjectInfo): Affine | null {
-    const outer = groupWorld(details, object.parent);
-    const own = transformMap(object.transform);
+    const outer = object.top_level ? IDENTITY : groupWorld(details, object.parent);
+    const own = ownMap(object);
     return outer && own && compose(outer, own);
 }
 

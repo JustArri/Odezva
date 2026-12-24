@@ -154,8 +154,23 @@ impl<F> Spot<'_, F> {
 pub struct Feature {
     pub name: String,
     pub point: [Real; 3],
+    /// The direction out of it, its frame's w, a unit vector in the same
+    /// coordinates; `None` where the node's z serves.
+    pub normal: Option<[Real; 3]>,
     /// The flat face it is the center of, for gaps.
     pub face: Option<Flat>,
+}
+
+impl Feature {
+    /// A feature with no direction of its own.
+    pub fn at(name: impl Into<String>, point: [Real; 3]) -> Self {
+        Feature {
+            name: name.into(),
+            point,
+            normal: None,
+            face: None,
+        }
+    }
 }
 
 /// A flat face: its corners in order around it, a segment's two ends in
@@ -218,11 +233,7 @@ fn face_name(axis: Axis, high: bool) -> String {
 /// The features of an axis-aligned box over `axes`: its center, its faces,
 /// and where two or three of them meet.
 fn box_features(min: [Real; 3], max: [Real; 3], axes: &[Axis]) -> Vec<Feature> {
-    let mut features = vec![Feature {
-        name: "center".into(),
-        point: middle(min, max),
-        face: None,
-    }];
+    let mut features = vec![Feature::at("center", middle(min, max))];
     // Every choice of min, max or neither per axis, but not all neither.
     let choices = 3usize.pow(axes.len() as u32);
     let mut found = Vec::new();
@@ -230,6 +241,7 @@ fn box_features(min: [Real; 3], max: [Real; 3], axes: &[Axis]) -> Vec<Feature> {
         let mut point = middle(min, max);
         let mut names = Vec::new();
         let mut fixed = Vec::new();
+        let mut out = [0.0; 3];
         let mut rest = choice;
         for &axis in axes {
             let pick = rest % 3;
@@ -240,6 +252,7 @@ fn box_features(min: [Real; 3], max: [Real; 3], axes: &[Axis]) -> Vec<Feature> {
             let high = pick == 2;
             let i = index(axis);
             point[i] = if high { max[i] } else { min[i] };
+            out[i] = if high { 1.0 } else { -1.0 };
             names.push(face_name(axis, high));
             fixed.push(axis);
         }
@@ -265,13 +278,24 @@ fn box_features(min: [Real; 3], max: [Real; 3], axes: &[Axis]) -> Vec<Feature> {
                 },
             }
         });
-        found.push((names.len(), names.join(&MEET.to_string()), point, face));
+        found.push((
+            names.len(),
+            names.join(&MEET.to_string()),
+            point,
+            unit(out),
+            face,
+        ));
     }
     found.sort_by_key(|(count, ..)| *count);
     features.extend(
         found
             .into_iter()
-            .map(|(_, name, point, face)| Feature { name, point, face }),
+            .map(|(_, name, point, normal, face)| Feature {
+                name,
+                point,
+                normal,
+                face,
+            }),
     );
     features
 }
@@ -319,16 +343,27 @@ fn outward_normals(corners: &[[Real; 2]]) -> Vec<[Real; 2]> {
 }
 
 /// A polygon loop's corners and sides, their names after `prefix`: a
-/// straight side is a flat face, an arc's middle is on the arc.
-fn loop_features(points: &[Vertex<Real>], prefix: &str) -> Vec<Feature> {
+/// straight side is a flat face, an arc's middle is on the arc. Normals
+/// point out of the solid: into the loop for a `hole`.
+fn loop_features(points: &[Vertex<Real>], prefix: &str, hole: bool) -> Vec<Feature> {
     let corners: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
+    let n = corners.len();
+    // An arc's middle runs along its chord, so the chord's normal is the
+    // arc's there too.
+    let sign = if hole { -1.0 } else { 1.0 };
+    let normals: Vec<[Real; 3]> =
+        outward_normals(&corners.iter().map(|c| [c[0], c[2]]).collect::<Vec<_>>())
+            .into_iter()
+            .map(|[x, z]| [sign * x, 0.0, sign * z])
+            .collect();
     let mut features = Vec::new();
     for (k, &corner) in corners.iter().enumerate() {
-        let next_index = (k + 1) % corners.len();
+        let next_index = (k + 1) % n;
         let next = corners[next_index];
         features.push(Feature {
             name: format!("{prefix}corner {k}"),
             point: corner,
+            normal: unit(add(normals[(k + n - 1) % n], normals[k])),
             face: None,
         });
         let (point, face) = match &points[next_index].through {
@@ -352,6 +387,7 @@ fn loop_features(points: &[Vertex<Real>], prefix: &str) -> Vec<Feature> {
         features.push(Feature {
             name: format!("{prefix}side {k}"),
             point,
+            normal: Some(normals[k]),
             face,
         });
     }
@@ -382,43 +418,36 @@ fn profile_center(profile: &Shape<Real>, plane: [Axis; 2]) -> [Real; 2] {
 /// The named features of `shape`, in its own coordinates, in the axes of
 /// `dimension`.
 pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
-    let center = |point: [Real; 3]| Feature {
-        name: "center".into(),
-        point,
-        face: None,
-    };
+    let center = |point: [Real; 3]| Feature::at("center", point);
     match shape {
         Shape::Box { min, max, .. } => box_features(xyz(min), xyz(max), dimension.axes()),
         Shape::Polygon { points, holes } => {
             let corners: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
             let mut features = vec![center(bounds_middle(&corners))];
-            features.extend(loop_features(points, ""));
+            features.extend(loop_features(points, "", false));
             for (h, hole) in holes.iter().enumerate() {
-                features.extend(loop_features(hole, &format!("hole {h}{MEET}")));
+                features.extend(loop_features(hole, &format!("hole {h}{MEET}"), true));
             }
             features
         }
         Shape::Path { points, .. } => {
             let line: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
+            let last = line.len() - 1;
             let mut features = vec![
                 center(bounds_middle(&line)),
                 Feature {
-                    name: "start".into(),
-                    point: line[0],
-                    face: None,
+                    normal: line.get(1).and_then(|&next| unit(sub(line[0], next))),
+                    ..Feature::at("start", line[0])
                 },
                 Feature {
-                    name: "end".into(),
-                    point: line[line.len() - 1],
-                    face: None,
+                    normal: last
+                        .checked_sub(1)
+                        .and_then(|before| unit(sub(line[last], line[before]))),
+                    ..Feature::at("end", line[last])
                 },
             ];
             for (k, &corner) in line.iter().enumerate() {
-                features.push(Feature {
-                    name: format!("corner {k}"),
-                    point: corner,
-                    face: None,
-                });
+                features.push(Feature::at(format!("corner {k}"), corner));
             }
             features
         }
@@ -434,11 +463,7 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
                 let bounds = outline.bounds();
                 features.push(center(middle(xyz(&bounds.min), xyz(&bounds.max))));
             }
-            features.push(Feature {
-                name: "origin".into(),
-                point: origin.as_ref().map_or([0.0; 3], xyz),
-                face: None,
-            });
+            features.push(Feature::at("origin", origin.as_ref().map_or([0.0; 3], xyz)));
             features
         }
         Shape::Cylinder { start, end, .. } | Shape::Cone { start, end, .. } => {
@@ -446,14 +471,12 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
             vec![
                 center(middle(a, b)),
                 Feature {
-                    name: "start".into(),
-                    point: a,
-                    face: None,
+                    normal: unit(sub(a, b)),
+                    ..Feature::at("start", a)
                 },
                 Feature {
-                    name: "end".into(),
-                    point: b,
-                    face: None,
+                    normal: unit(sub(b, a)),
+                    ..Feature::at("end", b)
                 },
             ]
         }
@@ -497,21 +520,54 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
                         .collect(),
                 })
             };
+            // Out of the caps: back along the axis at `from`, on at `to`.
+            let along = lift([0.0, 0.0], if to >= from { 1.0 } else { -1.0 });
+            let back = along.map(|v| -v);
             let mut features = vec![
                 center(lift(c, mid)),
                 Feature {
                     name: "start".into(),
                     point: lift(c, *from),
+                    normal: Some(back),
                     face: cap(*from),
                 },
                 Feature {
                     name: "end".into(),
                     point: lift(c, *to),
+                    normal: Some(along),
                     face: cap(*to),
                 },
             ];
             if let Some(corners) = &corners {
                 let n = corners.len();
+                let outward = outward_normals(corners);
+                // A side's normal, tilted by the taper, out of the solid.
+                let side_face = |k: usize| {
+                    let next = (k + 1) % n;
+                    let p = |w: Real| moved(corners, k, inset(w));
+                    let q = |w: Real| moved(corners, next, inset(w));
+                    Flat {
+                        corners: vec![
+                            lift(p(*from), *from),
+                            lift(q(*from), *from),
+                            lift(q(*to), *to),
+                            lift(p(*to), *to),
+                        ],
+                    }
+                };
+                let side_normal = |k: usize| {
+                    let hint = lift(outward[k], 0.0);
+                    plane(&side_face(k)).map(|plane| {
+                        if dot(plane.normal, hint) < 0.0 {
+                            plane.normal.map(|v| -v)
+                        } else {
+                            plane.normal
+                        }
+                    })
+                };
+                let sides: Vec<[Real; 3]> = (0..n)
+                    .map(|k| side_normal(k).unwrap_or_else(|| lift(outward[k], 0.0)))
+                    .collect();
                 for k in 0..n {
                     let next = (k + 1) % n;
                     let p = |w: Real| moved(corners, k, inset(w));
@@ -520,30 +576,70 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
                         let (p, q) = (p(w), q(w));
                         [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]
                     };
-                    let mut add =
-                        |name: String, point, face| features.push(Feature { name, point, face });
+                    let before = sides[(k + n - 1) % n];
+                    let mut add = |name: String, point, normal, face| {
+                        features.push(Feature {
+                            name,
+                            point,
+                            normal,
+                            face,
+                        })
+                    };
                     add(
                         format!("side {k}"),
                         lift(side(mid), mid),
-                        Some(Flat {
-                            corners: vec![
-                                lift(p(*from), *from),
-                                lift(q(*from), *from),
-                                lift(q(*to), *to),
-                                lift(p(*to), *to),
-                            ],
-                        }),
+                        Some(sides[k]),
+                        Some(side_face(k)),
                     );
-                    add(format!("corner {k}"), lift(p(mid), mid), None);
-                    for (end, w) in [("start", *from), ("end", *to)] {
-                        add(format!("{end}{MEET}side {k}"), lift(side(w), w), None);
-                        add(format!("{end}{MEET}corner {k}"), lift(p(w), w), None);
+                    add(
+                        format!("corner {k}"),
+                        lift(p(mid), mid),
+                        unit(add_all(&[before, sides[k]])),
+                        None,
+                    );
+                    for (end, w, cap) in [("start", *from, back), ("end", *to, along)] {
+                        add(
+                            format!("{end}{MEET}side {k}"),
+                            lift(side(w), w),
+                            unit(add_all(&[cap, sides[k]])),
+                            None,
+                        );
+                        add(
+                            format!("{end}{MEET}corner {k}"),
+                            lift(p(w), w),
+                            unit(add_all(&[cap, before, sides[k]])),
+                            None,
+                        );
                     }
                 }
             }
             features
         }
     }
+}
+
+/// Whether `name` is a bounds anchor, which every node has: `center`, or
+/// faces of the box around it joined by `·`, in any order.
+pub fn is_bounds_name(name: &str, dimension: Dimension) -> bool {
+    bounds_feature([0.0; 3], [0.0; 3], dimension, name).is_some()
+}
+
+/// The bounds anchors of the box from `low` to `high`.
+pub fn bounds_features(low: [Real; 3], high: [Real; 3], dimension: Dimension) -> Vec<Feature> {
+    box_features(low, high, dimension.axes())
+}
+
+/// Bounds anchor `name` of the box from `low` to `high`.
+pub fn bounds_feature(
+    low: [Real; 3],
+    high: [Real; 3],
+    dimension: Dimension,
+    name: &str,
+) -> Option<Feature> {
+    let wanted = normalized(name);
+    box_features(low, high, dimension.axes())
+        .into_iter()
+        .find(|feature| normalized(&feature.name) == wanted)
 }
 
 /// The feature of `shape` named `name`; the faces of an edge or corner may
@@ -589,56 +685,90 @@ fn normalized(name: &str) -> Vec<String> {
 /// as stored, whose sample counts are `counts`: a stretch's first point,
 /// and `points[k] end` its last.
 pub fn wire_features(points: &[[Real; 3]], straight: bool, counts: &[usize]) -> Vec<Feature> {
-    let feature = |name: String, point: [Real; 3]| Feature {
+    let feature = |name: String, point: [Real; 3], normal| Feature {
         name,
         point,
+        normal,
         face: None,
     };
+    // Each run with the point it starts from.
     let mut runs = Vec::new();
-    for pair in points.windows(2) {
+    for (p, pair) in points.windows(2).enumerate() {
         if straight {
             let length = (0..3)
                 .map(|axis| (pair[1][axis] - pair[0][axis]).powi(2))
                 .sum::<Real>()
                 .sqrt();
-            runs.push((pair[0], pair[1], length));
+            runs.push((p, pair[0], pair[1], length));
             continue;
         }
         let mut at = pair[0];
         for axis in 0..3 {
             let mut next = at;
             next[axis] = pair[1][axis];
-            runs.push((at, next, (next[axis] - at[axis]).abs()));
+            runs.push((p, at, next, (next[axis] - at[axis]).abs()));
             at = next;
         }
     }
-    let total: Real = runs.iter().map(|run| run.2).sum();
+    let direction = |&(_, from, to, length): &(usize, [Real; 3], [Real; 3], Real)| {
+        (length > 0.0).then(|| unit(sub(to, from))).flatten()
+    };
+    // Along the wire at point `p`: its first run on, or its last run in.
+    let along = |p: usize| {
+        runs.iter()
+            .filter(|run| run.0 == p)
+            .find_map(direction)
+            .or_else(|| {
+                runs.iter()
+                    .rev()
+                    .filter(|run| run.0 < p)
+                    .find_map(direction)
+            })
+    };
+    let total: Real = runs.iter().map(|run| run.3).sum();
     let mut left = total / 2.0;
-    let mut middle = points.first().copied().unwrap_or_default();
-    for &(from, to, length) in &runs {
+    let mut middle = (points.first().copied().unwrap_or_default(), None);
+    for run in &runs {
+        let &(_, from, to, length) = run;
         if length > 0.0 && left <= length {
             let t = left / length;
-            middle = std::array::from_fn(|i| from[i] + t * (to[i] - from[i]));
+            middle = (
+                std::array::from_fn(|i| from[i] + t * (to[i] - from[i])),
+                direction(run),
+            );
             break;
         }
         left -= length;
-        middle = to;
+        middle = (to, direction(run).or(middle.1));
     }
+    let last = points.len().saturating_sub(1);
     let mut features = vec![
-        feature("start".into(), points.first().copied().unwrap_or_default()),
-        feature("end".into(), points.last().copied().unwrap_or_default()),
-        feature("middle".into(), middle),
+        feature(
+            "start".into(),
+            points.first().copied().unwrap_or_default(),
+            runs.iter().find_map(direction).map(|d| d.map(|v| -v)),
+        ),
+        feature(
+            "end".into(),
+            points.last().copied().unwrap_or_default(),
+            runs.iter().rev().find_map(direction),
+        ),
+        feature("middle".into(), middle.0, middle.1),
     ];
     let mut start = 0;
     for (k, &count) in counts.iter().enumerate() {
         let Some(&first) = points.get(start) else {
             break;
         };
-        features.push(feature(format!("points[{k}]"), first));
+        features.push(feature(format!("points[{k}]"), first, along(start)));
         if count > 1
-            && let Some(&last) = points.get(start + count - 1)
+            && let Some(&end) = points.get(start + count - 1)
         {
-            features.push(feature(format!("points[{k}] end"), last));
+            features.push(feature(
+                format!("points[{k}] end"),
+                end,
+                along((start + count - 1).min(last)),
+            ));
         }
         start += count;
     }
@@ -739,6 +869,14 @@ fn cross(a: [Real; 3], b: [Real; 3]) -> [Real; 3] {
     ]
 }
 
+fn add(a: [Real; 3], b: [Real; 3]) -> [Real; 3] {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+fn add_all(vectors: &[[Real; 3]]) -> [Real; 3] {
+    vectors.iter().fold([0.0; 3], |sum, &v| add(sum, v))
+}
+
 fn unit(a: [Real; 3]) -> Option<[Real; 3]> {
     let length = dot(a, a).sqrt();
     (length > 0.0 && length.is_finite()).then(|| a.map(|v| v / length))
@@ -815,9 +953,50 @@ pub fn gap(first: &Flat, second: &Flat) -> Result<Ends, String> {
     Ok((middle, end))
 }
 
-/// The point at `offset` from `feature` in the frame of `map`.
-pub fn place(map: &Affine, origin: [Real; 3], offset: [Real; 3]) -> [Real; 3] {
-    map.apply(std::array::from_fn(|i| origin[i] + offset[i]))
+/// The axes u, v and w of a frame whose w is `normal` (the node's z when
+/// `None`), right-handed: in 2D, u is x turned as z turns into w; else u
+/// is x laid across w, or y when w runs along x.
+pub fn frame_axes(normal: Option<[Real; 3]>, dimension: Dimension) -> [[Real; 3]; 3] {
+    let w = normal.unwrap_or([0.0, 0.0, 1.0]);
+    let u = match dimension {
+        Dimension::Two => unit([w[2], 0.0, -w[0]]),
+        _ => {
+            let across = |a: [Real; 3]| {
+                let d = dot(a, w);
+                std::array::from_fn(|i| a[i] - d * w[i])
+            };
+            let x = across([1.0, 0.0, 0.0]);
+            if dot(x, x) > 1e-12 {
+                unit(x)
+            } else {
+                unit(across([0.0, 1.0, 0.0]))
+            }
+        }
+    }
+    .unwrap_or([1.0, 0.0, 0.0]);
+    [u, cross(w, u), w]
+}
+
+/// The point at `offset` from `origin` along the frame's `axes`, then
+/// mapped by `map`: offsets x, y and z run along u, v and w.
+pub fn place(
+    map: &Affine,
+    origin: [Real; 3],
+    axes: &[[Real; 3]; 3],
+    offset: [Real; 3],
+) -> [Real; 3] {
+    map.apply(std::array::from_fn(|i| {
+        origin[i] + (0..3).map(|a| axes[a][i] * offset[a]).sum::<Real>()
+    }))
+}
+
+/// A direction out of a surface, moved by `map`: by the inverse transpose
+/// of its matrix, as normals move, then made unit again.
+pub fn mapped_normal(map: &Affine, normal: [Real; 3]) -> Option<[Real; 3]> {
+    let inverse = map.inverse()?.matrix;
+    unit(std::array::from_fn(|i| {
+        (0..3).map(|j| inverse[j][i] * normal[j]).sum::<Real>()
+    }))
 }
 
 /// The centroid of a face, for messages and tests.

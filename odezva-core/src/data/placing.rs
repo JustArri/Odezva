@@ -6,8 +6,8 @@ use crate::{
     Real,
     data::{
         anchors::{
-            Ends, Feature, Flat, Placing, Spot, check_name, check_wire_name, feature, gap,
-            keeps_axes, keeps_axis, place, wire_features,
+            Ends, Feature, Flat, Placing, Spot, bounds_feature, check_name, check_wire_name,
+            feature, frame_axes, gap, is_bounds_name, keeps_axes, keeps_axis, place, wire_features,
         },
         copies::constant_point,
         domain::Dimension,
@@ -15,7 +15,7 @@ use crate::{
         field::{ExprField, FieldSet, Quantity, field_values},
         geometry::{Anchor, Axis, Point},
         model::{IssueCode, IssueTarget, ModelElement, ModelIssue},
-        node::{NodeId, NodeKind, NodeRef},
+        node::{NodeId, NodeKind, NodeRef, Place},
         object::Shape,
         output::OutputKind,
         project::{ProjectDefinition, ProjectError},
@@ -161,6 +161,9 @@ impl ProjectDefinition {
 fn mapped(feature: Feature, map: &Affine) -> Feature {
     Feature {
         point: map.apply(feature.point),
+        normal: feature
+            .normal
+            .and_then(|normal| crate::data::anchors::mapped_normal(map, normal)),
         face: feature.face.map(|face| Flat {
             corners: face.corners.into_iter().map(|c| map.apply(c)).collect(),
         }),
@@ -227,20 +230,21 @@ impl ProjectDefinition {
     }
 
     /// Checks an anchor of the point at `path` and stores its node by id.
-    fn check_anchor(&self, anchor: &mut Anchor, path: &str) -> Result<(), ProjectError> {
-        let id = self.geometry.resolve(&anchor.node).map_err(|_| {
-            invalid(format!(
-                "{path}.anchor: there is no geometry node {}",
-                anchor.node
-            ))
-        })?;
+    pub(crate) fn check_anchor(&self, anchor: &mut Anchor, path: &str) -> Result<(), ProjectError> {
+        let id = self
+            .geometry
+            .resolve(&anchor.node)
+            .map_err(|_| invalid(format!("{path}: there is no geometry node {}", anchor.node)))?;
         anchor.node = NodeRef::Id(id);
         if let Some(at) = &anchor.at {
+            if is_bounds_name(at, self.domain.dimension()) {
+                return Ok(());
+            }
             let node = self.geometry.get(id).expect("resolved");
             if let NodeKind::Board { .. } = node.kind() {
                 let board = self
                     .board_of(id)
-                    .map_err(|error| invalid(format!("{path}.anchor: {error}")))?;
+                    .map_err(|error| invalid(format!("{path}: {error}")))?;
                 let pads = crate::data::board::pad_features(&board);
                 if pads.iter().any(|pad| pad.name == at.trim()) {
                     return Ok(());
@@ -252,7 +256,7 @@ impl ProjectDefinition {
                     .map(|pad| pad.name.as_str())
                     .collect();
                 return Err(invalid(format!(
-                    "{path}.anchor: board '{}' has no pad '{at}'; its pads are named by \
+                    "{path}: board '{}' has no pad '{at}'; its pads are named by \
                      reference and number ({}…), `@layer` drops one to a copper layer",
                     self.geometry.path(id),
                     some.join(", ")
@@ -260,18 +264,19 @@ impl ProjectDefinition {
             }
             if let NodeKind::Wire { path: points, .. } = node.kind() {
                 return check_wire_name(&crate::data::stretches::counts(points), at)
-                    .map_err(|error| invalid(format!("{path}.anchor: {error}")));
+                    .map_err(|error| invalid(format!("{path}: {error}")));
             }
             let Some((shape, _)) = self.solid_of(id, &|_| 1.0) else {
                 return Err(invalid(format!(
-                    "{path}.anchor: {} '{}' names no features; anchor it without `at`, at its \
-                     origin",
+                    "{path}: {} '{}' has no '{at}': it names no features of its own, \
+                     only its bounds' (center, x_min, x_max·z_min, …), and its origin without \
+                     `at`",
                     node.kind().name(),
                     self.geometry.path(id)
                 )));
             };
             check_name(&shape, self.domain.dimension(), at)
-                .map_err(|error| invalid(format!("{path}.anchor: {error}")))?;
+                .map_err(|error| invalid(format!("{path}: {error}")))?;
         }
         Ok(())
     }
@@ -281,7 +286,7 @@ impl ProjectDefinition {
         for mut spot in spots {
             for (path, point) in spot.points() {
                 if let Some(anchor) = &mut point.anchor {
-                    self.check_anchor(anchor, &path)?;
+                    self.check_anchor(anchor, &format!("{path}.anchor"))?;
                 }
             }
         }
@@ -452,6 +457,366 @@ impl ProjectDefinition {
     }
 }
 
+/// A box in meters: its low and high corners.
+pub(crate) type Extent = ([Real; 3], [Real; 3]);
+
+fn joined(a: Option<Extent>, b: Option<Extent>) -> Option<Extent> {
+    match (a, b) {
+        (Some((a0, a1)), Some((b0, b1))) => Some((
+            std::array::from_fn(|i| a0[i].min(b0[i])),
+            std::array::from_fn(|i| a1[i].max(b1[i])),
+        )),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+fn overlapped(a: Option<Extent>, b: Option<Extent>) -> Option<Extent> {
+    let ((a0, a1), (b0, b1)) = (a?, b?);
+    let low: [Real; 3] = std::array::from_fn(|i| a0[i].max(b0[i]));
+    let high: [Real; 3] = std::array::from_fn(|i| a1[i].min(b1[i]));
+    (0..3).all(|i| low[i] <= high[i]).then_some((low, high))
+}
+
+/// The box around `extent` moved by `map`.
+fn moved_extent((low, high): Extent, map: &Affine) -> Extent {
+    let corners = (0..8).map(|k| {
+        map.apply(std::array::from_fn(|i| {
+            if k >> i & 1 == 1 { high[i] } else { low[i] }
+        }))
+    });
+    corners.fold(
+        ([Real::INFINITY; 3], [Real::NEG_INFINITY; 3]),
+        |(low, high), p| {
+            (
+                std::array::from_fn(|i| low[i].min(p[i])),
+                std::array::from_fn(|i| high[i].max(p[i])),
+            )
+        },
+    )
+}
+
+/// Works out every node's map, placements included, and its bounds:
+/// each once, on demand, as placements need others'.
+struct Resolver<'a> {
+    placer: &'a Placer,
+    definition: &'a ProjectDefinition,
+    si: &'a dyn Fn(Quantity) -> Real,
+    /// Each node's map from its own frame to its parent's, or to the
+    /// world for a top-level node.
+    local: BTreeMap<NodeId, Option<Affine>>,
+    world: BTreeMap<NodeId, Option<Affine>>,
+    extents: BTreeMap<NodeId, Option<Extent>>,
+    /// The nodes whose placement is being worked out, outermost first.
+    stack: Vec<NodeId>,
+    /// Why a node could not be placed.
+    failures: BTreeMap<NodeId, String>,
+    /// The nodes whose placements come back to themselves.
+    cycles: BTreeSet<NodeId>,
+}
+
+/// A 180° turn about a frame's u (about v in 2D, where turning about u
+/// would mirror the plane): a frame turned to face another.
+fn facing(dimension: Dimension) -> Affine {
+    let d = match dimension {
+        Dimension::Two => [-1.0, 1.0, -1.0],
+        _ => [1.0, -1.0, -1.0],
+    };
+    Affine {
+        matrix: std::array::from_fn(|i| std::array::from_fn(|j| if i == j { d[i] } else { 0.0 })),
+        offset: [0.0; 3],
+    }
+}
+
+/// The map from a frame's coordinates (u, v, w) to its node's.
+fn frame_map(point: [Real; 3], axes: &[[Real; 3]; 3]) -> Affine {
+    Affine {
+        matrix: std::array::from_fn(|i| std::array::from_fn(|a| axes[a][i])),
+        offset: point,
+    }
+}
+
+impl Resolver<'_> {
+    fn dimension(&self) -> Dimension {
+        self.placer.dimension
+    }
+
+    /// The node's own transform, when constant.
+    fn transform(&self, id: NodeId) -> Option<Affine> {
+        let node = self.definition.geometry.get(id)?;
+        let values = field_values(node.transform(), &self.definition.expressions, self.si);
+        Some(Affine::of(&constant_transform(&values)?))
+    }
+
+    /// Feature `at` of node `id`, its own or its bounds', in its frame.
+    fn feature(&mut self, id: NodeId, at: &str) -> Result<Feature, String> {
+        let own = self.placer.own_feature(id, at);
+        if own.is_err() && is_bounds_name(at, self.dimension()) {
+            return match self.extent(id) {
+                Some((low, high)) => bounds_feature(low, high, self.dimension(), at)
+                    .ok_or_else(|| format!("'{}' has no '{at}'", self.placer.paths[&id])),
+                None => Err(format!(
+                    "'{}' has no bounds yet: nothing in it has a constant size",
+                    self.placer.paths[&id]
+                )),
+            };
+        }
+        own
+    }
+
+    /// The frame of `feature` of a node whose map is `map`, in the world,
+    /// with unit axes, turned but neither scaled nor mirrored.
+    fn world_frame(&self, map: &Affine, feature: &Feature) -> Option<Affine> {
+        let dimension = self.dimension();
+        let [u, _, w] = frame_axes(feature.normal, dimension);
+        let w = crate::data::anchors::mapped_normal(map, w)?;
+        let u = match dimension {
+            Dimension::Two => frame_axes(Some(w), dimension)[0],
+            _ => {
+                let origin = map.apply([0.0; 3]);
+                let tip = map.apply(u);
+                let along: [Real; 3] = std::array::from_fn(|i| tip[i] - origin[i]);
+                let d: Real = (0..3).map(|i| along[i] * w[i]).sum();
+                let across: [Real; 3] = std::array::from_fn(|i| along[i] - d * w[i]);
+                let length = (0..3).map(|i| across[i] * across[i]).sum::<Real>().sqrt();
+                if length <= 1e-12 {
+                    frame_axes(Some(w), dimension)[0]
+                } else {
+                    across.map(|v| v / length)
+                }
+            }
+        };
+        let v = [
+            w[1] * u[2] - w[2] * u[1],
+            w[2] * u[0] - w[0] * u[2],
+            w[0] * u[1] - w[1] * u[0],
+        ];
+        Some(frame_map(map.apply(feature.point), &[u, v, w]))
+    }
+
+    /// The node's map to its parent's frame (to the world, top level).
+    fn local(&mut self, id: NodeId) -> Option<Affine> {
+        if let Some(local) = self.local.get(&id) {
+            return *local;
+        }
+        let node = self.definition.geometry.get(id)?;
+        let Some(place) = node.place().cloned() else {
+            let local = self.transform(id);
+            self.local.insert(id, local);
+            return local;
+        };
+        if let Some(at) = self.stack.iter().position(|&other| other == id) {
+            let chain: Vec<String> = self.stack[at..]
+                .iter()
+                .chain([&id])
+                .map(|other| format!("'{}'", self.placer.paths[other]))
+                .collect();
+            self.failures.insert(
+                id,
+                format!("its placement comes back to itself: {}", chain.join(" → ")),
+            );
+            self.cycles.insert(id);
+            return None;
+        }
+        self.stack.push(id);
+        let placed = self.placed(id, &place);
+        self.stack.pop();
+        let local = match placed {
+            Ok(local) => Some(local),
+            Err(message) => {
+                self.failures.entry(id).or_insert(message);
+                None
+            }
+        };
+        self.local.insert(id, local);
+        local
+    }
+
+    fn placed(&mut self, id: NodeId, place: &crate::data::node::Place) -> Result<Affine, String> {
+        let target = self.placer.id(&place.on.node)?;
+        let feature = match &place.on.at {
+            Some(at) => self.feature(target, at)?,
+            None => Feature::at("", [0.0; 3]),
+        };
+        let path = |me: &Self, id: NodeId| me.placer.paths[&id].clone();
+        let map = self
+            .world(target)
+            .ok_or_else(|| format!("where '{}' is is not known", path(self, target)))?;
+        let frame = self
+            .world_frame(&map, &feature)
+            .ok_or_else(|| format!("'{}' is flattened to nothing there", path(self, target)))?;
+        let own = self
+            .transform(id)
+            .ok_or("its transform has no constant value")?;
+        let mut placed = frame.then_after(&own);
+        if let Some(by) = &place.by {
+            let feature = self.feature(id, by)?;
+            let mine = frame_map(feature.point, &frame_axes(feature.normal, self.dimension()));
+            placed = placed
+                .then_after(&facing(self.dimension()))
+                .then_after(&mine.inverse().ok_or("its own feature has no frame")?);
+        }
+        let node = self.definition.geometry.get(id).expect("listed");
+        if node.top_level() {
+            return Ok(placed);
+        }
+        let outer = match node_parent(self.definition, id) {
+            Some(parent) => self
+                .world(parent)
+                .ok_or_else(|| format!("where '{}' is is not known", path(self, parent)))?,
+            None => Affine::IDENTITY,
+        };
+        Ok(outer
+            .inverse()
+            .ok_or("the nodes it is in flatten it")?
+            .then_after(&placed))
+    }
+
+    /// The node's map from its own frame to the world.
+    fn world(&mut self, id: NodeId) -> Option<Affine> {
+        if let Some(world) = self.world.get(&id) {
+            return *world;
+        }
+        let local = self.local(id);
+        let node = self.definition.geometry.get(id)?;
+        let world = match node_parent(self.definition, id) {
+            Some(parent) if !node.top_level() => self
+                .world(parent)
+                .zip(local)
+                .map(|(outer, local)| outer.then_after(&local)),
+            _ => local,
+        };
+        self.world.insert(id, world);
+        world
+    }
+
+    /// The box around node `id` in its own frame, before its transform:
+    /// its own shape, points, mesh or board, and its enabled contents with
+    /// their transforms, every copy of a copy node's; a boolean's as its
+    /// operation allows. `None` while empty or not constant.
+    fn extent(&mut self, id: NodeId) -> Option<Extent> {
+        if let Some(extent) = self.extents.get(&id) {
+            return *extent;
+        }
+        // A guard against coming back through a placement.
+        self.extents.insert(id, None);
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let node = nodes.get(id)?;
+        let si = self.si;
+        let dimension = definition.domain.dimension();
+        let corners = |b: crate::data::geometry::Bounds| {
+            let xyz =
+                |p: &Point<Real>| [p.x.unwrap_or(0.0), p.y.unwrap_or(0.0), p.z.unwrap_or(0.0)];
+            (xyz(&b.min), xyz(&b.max))
+        };
+        let own = match node.kind() {
+            NodeKind::Sheet { .. } => {
+                match field_values(node.kind(), &definition.expressions, si) {
+                    NodeKind::Sheet {
+                        axis, at, profile, ..
+                    } => at
+                        .constant()
+                        .zip(constant_shape(&profile))
+                        .and_then(|(at, profile)| {
+                            crate::data::shapes::Outline::sheet(axis, at, &profile, dimension)
+                                .ok()
+                                .map(|outline| corners(outline.bounds()))
+                        }),
+                    _ => None,
+                }
+            }
+            NodeKind::Wire { .. } => self.placer.wires.get(&id).and_then(|(points, ..)| {
+                let points = points.as_ref()?;
+                let first = *points.first()?;
+                Some(points.iter().fold((first, first), |(low, high), p| {
+                    (
+                        std::array::from_fn(|i| low[i].min(p[i])),
+                        std::array::from_fn(|i| high[i].max(p[i])),
+                    )
+                }))
+            }),
+            NodeKind::Mesh { .. } => definition.mesh_of(id).ok().and_then(|file| {
+                let NodeKind::Mesh { scale, .. } =
+                    field_values(node.kind(), &definition.expressions, si)
+                else {
+                    return None;
+                };
+                let scale = match scale {
+                    None => 1.0,
+                    Some(scale) => scale.constant()?,
+                } * si(Quantity::Length);
+                let (low, high) = file.mesh.0.bounds();
+                Some((low.map(|v| v * scale), high.map(|v| v * scale)))
+            }),
+            NodeKind::Board { .. } => definition
+                .board_of(id)
+                .ok()
+                .and_then(|board| crate::data::board::extent(&board)),
+            _ => self
+                .placer
+                .shapes
+                .get(&id)
+                .and_then(Option::as_ref)
+                .and_then(|shape| {
+                    let outline = crate::data::shapes::Outline::new(shape, dimension).ok()?;
+                    let extent = corners(outline.bounds());
+                    Some(match self.placer.frames.get(&id) {
+                        Some(frame) => moved_extent(extent, frame),
+                        None => extent,
+                    })
+                }),
+        };
+        let children: Vec<Option<Extent>> = definition
+            .order
+            .children(Some(id), |id| nodes.parent(id))
+            .into_iter()
+            // A top-level node has left this frame.
+            .filter(|&child| {
+                nodes
+                    .get(child)
+                    .is_some_and(|child| child.enabled() && !child.top_level())
+            })
+            .map(|child| {
+                let extent = self.extent(child)?;
+                let map = self.local(child)?;
+                Some(moved_extent(extent, &map))
+            })
+            .collect();
+        let contents = match node.kind() {
+            NodeKind::Boolean { operation, .. } => {
+                let mut operands = children.into_iter();
+                let first = operands.next().flatten();
+                match operation {
+                    crate::data::node::Operation::Subtract => first,
+                    crate::data::node::Operation::Union => operands.fold(first, joined),
+                    crate::data::node::Operation::Intersect => operands.fold(first, overlapped),
+                }
+            }
+            _ => children.into_iter().fold(None, joined),
+        };
+        let contents = match field_values(node.kind(), &definition.expressions, si).copying() {
+            Some(Some(copying)) => match copying.maps() {
+                Ok(maps) => contents.and_then(|extent| {
+                    maps.iter()
+                        .map(|(_, map)| Some(moved_extent(extent, map)))
+                        .fold(None, joined)
+                }),
+                Err(_) => None,
+            },
+            Some(None) => None,
+            None => contents,
+        };
+        let extent = joined(own, contents);
+        self.extents.insert(id, extent);
+        extent
+    }
+}
+
+fn node_parent(definition: &ProjectDefinition, id: NodeId) -> Option<NodeId> {
+    definition.geometry.parent(id)
+}
+
 /// A wire's points, its stretches sampled, if constant; whether it runs
 /// straight; how many points each entry of its path stands for.
 type WirePoints = (Option<Vec<[Real; 3]>>, bool, Vec<usize>);
@@ -461,8 +826,15 @@ type WirePoints = (Option<Vec<[Real; 3]>>, bool, Vec<usize>);
 pub(crate) struct Placer {
     dimension: Dimension,
     /// Every node's map from its own frame to the world; `None` while a
-    /// transform has no constant value.
+    /// transform has no constant value or a placement fails.
     maps: BTreeMap<NodeId, Option<Affine>>,
+    /// The maps of placed and top-level nodes to their parents' frames (to
+    /// the world, top level), for the model.
+    pub(crate) locals: BTreeMap<NodeId, Option<Affine>>,
+    /// Why a placed node could not be placed.
+    pub(crate) failures: BTreeMap<NodeId, String>,
+    /// The placed nodes whose placements come back to themselves.
+    cycles: BTreeSet<NodeId>,
     /// Every object's shape in meters, or the solid of an extrude or a
     /// revolve, when constant.
     shapes: BTreeMap<NodeId, Option<Shape<Real>>>,
@@ -476,7 +848,25 @@ pub(crate) struct Placer {
     wires: BTreeMap<NodeId, WirePoints>,
     /// Every board's pads, in its own frame, in meters.
     boards: BTreeMap<NodeId, Result<Vec<Feature>, String>>,
+    /// Every node's bounds in its own frame, for its bounds anchors.
+    extents: BTreeMap<NodeId, Option<Extent>>,
     paths: BTreeMap<NodeId, String>,
+}
+
+fn normalized_name(name: &str) -> Vec<String> {
+    let mut parts: Vec<String> = name
+        .split(crate::data::anchors::MEET)
+        .map(|part| part.trim().to_owned())
+        .collect();
+    parts.sort();
+    parts
+}
+
+/// The matrix that takes offsets along a frame's `axes` to the world.
+fn framed_matrix(map: &Affine, axes: &[[Real; 3]; 3]) -> [[Real; 3]; 3] {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|a| (0..3).map(|j| map.matrix[i][j] * axes[a][j]).sum())
+    })
 }
 
 fn value(value: Real) -> ExpressionValue {
@@ -484,9 +874,30 @@ fn value(value: Real) -> ExpressionValue {
 }
 
 impl Placer {
+    /// A node's placed map, for placed and top-level nodes, and its
+    /// bounds, both in project units of length `length` (meters per
+    /// unit).
+    pub(crate) fn node_frame(
+        &self,
+        id: NodeId,
+        length: Real,
+    ) -> (Option<Affine>, Option<crate::data::node::NodeBounds>) {
+        let placed = self.locals.get(&id).copied().flatten().map(|map| Affine {
+            offset: map.offset.map(|v| v / length),
+            ..map
+        });
+        let bounds = self.extents.get(&id).copied().flatten().map(|(low, high)| {
+            crate::data::node::NodeBounds {
+                min: low.map(|v| v / length),
+                max: high.map(|v| v / length),
+            }
+        });
+        (placed, bounds)
+    }
+
     pub(crate) fn new(definition: &ProjectDefinition, si: &impl Fn(Quantity) -> Real) -> Self {
         let nodes = &definition.geometry;
-        let mut maps = BTreeMap::new();
+        let maps = BTreeMap::new();
         let mut shapes = BTreeMap::new();
         let mut frames = BTreeMap::new();
         let mut layouts = BTreeMap::new();
@@ -494,15 +905,6 @@ impl Placer {
         let mut boards = BTreeMap::new();
         let mut paths = BTreeMap::new();
         for id in nodes.ids() {
-            // From the top down: the ancestors' maps, then its own.
-            let mut map = Some(Affine::IDENTITY);
-            for node in nodes.ancestors(Some(id)).into_iter().rev() {
-                let transform = nodes.get(node).expect("listed").transform();
-                let values = field_values(transform, &definition.expressions, si);
-                let own = constant_transform(&values).map(|t| Affine::of(&t));
-                map = map.zip(own).map(|(outer, own)| outer.then_after(&own));
-            }
-            maps.insert(id, map);
             let node = nodes.get(id).expect("listed");
             let solid = definition.solid_of(id, si);
             if let Some((_, frame)) = &solid
@@ -551,21 +953,63 @@ impl Placer {
             }
             paths.insert(id, nodes.path(id));
         }
-        Placer {
+        let mut placer = Placer {
             dimension: definition.domain.dimension(),
             maps,
+            locals: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            cycles: BTreeSet::new(),
             shapes,
             frames,
             layouts,
             wires,
             boards,
+            extents: BTreeMap::new(),
             paths,
+        };
+        let si: &dyn Fn(Quantity) -> Real = si;
+        let mut resolver = Resolver {
+            placer: &placer,
+            definition,
+            si,
+            local: BTreeMap::new(),
+            world: BTreeMap::new(),
+            extents: BTreeMap::new(),
+            stack: Vec::new(),
+            failures: BTreeMap::new(),
+            cycles: BTreeSet::new(),
+        };
+        for id in nodes.ids() {
+            resolver.world(id);
+            resolver.extent(id);
         }
+        let Resolver {
+            local,
+            world,
+            extents,
+            failures,
+            cycles,
+            ..
+        } = resolver;
+        placer.cycles = cycles;
+        placer.maps = world;
+        placer.extents = extents;
+        placer.failures = failures;
+        // Only the maps the model cannot work out from transforms alone.
+        placer.locals = local
+            .into_iter()
+            .filter(|(id, _)| {
+                nodes
+                    .get(*id)
+                    .is_some_and(|node| node.place().is_some() || node.top_level())
+            })
+            .collect();
+        placer
     }
 
     fn id(&self, node: &NodeRef) -> Result<NodeId, String> {
         match node {
-            NodeRef::Id(id) if self.maps.contains_key(id) => Ok(*id),
+            NodeRef::Id(id) if self.paths.contains_key(id) => Ok(*id),
             NodeRef::Path(path) => self
                 .paths
                 .iter()
@@ -586,6 +1030,19 @@ impl Placer {
     }
 
     fn feature(&self, id: NodeId, at: &str) -> Result<Feature, String> {
+        let own = self.own_feature(id, at);
+        if own.is_err()
+            && is_bounds_name(at, self.dimension)
+            && let Some(Some((low, high))) = self.extents.get(&id)
+            && let Some(feature) = bounds_feature(*low, *high, self.dimension, at)
+        {
+            return Ok(feature);
+        }
+        own
+    }
+
+    /// The feature `at` of the node's own shape, points or pads.
+    fn own_feature(&self, id: NodeId, at: &str) -> Result<Feature, String> {
         if let Some(pads) = self.boards.get(&id) {
             return pads
                 .as_ref()
@@ -623,22 +1080,27 @@ impl Placer {
             .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]))
     }
 
-    /// A point's frame: the map of the node it is in and its origin there.
+    /// A point's frame: the map of the node it is in, and its origin and
+    /// axes there, a feature's own when it is anchored to one.
     fn frame(
         &self,
         point: &Point<ExpressionValue>,
         placing: &Placing,
-    ) -> Result<Option<(Affine, [Real; 3])>, String> {
+    ) -> Result<Option<(Affine, [Real; 3], [[Real; 3]; 3])>, String> {
+        const AXES: [[Real; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         if let Some(anchor) = &point.anchor {
             let id = self.id(&anchor.node)?;
-            let origin = match &anchor.at {
-                Some(at) => self.feature(id, at)?.point,
-                None => [0.0; 3],
+            let (origin, axes) = match &anchor.at {
+                Some(at) => {
+                    let feature = self.feature(id, at)?;
+                    (feature.point, frame_axes(feature.normal, self.dimension))
+                }
+                None => ([0.0; 3], AXES),
             };
-            return Ok(Some((self.map(id)?, origin)));
+            return Ok(Some((self.map(id)?, origin, axes)));
         }
         match placing.parent() {
-            Some(parent) => Ok(Some((self.map(parent)?, [0.0; 3]))),
+            Some(parent) => Ok(Some((self.map(parent)?, [0.0; 3], AXES))),
             None => Ok(None),
         }
     }
@@ -653,12 +1115,12 @@ impl Placer {
         axes: &[Axis],
         whole: &[Axis],
     ) -> Result<(), String> {
-        let Some((map, origin)) = self.frame(point, placing)? else {
+        let Some((map, origin, frame)) = self.frame(point, placing)? else {
             return Ok(());
         };
         // A point on a port's face must stay on a face across the same axis.
         if let Some(&normal) = whole.iter().find(|axis| !axes.contains(axis))
-            && !keeps_axis(&map.matrix, normal, whole)
+            && !keeps_axis(&framed_matrix(&map, &frame), normal, whole)
         {
             return Err(format!(
                 "a transform turns it off its face, across {}; only turns by multiples of 90° \
@@ -675,7 +1137,7 @@ impl Placer {
                 }
             }
         }
-        let world = place(&map, origin, offset);
+        let world = place(&map, origin, &frame, offset);
         *point = Point::new(None, None, None);
         for (i, axis) in Axis::ALL.into_iter().enumerate() {
             if axes.contains(&axis) {
@@ -719,9 +1181,9 @@ impl Placer {
                     let mut framed = false;
                     for corner in [&region.min, &region.max] {
                         match self.frame(corner, placing) {
-                            Ok(Some((map, _))) => {
+                            Ok(Some((map, _, axes))) => {
                                 framed = true;
-                                turned |= !keeps_axes(&map.matrix, &whole);
+                                turned |= !keeps_axes(&framed_matrix(&map, &axes), &whole);
                             }
                             Ok(None) => {}
                             Err(message) => {
@@ -954,11 +1416,85 @@ pub struct AnchorPoint {
     pub at: Option<String>,
     /// Where it is, in the project's length unit, after every transform.
     pub point: Point<Real>,
+    /// Its frame's w, out of it: a unit vector after every transform.
+    pub normal: Point<Real>,
+    /// Its frame's u, across w; v is w × u.
+    pub u: Point<Real>,
     /// Whether it is the center of a flat face, which a gap can span to.
     pub flat: bool,
 }
 
 impl ProjectDefinition {
+    /// Checks a placement from a request and stores its target by id.
+    pub(crate) fn check_place(&self, place: &mut Place) -> Result<(), ProjectError> {
+        self.check_anchor(&mut place.on, "place.on")
+    }
+
+    /// Refuses placements on what moves with the node, its own features
+    /// that don't exist, and chains of placements that come back.
+    pub(crate) fn check_placements(&self) -> Result<(), ProjectError> {
+        let nodes = &self.geometry;
+        let placed: Vec<(NodeId, Place)> = nodes
+            .iter()
+            .filter_map(|(id, node)| Some((id, node.place()?.clone())))
+            .collect();
+        if placed.is_empty() {
+            return Ok(());
+        }
+        for (id, place) in &placed {
+            let target = nodes.resolve(&place.on.node).map_err(|_| {
+                invalid(format!(
+                    "'{}', place.on: there is no geometry node {}",
+                    nodes.path(*id),
+                    place.on.node
+                ))
+            })?;
+            let moves = target == *id
+                || nodes.ancestors(Some(target)).contains(id)
+                || nodes.ancestors(Some(*id)).contains(&target);
+            if moves {
+                return Err(invalid(format!(
+                    "'{}', place.on: '{}' is the node, is in it or holds it, so it moves with \
+                     the node: a placement cycle",
+                    nodes.path(*id),
+                    nodes.path(target)
+                )));
+            }
+            if let Some(by) = &place.by {
+                let mut own = Anchor {
+                    node: NodeRef::Id(*id),
+                    at: Some(by.clone()),
+                };
+                self.check_anchor(&mut own, &format!("'{}', place.by", nodes.path(*id)))?;
+            }
+        }
+        let units = self.units;
+        let si = |quantity| units.si_factor(quantity);
+        let placer = Placer::new(self, &si);
+        if let Some(id) = placer.cycles.first() {
+            return Err(invalid(format!(
+                "'{}': {}, a placement cycle",
+                nodes.path(*id),
+                placer.failures[id]
+            )));
+        }
+        Ok(())
+    }
+
+    /// The nodes placed on a node in `subtree` from outside it.
+    pub(crate) fn placed_on(&self, subtree: &BTreeSet<NodeId>) -> Vec<String> {
+        self.geometry
+            .iter()
+            .filter(|(id, node)| {
+                !subtree.contains(id)
+                    && node.place().is_some_and(|place| {
+                        matches!(place.on.node, NodeRef::Id(target) if subtree.contains(&target))
+                    })
+            })
+            .map(|(id, node)| format!("{} '{}'", node.kind().name(), self.geometry.path(id)))
+            .collect()
+    }
+
     /// The node's origin and its shape's features, where they are now;
     /// `None` where a transform or the shape has no constant value.
     pub fn anchor_points(&self, id: NodeId) -> Result<Vec<AnchorPoint>, ProjectError> {
@@ -977,47 +1513,69 @@ impl ProjectDefinition {
             let value = |axis: Axis, i: usize| dimension.has(axis).then(|| world[i] / length);
             Point::new(value(Axis::X, 0), value(Axis::Y, 1), value(Axis::Z, 2))
         };
-        let mut points = vec![AnchorPoint {
-            at: None,
-            point: point(map.apply([0.0; 3])),
-            flat: false,
-        }];
+        // A direction as the API gives it: unit, in the project's axes.
+        let direction = |d: [Real; 3]| {
+            let d = crate::data::anchors::mapped_normal(
+                &Affine {
+                    offset: [0.0; 3],
+                    ..map
+                },
+                d,
+            )
+            .unwrap_or(d);
+            let value = |axis: Axis, i: usize| dimension.has(axis).then_some(d[i]);
+            Point::new(value(Axis::X, 0), value(Axis::Y, 1), value(Axis::Z, 2))
+        };
+        let anchor = |at: Option<String>, feature: &Feature| {
+            let [u, _, w] = frame_axes(feature.normal, dimension);
+            // u lies in the face, so it moves as a direction along it does.
+            let along = map.apply(u);
+            let origin = map.apply([0.0; 3]);
+            let u: [Real; 3] = std::array::from_fn(|i| along[i] - origin[i]);
+            let norm = (0..3)
+                .map(|i| u[i] * u[i])
+                .sum::<Real>()
+                .sqrt()
+                .max(Real::MIN_POSITIVE);
+            let value = |axis: Axis, i: usize| dimension.has(axis).then_some(u[i] / norm);
+            AnchorPoint {
+                at,
+                point: point(map.apply(feature.point)),
+                normal: direction(w),
+                u: Point::new(value(Axis::X, 0), value(Axis::Y, 1), value(Axis::Z, 2)),
+                flat: feature.face.is_some(),
+            }
+        };
+        let mut points = vec![anchor(None, &Feature::at("", [0.0; 3]))];
+        let mut own = Vec::new();
         if let Some((Some(wire), straight, counts)) = placer.wires.get(&id) {
-            points.extend(
-                wire_features(wire, *straight, counts)
-                    .into_iter()
-                    .map(|feature| AnchorPoint {
-                        at: Some(feature.name),
-                        point: point(map.apply(feature.point)),
-                        flat: false,
-                    }),
-            );
+            own.extend(wire_features(wire, *straight, counts));
         }
         if let Some(Ok(pads)) = placer.boards.get(&id) {
             // The pads at their copper, not every layer they drop to.
-            points.extend(
-                pads.iter()
-                    .filter(|pad| !pad.name.contains('@'))
-                    .map(|pad| AnchorPoint {
-                        at: Some(pad.name.clone()),
-                        point: point(map.apply(pad.point)),
-                        flat: false,
-                    }),
-            );
+            own.extend(pads.iter().filter(|pad| !pad.name.contains('@')).cloned());
         }
         if let Some(Some(shape)) = placer.shapes.get(&id) {
             let frame = placer.frames.get(&id).unwrap_or(&Affine::IDENTITY);
-            points.extend(
+            own.extend(
                 crate::data::anchors::named_features(shape, dimension, placer.layouts.get(&id))
                     .into_iter()
-                    .map(|feature| mapped(feature, frame))
-                    .map(|feature| AnchorPoint {
-                        at: Some(feature.name),
-                        point: point(map.apply(feature.point)),
-                        flat: feature.face.is_some(),
-                    }),
+                    .map(|feature| mapped(feature, frame)),
             );
         }
+        // Then the bounds' anchors the node's own names leave free.
+        if let Some(Some((low, high))) = placer.extents.get(&id) {
+            let names: Vec<Vec<String>> = own.iter().map(|f| normalized_name(&f.name)).collect();
+            own.extend(
+                crate::data::anchors::bounds_features(*low, *high, dimension)
+                    .into_iter()
+                    .filter(|feature| !names.contains(&normalized_name(&feature.name))),
+            );
+        }
+        points.extend(
+            own.iter()
+                .map(|feature| anchor(Some(feature.name.clone()), feature)),
+        );
         Ok(points)
     }
 }

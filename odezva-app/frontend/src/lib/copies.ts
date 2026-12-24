@@ -10,11 +10,11 @@ import {
     apply3,
     compose3,
     profileAxes,
-    transform3,
+    ownMap3,
     type Affine3,
     type Vec3
 } from '$lib/solids';
-import { ancestors, type Affine } from '$lib/transform';
+import { ancestors, mapHolders, type Affine } from '$lib/transform';
 
 import type { CopyInfo } from '$lib/nodes';
 
@@ -156,8 +156,8 @@ export function inverse3(map: Affine3): Affine3 | null {
 /** The map of what is in `node` to where it is: its own transform and its holders'. */
 export function holderWorld3(details: ProjectDetails, node: number): Affine3 | null {
     let world: Affine3 = IDENTITY3;
-    for (const entry of ancestors(details, node)) {
-        const map = transform3(entry.transform);
+    for (const entry of mapHolders(details, node)) {
+        const map = ownMap3(entry);
         if (!map) return null;
         world = compose3(map, world);
     }

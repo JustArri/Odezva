@@ -3,6 +3,8 @@
     import Icon from '@iconify/svelte';
     import { nodeBox } from '$lib/nodeBounds';
     import boxIcon from '@iconify-icons/lucide/box';
+    import anchorIcon from '@iconify-icons/lucide/anchor';
+    import topLevelIcon from '@iconify-icons/lucide/arrow-up-to-line';
     import squareIcon from '@iconify-icons/lucide/square';
     import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
     import eye from '@iconify-icons/lucide/eye';
@@ -112,6 +114,7 @@
     import { solidSummary } from '$lib/solids';
     import BooleanBevels from './BooleanBevels.svelte';
     import TransformFields from './TransformFields.svelte';
+    import PlaceFields from './PlaceFields.svelte';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import { formatNumber, lengthUnits } from '$lib/units';
     import ExprInput from './ExprInput.svelte';
@@ -1482,6 +1485,19 @@
     {/if}
 {/snippet}
 
+{#snippet placeMarks(node: NodeInfo)}
+    {#if node.place}
+        <span class="text-muted shrink-0" title="Placed on an anchor">
+            <Icon icon={anchorIcon} class="size-3" />
+        </span>
+    {/if}
+    {#if node.top_level}
+        <span class="text-muted shrink-0" title="Top level: no parent's transform applies">
+            <Icon icon={topLevelIcon} class="size-3" />
+        </span>
+    {/if}
+{/snippet}
+
 {#snippet tagChips(tags: string[])}
     {#each tags as tag (tag)}
         <span class="bg-row text-muted shrink-0 rounded px-1 text-[0.65rem]" title="Tag">
@@ -1984,6 +2000,7 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                            {@render placeMarks(entry)}
                             {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
@@ -2061,6 +2078,7 @@
                         {/if}
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                         {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                        {@render placeMarks(entry)}
                         {@render tagChips(ownTags(entry))}
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? (isBoardLeaf(entry) ? '' : row.size) : 'disabled'}
@@ -2105,6 +2123,7 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                            {@render placeMarks(entry)}
                             {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
@@ -2235,6 +2254,7 @@
                         </div>
                     </section>
                 {/if}
+                <PlaceFields {details} {target} commit={(fields) => patch(target.id, fields)} />
                 <TransformFields
                     transform={target.transform}
                     {unit}
@@ -2635,6 +2655,7 @@
                         </div>
                     </section>
                 {/if}
+                <PlaceFields {details} {target} commit={(fields) => patch(target.id, fields)} />
                 <TransformFields
                     transform={target.transform}
                     {unit}
@@ -2709,6 +2730,7 @@
                         </OptionalExpr>
                     </div>
                 </section>
+                <PlaceFields {details} {target} commit={(fields) => patch(target.id, fields)} />
                 <TransformFields
                     transform={target.transform}
                     {unit}
@@ -2823,6 +2845,7 @@
                         {unit}
                         commit={(bevels) => attempt(() => patch(target.id, { bevels }))} />
                 {/if}
+                <PlaceFields {details} {target} commit={(fields) => patch(target.id, fields)} />
                 <TransformFields
                     transform={target.transform}
                     {unit}

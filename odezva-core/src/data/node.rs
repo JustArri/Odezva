@@ -765,10 +765,35 @@ impl std::fmt::Display for NodeRef {
     }
 }
 
+/// Where a node is placed: on anchor `on`, by its own feature `by`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// The anchor it goes on: a node, by id or path (stored by id), and
+    /// its feature, or the node's origin without `at`.
+    pub on: crate::data::geometry::Anchor,
+    /// Its own feature, of its shape or bounds, that faces the anchor:
+    /// same point, opposite normal, same u. Absent, the anchor is a work
+    /// plane: the node's x, y and z go along its u, v and w.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
 /// A new node, and the nodes to create in it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeInput {
+    /// Puts the node on an anchor: its own `by` feature facing the
+    /// anchor, or without one, its axes on the anchor's frame; its
+    /// transform then works in that frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    /// Its own transform, or its placement, is in the project's frame: no
+    /// transform of the nodes it is in applies, and copy nodes leave it
+    /// one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub top_level: bool,
     /// Unique among its siblings; no `/`.
     pub name: String,
     #[serde(flatten)]
@@ -812,6 +837,8 @@ impl NodeInput {
             tags: Vec::new(),
             excitations: ExcitationCopies::First,
             transform: Transform::default(),
+            place: None,
+            top_level: false,
             parent: None,
             index: None,
             children: Vec::new(),
@@ -953,6 +980,11 @@ pub struct NodePatch {
     pub tags: Option<Vec<String>>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
+    /// Replaces where it is placed; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Place>))]
+    pub place: Option<Option<Place>>,
+    pub top_level: Option<bool>,
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<NodeRef>))]
     pub parent: Option<Option<NodeRef>>,
@@ -978,6 +1010,20 @@ pub struct NodeInfo {
     #[serde(default, skip_serializing_if = "ExcitationCopies::is_first")]
     pub excitations: ExcitationCopies,
     pub transform: Transform<ExprInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub top_level: bool,
+    /// A placed or top-level node's map to its parent's frame (to the
+    /// project's, top level), in project units, as placed; absent while it
+    /// cannot be placed, and for other nodes, whose transform gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_map: Option<crate::data::transform::Affine>,
+    /// The box around it and all it holds, in its own frame and project
+    /// units, that its bounds anchors name; absent while a size has no
+    /// constant value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<NodeBounds>,
     pub parent: Option<NodeId>,
     /// Its place among its siblings, from 0; where objects overlap, the
     /// later in the tree wins.
@@ -990,6 +1036,14 @@ pub struct NodeInfo {
     /// draw; only when it has stretches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled_path: Option<Vec<Vertex<ExprInfo>>>,
+}
+
+/// A box around a node, in its own frame.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NodeBounds {
+    pub min: [crate::Real; 3],
+    pub max: [crate::Real; 3],
 }
 
 /// A tag of the geometry, and what has it.
@@ -1110,6 +1164,10 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Transform::is_identity")]
     transform: Transform<ExprField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<Place>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    top_level: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<NodeId>,
 }
 
@@ -1162,6 +1220,14 @@ impl Node {
 
     pub fn transform(&self) -> &Transform<ExprField> {
         &self.transform
+    }
+
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
+
+    pub fn top_level(&self) -> bool {
+        self.top_level
     }
 
     pub fn parent(&self) -> Option<NodeId> {
@@ -1615,6 +1681,10 @@ impl Nodes {
             tags: node.tags.clone(),
             excitations: node.excitations,
             transform: field_infos(&node.transform, engine),
+            place: node.place.clone(),
+            top_level: node.top_level,
+            placed_map: None,
+            bounds: None,
             parent: node.parent,
             index,
             sampled: crate::data::stretches::sampled_info(
@@ -1845,6 +1915,8 @@ impl Nodes {
             tags,
             excitations: input.excitations,
             transform,
+            place: input.place,
+            top_level: input.top_level,
             parent,
         });
         Ok((id, changes))
@@ -2135,6 +2207,12 @@ impl Nodes {
         if let Some(excitations) = patch.excitations {
             node.excitations = excitations;
         }
+        if let Some(place) = patch.place {
+            node.place = place;
+        }
+        if let Some(top_level) = patch.top_level {
+            node.top_level = top_level;
+        }
         if let Some(parent) = parent {
             node.parent = parent;
         }
@@ -2244,6 +2322,12 @@ impl Nodes {
             node.transform
                 .check_axes(dimension, "transform")
                 .map_err(|error| format!("{path}: {error}"))?;
+            if let Some(place) = &node.place {
+                match place.on.node {
+                    NodeRef::Id(target) if self.contains(target) => {}
+                    _ => return Err(format!("{path}: it is placed on no stored node")),
+                }
+            }
             if let Some(parent) = node.parent {
                 let Some(outer) = self.get(parent) else {
                     return Err(format!("{path}: there is no node {parent}"));

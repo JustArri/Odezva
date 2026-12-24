@@ -1570,6 +1570,9 @@ impl ProjectDefinition {
             None => self.geometry.check_parent(None, input.parent.as_ref())?,
         };
         self.check_board_edit(None, Some(&input.kind), parent)?;
+        if let Some(place) = &mut input.place {
+            self.check_place(place)?;
+        }
         let index = input.index;
         let children = std::mem::take(&mut input.children);
         if !children.is_empty() && !input.kind.holds_nodes() {
@@ -1621,9 +1624,12 @@ impl ProjectDefinition {
         Ok(())
     }
 
-    fn update_node(&mut self, id: NodeId, patch: NodePatch) -> Result<(), ProjectError> {
+    fn update_node(&mut self, id: NodeId, mut patch: NodePatch) -> Result<(), ProjectError> {
         if !self.geometry.contains(id) {
             return Err(ProjectError::NodeNotFound(id));
+        }
+        if let Some(Some(place)) = &mut patch.place {
+            self.check_place(place)?;
         }
         if let Some(material) = patch.material {
             self.check_material(material)?;
@@ -1684,6 +1690,13 @@ impl ProjectDefinition {
             .filter(|&node| self.geometry.ancestors(Some(node)).contains(&id))
             .collect();
         let what = format!("'{}'", self.geometry.path(id));
+        let placed = self.placed_on(&subtree);
+        if !placed.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: what,
+                users: placed,
+            });
+        }
         let mut loads = self.loads_in(&subtree, with_contents, &what)?;
         // Outputs first, as they may list the excitations going too.
         loads.sort_by_key(|load| !matches!(load, Switchable::Output(_)));
@@ -2608,12 +2621,32 @@ impl Project {
 
     /// Every geometry node, in id order.
     pub fn geometry(&self) -> Vec<NodeInfo> {
+        let placer = self.placer();
         self.definition
             .geometry
             .ids()
             .into_iter()
-            .filter_map(|id| self.node(id))
+            .filter_map(|id| self.node_info(id, &placer))
             .collect()
+    }
+
+    fn placer(&self) -> crate::data::placing::Placer {
+        let units = self.definition.units;
+        crate::data::placing::Placer::new(&self.definition, &|quantity| units.si_factor(quantity))
+    }
+
+    /// The node with its placed map and bounds from `placer`.
+    fn node_info(&self, id: NodeId, placer: &crate::data::placing::Placer) -> Option<NodeInfo> {
+        let definition = &self.definition;
+        let mut info =
+            definition
+                .geometry
+                .info(id, &definition.expressions, definition.node_index(id))?;
+        let length = definition.units.si_factor(Quantity::Length);
+        let (placed_map, bounds) = placer.node_frame(id, length);
+        info.placed_map = placed_map;
+        info.bounds = bounds;
+        Some(info)
     }
 
     /// Every tag of the geometry, in order, with the nodes that carry it
@@ -2625,10 +2658,11 @@ impl Project {
     /// The nodes of `tag`, with all in them, and the boards whose content
     /// carries it, in id order.
     pub fn tagged_nodes(&self, tag: &str) -> Vec<NodeInfo> {
+        let placer = self.placer();
         self.definition
             .tagged(tag)
             .into_iter()
-            .filter_map(|id| self.node(id))
+            .filter_map(|id| self.node_info(id, &placer))
             .collect()
     }
 
@@ -2644,10 +2678,8 @@ impl Project {
     }
 
     pub fn node(&self, id: NodeId) -> Option<NodeInfo> {
-        let definition = &self.definition;
-        definition
-            .geometry
-            .info(id, &definition.expressions, definition.node_index(id))
+        self.definition.geometry.get(id)?;
+        self.node_info(id, &self.placer())
     }
 
     /// The geometry as a tree: the top's nodes in order, each with its
@@ -2887,12 +2919,19 @@ impl Project {
 
     /// Creates a node and its children; none if any is rejected.
     pub fn create_node(&mut self, input: NodeInput) -> Result<NodeId, ProjectError> {
-        self.atomically(|definition| definition.create_node(input, None))
+        self.atomically(|definition| {
+            let id = definition.create_node(input, None)?;
+            definition.check_placements()?;
+            Ok(id)
+        })
     }
 
     /// Applies a patch, all of it or nothing.
     pub fn update_node(&mut self, id: NodeId, patch: NodePatch) -> Result<(), ProjectError> {
-        self.atomically(|definition| definition.update_node(id, patch))
+        self.atomically(|definition| {
+            definition.update_node(id, patch)?;
+            definition.check_placements()
+        })
     }
 
     /// Deletes a node; one holding others only `with_contents`.
@@ -11079,7 +11118,8 @@ mod tests {
     #[test]
     fn anchored_and_parented_points_move_with_the_geometry() {
         let mut project = anchored_project("90");
-        // 0.5 above the middle of the arm's x_max side, in its frame.
+        // 0.5 out of the middle of the arm's x_max side: z runs along its
+        // normal, w.
         let anchored = project
             .create_element(load(
                 "anchored",
@@ -11138,10 +11178,10 @@ mod tests {
         let model = project.update_model().clone();
         assert!(model.is_valid(), "{:?}", model.issues);
         let element = |id| model.elements.iter().find(|e| e.id == id).unwrap();
-        // (4, 1) + (0, 0.5) turned by 90° to (−1.5, 4), moved by (10, 0).
+        // (4, 1) + (0.5, 0) turned by 90° to (−1, 4.5), moved by (10, 0).
         assert!(near(
             values(&element(anchored).position),
-            [Some(8.5), None, Some(4.0)]
+            [Some(9.0), None, Some(4.5)]
         ));
         assert_eq!(element(anchored).position.anchor, None);
         assert!(near(
@@ -11270,7 +11310,11 @@ mod tests {
         };
         assert!(refused(at_anchor("cell/leg", "x_max"), &mut project).contains("no geometry node"));
         assert!(refused(at_anchor("cell/arm", "y_max"), &mut project).contains("no 'y_max'"));
-        assert!(refused(at_anchor("cell", "x_max"), &mut project).contains("names no features"));
+        assert!(refused(at_anchor("cell", "top"), &mut project).contains("no 'top'"));
+        // A group has its bounds' anchors.
+        project
+            .create_element(load("on cell", at_anchor("cell", "x_max"), None))
+            .unwrap();
         // A group anchors at its origin.
         let at_cell = Point {
             anchor: anchor("cell", None),
@@ -11449,5 +11493,373 @@ mod tests {
         project.delete_node(holder, true).unwrap();
         assert!(project.element(held).is_none());
         assert!(project.element(anchored).is_some());
+    }
+
+    #[test]
+    fn anchors_have_frames_and_every_node_has_bounds_anchors() {
+        let mut project = Project::new(
+            "frames".into(),
+            Dimension::Three,
+            Units {
+                length: LengthUnit::Meter,
+                ..Units::default()
+            },
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let xyz =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        let cuboid = |name: &str, min: Point<String>, max: Point<String>| {
+            NodeInput::object(
+                name,
+                PEC,
+                Shape::Box {
+                    min,
+                    max,
+                    bevels: Vec::new(),
+                },
+            )
+        };
+        project
+            .create_node(cuboid("block", xyz("0", "0", "0"), xyz("4", "2", "1")))
+            .unwrap();
+        // A pair of bars in a group moved up by 10 and turned about z.
+        project
+            .create_node(
+                NodeInput::group("pair")
+                    .with_transform(Transform {
+                        translate: Some(xyz("0", "0", "10")),
+                        rotate: Some("90".into()),
+                        axis: Some(Axis::Z),
+                        ..Transform::default()
+                    })
+                    .with_children(vec![
+                        cuboid("a", xyz("0", "0", "0"), xyz("1", "1", "1")),
+                        cuboid("b", xyz("3", "0", "0"), xyz("4", "1", "2")),
+                    ]),
+            )
+            .unwrap();
+        let block = project.resolve_node(&"block".into()).unwrap();
+        let pair = project.resolve_node(&"pair".into()).unwrap();
+
+        // x_max's frame: w along x, u along y.
+        let anchors = project.anchor_points(block).unwrap();
+        let x_max = anchors
+            .iter()
+            .find(|a| a.at.as_deref() == Some("x_max"))
+            .unwrap();
+        assert_eq!(
+            (x_max.normal.x, x_max.normal.y, x_max.normal.z),
+            (Some(1.0), Some(0.0), Some(0.0))
+        );
+        assert_eq!(
+            (x_max.u.x, x_max.u.y, x_max.u.z),
+            (Some(0.0), Some(1.0), Some(0.0))
+        );
+        let edge = anchors
+            .iter()
+            .find(|a| a.at.as_deref() == Some("x_max·z_max"))
+            .unwrap();
+        let h = 0.5f64.sqrt();
+        assert!((edge.normal.x.unwrap() - h).abs() < 1e-12);
+        assert!((edge.normal.z.unwrap() - h).abs() < 1e-12);
+
+        // The group's bounds, from (0, 0, 0) to (4, 1, 2), turned and moved.
+        let bounds = project.anchor_points(pair).unwrap();
+        let top = bounds
+            .iter()
+            .find(|a| a.at.as_deref() == Some("z_max"))
+            .unwrap();
+        assert!(near(
+            [top.point.x, top.point.y, top.point.z],
+            [Some(-0.5), Some(2.0), Some(12.0)]
+        ));
+        // Its x_max now faces +y.
+        let side = bounds
+            .iter()
+            .find(|a| a.at.as_deref() == Some("x_max"))
+            .unwrap();
+        assert!(near(
+            [side.normal.x, side.normal.y, side.normal.z],
+            [Some(0.0), Some(1.0), Some(0.0)]
+        ));
+
+        // Offsets run along the feature's u, v and w: z out of the face,
+        // x along y there.
+        let out = project
+            .create_element(load(
+                "out",
+                Point {
+                    anchor: anchor("block", Some("x_max")),
+                    ..Point::new(Some("1".into()), None, Some("0.5".into()))
+                },
+                None,
+            ))
+            .unwrap();
+        // A group's bounds anchor, in any order of its faces.
+        let corner = project
+            .create_element(load("corner", at_anchor("pair", "z_max·x_min"), None))
+            .unwrap();
+        // Placed, though the loads need ends and a domain to be valid.
+        let model = project.update_model().clone();
+        let element = |id| model.elements.iter().find(|e| e.id == id).unwrap();
+        assert!(near(
+            values(&element(out).position),
+            [Some(4.5), Some(2.0), Some(0.5)]
+        ));
+        // (0, 0.5, 2) turned about z to (−0.5, 0, 2), moved up by 10.
+        assert!(near(
+            values(&element(corner).position),
+            [Some(-0.5), Some(0.0), Some(12.0)]
+        ));
+
+        // Names that are no anchors are refused, listing what there is.
+        let error = project
+            .create_element(load("bad", at_anchor("pair", "top"), None))
+            .unwrap_err();
+        assert!(error.to_string().contains("bounds"), "{error}");
+    }
+
+    #[test]
+    fn nodes_are_placed_on_anchors_and_may_leave_their_parents() {
+        use crate::data::node::Place;
+        let mut project = Project::new(
+            "placing".into(),
+            Dimension::Three,
+            Units {
+                length: LengthUnit::Meter,
+                ..Units::default()
+            },
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let xyz =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        let cuboid = |name: &str, min: Point<String>, max: Point<String>| {
+            NodeInput::object(
+                name,
+                PEC,
+                Shape::Box {
+                    min,
+                    max,
+                    bevels: Vec::new(),
+                },
+            )
+        };
+        let on = |node: &str, at: &str, by: Option<&str>| {
+            Some(Place {
+                on: Anchor {
+                    node: node.into(),
+                    at: Some(at.into()),
+                },
+                by: by.map(Into::into),
+            })
+        };
+        project
+            .create_node(cuboid("substrate", xyz("0", "0", "0"), xyz("4", "2", "1")))
+            .unwrap();
+        // Mated: its bottom on the substrate's top.
+        let patch = project
+            .create_node(NodeInput {
+                place: on("substrate", "z_max", Some("z_min")),
+                ..cuboid("patch", xyz("-1", "-1", "0"), xyz("1", "1", "0.1"))
+            })
+            .unwrap();
+        // Mated on a side: it stands out along x.
+        let stand = project
+            .create_node(NodeInput {
+                place: on("substrate", "x_max", Some("z_min")),
+                ..cuboid("stand", xyz("0", "0", "0"), xyz("1", "1", "2"))
+            })
+            .unwrap();
+        // A work plane: its z along the face's normal, moved 0.5 out.
+        let mark = project
+            .create_node(NodeInput {
+                place: on("substrate", "x_max", None),
+                ..cuboid("mark", xyz("0", "0", "0"), xyz("0.1", "0.1", "0.1")).with_transform(
+                    Transform {
+                        translate: Some(xyz("0", "0", "0.5")),
+                        ..Transform::default()
+                    },
+                )
+            })
+            .unwrap();
+        // Placed from inside a moved group, it still lands on its anchor.
+        project
+            .create_node(
+                NodeInput::group("far")
+                    .with_transform(Transform {
+                        translate: Some(xyz("100", "0", "0")),
+                        ..Transform::default()
+                    })
+                    .with_children(vec![NodeInput {
+                        place: on("substrate", "z_max", Some("z_min")),
+                        ..cuboid("lid", xyz("0", "0", "0"), xyz("1", "1", "1"))
+                    }]),
+            )
+            .unwrap();
+        let lid = project.resolve_node(&"far/lid".into()).unwrap();
+        // Top level: the group's transform doesn't move it.
+        let probe = project
+            .create_node(
+                NodeInput::group("raised")
+                    .with_transform(Transform {
+                        translate: Some(xyz("0", "0", "50")),
+                        ..Transform::default()
+                    })
+                    .with_children(vec![NodeInput {
+                        top_level: true,
+                        ..cuboid("probe", xyz("10", "0", "0"), xyz("11", "1", "1"))
+                    }]),
+            )
+            .unwrap();
+        let _ = probe;
+
+        let center = |project: &Project, id| {
+            let anchors = project.anchor_points(id).unwrap();
+            let center = anchors
+                .iter()
+                .find(|a| a.at.as_deref() == Some("center"))
+                .unwrap();
+            [center.point.x, center.point.y, center.point.z]
+        };
+        assert!(near(
+            center(&project, patch),
+            [Some(2.0), Some(1.0), Some(1.05)]
+        ));
+        assert!(near(
+            center(&project, stand),
+            [Some(5.0), Some(1.0), Some(0.5)]
+        ));
+        assert!(near(
+            center(&project, mark),
+            [Some(4.55), Some(1.05), Some(0.55)]
+        ));
+        assert!(near(
+            center(&project, lid),
+            [Some(2.0), Some(1.0), Some(1.5)]
+        ));
+
+        let model = project.update_model().clone();
+        assert!(
+            !model
+                .issues
+                .iter()
+                .any(|i| i.code == IssueCode::Unplaceable),
+            "{:?}",
+            model.issues
+        );
+        let holds = |name: &str, at: [Real; 3]| {
+            let object = model.geometry.iter().find(|o| o.name == name).unwrap();
+            let outline = object.outline(Dimension::Three).unwrap();
+            outline.contains(&Point::new(Some(at[0]), Some(at[1]), Some(at[2])))
+        };
+        assert!(holds("patch", [2.9, 1.9, 1.05]));
+        assert!(holds("stand", [5.9, 1.0, 0.5]));
+        assert!(holds("far/lid", [2.0, 1.0, 1.5]));
+        assert!(holds("raised/probe", [10.5, 0.5, 0.5]));
+        assert!(!holds("raised/probe", [10.5, 0.5, 50.5]));
+
+        // A following placement moves with its target.
+        project
+            .update_node(
+                project.resolve_node(&"substrate".into()).unwrap(),
+                NodePatch {
+                    shape: Some(Shape::Box {
+                        min: xyz("0", "0", "0"),
+                        max: xyz("4", "2", "3"),
+                        bevels: Vec::new(),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(near(
+            center(&project, patch),
+            [Some(2.0), Some(1.0), Some(3.05)]
+        ));
+
+        // Cycles are refused: on itself, on what is in it, round a chain.
+        let error = project
+            .update_node(
+                patch,
+                NodePatch {
+                    place: Some(on("patch", "z_max", None)),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("cycle"), "{error}");
+        let error = project
+            .update_node(
+                project.resolve_node(&"far".into()).unwrap(),
+                NodePatch {
+                    place: Some(on("far/lid", "z_max", None)),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("cycle"), "{error}");
+        let error = project
+            .update_node(
+                project.resolve_node(&"substrate".into()).unwrap(),
+                NodePatch {
+                    place: Some(on("stand", "z_max", None)),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("cycle"), "{error}");
+        // Own features that don't exist are refused.
+        let error = project
+            .update_node(
+                patch,
+                NodePatch {
+                    place: Some(on("substrate", "z_max", Some("top"))),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("place.by"), "{error}");
+
+        // What is placed on keeps its target.
+        let substrate = project.resolve_node(&"substrate".into()).unwrap();
+        assert!(matches!(
+            project.delete_node(substrate, false),
+            Err(ProjectError::InUse { .. })
+        ));
+
+        // In a copy node, a top-level node is left once.
+        project
+            .create_node(
+                NodeInput::new(
+                    "row",
+                    NodeKind::Array {
+                        cells: None,
+                        steps: vec![crate::data::copies::LatticeStep {
+                            count: "3".into(),
+                            step: xyz("5", "0", "0"),
+                        }],
+                    },
+                )
+                .with_children(vec![NodeInput {
+                    top_level: true,
+                    ..cuboid("solo", xyz("20", "0", "0"), xyz("21", "1", "1"))
+                }]),
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        let solo: Vec<_> = model
+            .geometry
+            .iter()
+            .filter(|o| o.name == "row/solo")
+            .collect();
+        assert_eq!(solo.len(), 1);
+        assert!(!matches!(solo[0].body, Body::Boolean { .. }));
+
+        // Saved and loaded, placements keep their targets by id.
+        let json = serde_json::to_string(&project.definition().geometry).unwrap();
+        assert!(json.contains("\"place\""), "{json}");
+        assert!(json.contains("\"top_level\":true"), "{json}");
     }
 }

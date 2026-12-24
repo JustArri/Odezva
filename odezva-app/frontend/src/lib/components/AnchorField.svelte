@@ -95,8 +95,8 @@
                     <Help title="Anchor">
                         <p>
                             The point sits at this place of the anchor node, with the offsets below
-                            from it in the node's own frame: it moves, turns and resizes with the
-                            node.
+                            from it in the place's frame: z out of a face, x and y across it. It
+                            moves, turns and resizes with the node.
                         </p>
                     </Help>
                 </span>

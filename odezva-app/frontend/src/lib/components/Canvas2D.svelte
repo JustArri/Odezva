@@ -33,6 +33,7 @@
         objectOf,
         operationLabels,
         type BooleanInfo,
+        type HolderInfo,
         type ObjectInfo
     } from '$lib/nodes';
     import { isSpan, portLines } from '$lib/excitations';
@@ -62,13 +63,15 @@
     } from '$lib/snap';
     import {
         affineOf,
-        ancestors,
         apply,
         applyLinear,
         compose,
         determinant,
         IDENTITY,
         inverse,
+        isPlaced,
+        mapHolders,
+        ownMap,
         plainTransform,
         svgMatrix,
         transformSource,
@@ -296,20 +299,27 @@
         return transformValues(transform);
     }
 
+    /** A node's own map: its placement, or its transform as being dragged. */
+    function ownOf(kind: Kind, node: ObjectInfo | HolderInfo): Affine | null {
+        if (isPlaced(node)) return ownMap(node);
+        const values = valuesOf(kind, node.id, node.transform);
+        return values && affineOf(values);
+    }
+
     function groupWorld(group: number | null | undefined): Affine | null {
         let world = IDENTITY;
-        for (const entry of ancestors(details, group)) {
-            const values = valuesOf('group', entry.id, entry.transform);
-            if (!values) return null;
-            world = compose(affineOf(values), world);
+        for (const entry of mapHolders(details, group)) {
+            const map = ownOf('group', entry);
+            if (!map) return null;
+            world = compose(map, world);
         }
         return world;
     }
 
     function objectWorld(object: ObjectInfo): Affine | null {
-        const outer = groupWorld(object.parent);
-        const values = valuesOf('object', object.id, object.transform);
-        return outer && values && compose(outer, affineOf(values));
+        const outer = object.top_level ? IDENTITY : groupWorld(object.parent);
+        const own = ownOf('object', object);
+        return outer && own && compose(outer, own);
     }
 
     /** Where a body's object is drawn: where it is, then where its copy is. */

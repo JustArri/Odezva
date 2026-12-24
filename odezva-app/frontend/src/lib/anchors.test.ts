@@ -36,6 +36,26 @@ const details = {
             material: 1,
             shape: box(0, 0, 4, 2),
             transform: {}
+        },
+        {
+            id: 3,
+            kind: 'object',
+            name: 'probe',
+            parent: 1,
+            index: 1,
+            enabled: true,
+            material: 1,
+            shape: box(0, 0, 1, 1),
+            transform: {},
+            top_level: true,
+            placed_map: {
+                matrix: [
+                    [1, 0, 0],
+                    [0, 1, 0],
+                    [0, 0, 1]
+                ],
+                offset: [100, 0, 0]
+            }
         }
     ],
     elements: [],
@@ -51,7 +71,8 @@ const xz = (point: { x?: ExprInfo; z?: ExprInfo } | null) => [
 
 test('anchored and parented points sit where the model puts them', () => {
     const anchored = { anchor: { node: 2, at: 'x_max' }, z: v(0.5) };
-    near(xz(placePoint(details, anchored, null)), [8.5, 4]);
+    // 0.5 out of the x_max side, which the turn points along +z.
+    near(xz(placePoint(details, anchored, null)), [9, 4.5]);
     near(xz(placePoint(details, { x: v(1), z: v(0) }, 1)), [10, 1]);
     // The turn swaps a region's corners along x.
     const monitor = placed(details, {
@@ -61,7 +82,7 @@ test('anchored and parented points sit where the model puts them', () => {
     near(xz(monitor.kind.region.min), [9, 0]);
     near(xz(monitor.kind.region.max), [10, 2]);
     // Offsets back from where it should be.
-    near(offsetsFor(details, anchored, null, [8.5, 0, 4])!, [0, 0, 0.5]);
+    near(offsetsFor(details, anchored, null, [9, 0, 4.5])!, [0, 0, 0.5]);
 });
 
 test('features are named in any order', () => {
@@ -101,4 +122,16 @@ test('a gap spans where two faces overlap', () => {
             ]
         )
     ).toBe('the faces do not overlap');
+});
+
+test('every node has bounds anchors, and placed maps replace transforms', () => {
+    const cell = { ...details.geometry[0], bounds: { min: [0, 0, 0], max: [4, 0, 2] } };
+    const withBounds = {
+        ...details,
+        geometry: [cell, ...details.geometry.slice(1)]
+    } as unknown as ProjectDetails;
+    // The cell's bounds' top, (2, 2), turned and moved: z up along -x.
+    near(xz(placePoint(withBounds, { anchor: { node: 1, at: 'z_max' } }, null)), [8, 2]);
+    // A top-level node is where its placed map puts it, whatever holds it.
+    near(xz(placePoint(details, { anchor: { node: 3, at: 'z_max' } }, null)), [100.5, 1]);
 });
