@@ -3074,22 +3074,48 @@
                         {@const state = modelState(element, details.part_models ?? [])}
                         <p class="text-sm">
                             {element.model ? `Part number ${element.model}: ` : 'No part number: '}
-                            {state.kind === 'measured'
-                                ? `runs as its maker's measurement, ${state.model.file_name}.`
-                                : state.kind === 'spice'
-                                  ? `runs on its maker's SPICE model, ${state.model.file_name}.`
-                                  : state.kind === 'own'
-                                    ? 'no model, so it runs on the SPICE parameters of its element.'
-                                    : state.kind === 'unusable'
-                                      ? `its model, ${state.model.file_name}, can't be used: ${state.reason}.`
-                                      : 'no model, so it runs on its ideal value.'}
+                            {state.kind === 'multiport'
+                                ? `runs as its maker's ${state.model.ports}-port network${state.state ? `, state ${state.state} · ${state.model.states?.find((s) => s.name === state.state)?.file_name}` : `, ${state.model.file_name}`}.`
+                                : state.kind === 'measured'
+                                  ? `runs as its maker's measurement, ${state.model.file_name}.`
+                                  : state.kind === 'spice'
+                                    ? `runs on its maker's SPICE model, ${state.model.file_name}.`
+                                    : state.kind === 'own'
+                                      ? 'no model, so it runs on the SPICE parameters of its element.'
+                                      : state.kind === 'unusable'
+                                        ? `its model, ${state.model.file_name}, can't be used: ${state.reason}.`
+                                        : 'no model, so it runs on its ideal value.'}
                             The board's Parts list sets part numbers and models.
                         </p>
+                        {#if state.kind === 'multiport' && state.state}
+                            <label class="flex items-center gap-2 text-sm">
+                                <span class="label">State</span>
+                                <select
+                                    class="control"
+                                    value={state.state}
+                                    onchange={(event) => {
+                                        const name = event.currentTarget.value;
+                                        attempt(async () =>
+                                            ok(
+                                                await api.updateElement(store.id, element.id, {
+                                                    state: name
+                                                })
+                                            )
+                                        );
+                                    }}>
+                                    {#each state.model.states ?? [] as option (option.name)}
+                                        <option value={option.name}>
+                                            {option.name} · {option.file_name}
+                                        </option>
+                                    {/each}
+                                </select>
+                            </label>
+                        {/if}
                     {/if}
                     <p class="text-muted text-xs">
                         {loads.length
                             ? `Its element: ${loads.map((load) => load.name).join(', ')}.`
-                            : 'No element: only diodes and two-pad resistors, inductors and capacitors with a value get one.'}
+                            : 'No element: diodes, two-pad resistors, inductors and capacitors with a value, and parts of more pads whose model names a pad per port get one.'}
                         Disabling the part takes its element out of the model.
                     </p>
                 {/if}

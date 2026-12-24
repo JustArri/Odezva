@@ -3,7 +3,7 @@
 //! `book/src/design/board-part-models.md`.
 
 use crate::{
-    data::touchstone_block::{BlockParameter, TouchstoneBlock},
+    data::touchstone_block::{BlockParameter, MAX_PORTS, TouchstoneBlock},
     jobs::results::Complex,
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,143 @@ pub struct PartModel {
     pub file_name: String,
     #[serde(flatten)]
     pub data: PartData,
+    /// A network's pad for each of its ports, in the file's order, for a
+    /// part of more than two pads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<String>,
+    /// The pad every port is measured against; without, the part's pad on
+    /// a net whose name holds `GND`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The name of the state `file_name` holds, when the model has named
+    /// states: its first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Its further named states, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<PartState>,
+}
+
+/// A part model's named state: a network of the same ports as its first.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartState {
+    pub name: String,
+    pub file_name: String,
+    #[serde(flatten)]
+    pub data: PartData,
+}
+
+impl PartModel {
+    /// A model of one file, without pads or states.
+    pub fn plain(file_name: String, data: PartData) -> Self {
+        Self {
+            file_name,
+            data,
+            pads: Vec::new(),
+            reference: None,
+            state: None,
+            states: Vec::new(),
+        }
+    }
+
+    /// Its states' names, in order; none for a model of one file.
+    pub fn state_names(&self) -> Vec<&str> {
+        self.state
+            .iter()
+            .map(String::as_str)
+            .chain(self.states.iter().map(|state| state.name.as_str()))
+            .collect()
+    }
+
+    /// The file and data of state `name`, or of its first when it has no
+    /// such state, and whether it fell back so.
+    pub fn pick(&self, name: Option<&str>) -> (&str, &PartData, bool) {
+        if let Some(name) = name {
+            if self.state.as_deref() == Some(name) {
+                return (&self.file_name, &self.data, false);
+            }
+            if let Some(state) = self.states.iter().find(|state| state.name == name) {
+                return (&state.file_name, &state.data, false);
+            }
+        }
+        (&self.file_name, &self.data, self.state.is_some())
+    }
+
+    /// A network's ports; `None` for a SPICE model.
+    pub fn ports(&self) -> Option<usize> {
+        match &self.data {
+            PartData::Network(network) => Some(network.ports),
+            PartData::Diode(_) => None,
+        }
+    }
+
+    /// Why the model doesn't hold together: its states, pads and reference.
+    pub fn check(&self) -> Result<(), String> {
+        let ports = self.ports();
+        let names = self.state_names();
+        for (k, name) in names.iter().enumerate() {
+            if name.trim().is_empty() {
+                return Err("a state's name is not empty".into());
+            }
+            if names[..k].contains(name) {
+                return Err(format!("state '{name}' is named twice"));
+            }
+        }
+        for state in &self.states {
+            match &state.data {
+                PartData::Network(network) if Some(network.ports) == ports => {}
+                PartData::Network(network) => {
+                    return Err(format!(
+                        "state '{}' has {} ports, and the model's first state {}",
+                        state.name,
+                        network.ports,
+                        ports.map_or("is a SPICE model".to_owned(), |n| format!("{n}"))
+                    ));
+                }
+                PartData::Diode(_) => {
+                    return Err(format!(
+                        "state '{}' is a SPICE model; states are Touchstone files",
+                        state.name
+                    ));
+                }
+            }
+        }
+        if !self.states.is_empty() && ports.is_none() {
+            return Err("a SPICE model has no states".into());
+        }
+        if self.pads.is_empty() {
+            return match &self.reference {
+                Some(_) => Err("a reference pad goes with the pads of the ports".into()),
+                None => Ok(()),
+            };
+        }
+        let Some(ports) = ports.filter(|&ports| ports >= 2) else {
+            return Err("only a network of two ports or more takes pads".into());
+        };
+        if self.pads.len() != ports {
+            return Err(format!(
+                "it has {ports} ports, so it takes {ports} pads, not {}",
+                self.pads.len()
+            ));
+        }
+        for (k, pad) in self.pads.iter().enumerate() {
+            if pad.trim().is_empty() {
+                return Err("a pad is not empty".into());
+            }
+            if self.pads[..k].contains(pad) {
+                return Err(format!("pad '{pad}' is given twice"));
+            }
+        }
+        if let Some(reference) = &self.reference
+            && self.pads.contains(reference)
+        {
+            return Err(format!(
+                "pad '{reference}' is a port's, so it can't be the reference too"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What a part model holds.
@@ -69,12 +206,47 @@ pub struct SpiceDiode {
 /// A project's part models, by part number.
 pub type PartModels = BTreeMap<String, PartModel>;
 
-/// A part model to keep: a Touchstone file's text, which the server reads.
+/// A part model to keep: a Touchstone file's or a SPICE model's text,
+/// which the server reads, and for a part of more than two pads the pad of
+/// each port and the reference pad.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PartModelInput {
     pub file_name: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+
+/// Changes to a part model's pads; absent fields are kept.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartModelPatch {
+    pub pads: Option<Vec<String>>,
+    /// A pad sets the reference, `null` removes it.
+    #[serde(default, deserialize_with = "crate::data::node::some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub reference: Option<Option<String>>,
+}
+
+/// A named state's file: a Touchstone file's text.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartStateInput {
+    pub file_name: String,
+    pub content: String,
+}
+
+/// A named state as clients see it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartStateInfo {
+    pub name: String,
+    pub file_name: String,
+    /// Hz: its first and last frequency.
+    pub band: [f64; 2],
 }
 
 /// How a model's measurement was made.
@@ -112,6 +284,14 @@ pub struct PartModelInfo {
     pub measured: Option<Measured>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The pad of each port, for a part of more than two pads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Its named states, in order: the first is `file_name`'s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<PartStateInfo>,
     /// The elements that name it.
     pub elements: Vec<String>,
 }
@@ -278,13 +458,15 @@ pub fn read_spice_diode(text: &str, number: &str) -> Result<SpiceDiode, String> 
     })
 }
 
-/// Reads a Touchstone file of one or two ports, version 1 (`.s1p`,
-/// `.s2p`, …) or 2.0: the option line `# <unit> <S|Y|Z> <MA|DB|RI> R
-/// <Ω>`, its defaults GHz, S, MA and 50 Ω, then a frequency and the
-/// matrix per point. `!` starts a comment. Version 1 Z and Y are
+/// Reads a Touchstone file of 1 to 8 ports, version 1 (`.s1p`, `.s2p`, …)
+/// or 2.0: the option line `# <unit> <S|Y|Z> <MA|DB|RI> R <Ω>`, its
+/// defaults GHz, S, MA and 50 Ω, then a frequency and the matrix per
+/// point, row by row. `!` starts a comment. Version 1 Z and Y are
 /// normalized by R, and its two-ports come as 11, 21, 12, 22; version 2.0
-/// gives Z and Y in Ω and S, and its order as `[Two-Port Data Order]`.
-pub fn read_touchstone(text: &str) -> Result<Network, String> {
+/// gives Z and Y in Ω and S, and its order as `[Two-Port Data Order]`. A
+/// version 1 file says its ports by `file_name`'s extension, `.s3p`; one
+/// named otherwise is read as one or two ports by its numbers.
+pub fn read_touchstone(text: &str, file_name: &str) -> Result<Network, String> {
     let mut unit = 1e9;
     let mut parameter = BlockParameter::S;
     let mut format = "ma";
@@ -388,14 +570,14 @@ pub fn read_touchstone(text: &str) -> Result<Network, String> {
     }
     // A version 1 file says its ports by its extension only: by the count
     // of numbers per point.
-    let ports = match ports {
+    let ports = match ports.or_else(|| ports_by_name(file_name)) {
         Some(ports) => ports,
         None if !numbers.len().is_multiple_of(9) => 1,
         None => one_or_two(&numbers),
     };
-    if !(1..=2).contains(&ports) {
+    if !(1..=MAX_PORTS).contains(&ports) {
         return Err(format!(
-            "the file has {ports} ports; a part model has one or two"
+            "the file has {ports} ports; a part model has 1 to {MAX_PORTS}"
         ));
     }
     let per = 1 + 2 * ports * ports;
@@ -444,6 +626,14 @@ pub fn read_touchstone(text: &str) -> Result<Network, String> {
         frequencies,
         values,
     })
+}
+
+/// The ports a version 1 file's extension gives: 3 for `.s3p`, `.y3p` or
+/// `.z3p`.
+fn ports_by_name(file_name: &str) -> Option<usize> {
+    let extension = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let digits = extension.strip_prefix(['s', 'y', 'z'])?.strip_suffix('p')?;
+    digits.parse().ok()
 }
 
 /// One or two ports, for a version 1 file whose count of numbers fits
@@ -496,6 +686,7 @@ impl Network {
         let block = |parameter, values| TouchstoneBlock {
             parameter,
             reference_impedance: z0,
+            ports: 1,
             frequencies: self.frequencies.clone(),
             values,
             max_order: 10,
@@ -505,6 +696,12 @@ impl Network {
         if self.ports == 1 {
             let values = self.values.iter().map(|m| m[0]).collect();
             return Ok((block(self.parameter, values), Measured::OnePort));
+        }
+        if self.ports > 2 {
+            return Err(format!(
+                "it has {} ports; a part of two pads takes one or two",
+                self.ports
+            ));
         }
         let s = self.s_matrices();
         let one = Complex::new(1.0, 0.0);
@@ -534,6 +731,22 @@ impl Network {
                 .map(|m| (one - through(m)) / through(m) * (2.0 / z0))
                 .collect();
             Ok((block(BlockParameter::Y, values), Measured::Shunt))
+        }
+    }
+}
+
+impl Network {
+    /// The network as a block of all its ports, in the file's order.
+    pub fn block(&self) -> TouchstoneBlock {
+        TouchstoneBlock {
+            parameter: self.parameter,
+            reference_impedance: self.reference_impedance,
+            ports: self.ports,
+            frequencies: self.frequencies.clone(),
+            values: self.values.concat(),
+            max_order: 10,
+            error_limit: 0.01,
+            source: None,
         }
     }
 }
@@ -607,7 +820,7 @@ mod tests {
     fn series_and_shunt_two_ports_give_the_parts_impedance() {
         let z = capacitor(10e-12, 0.4e-9);
         for shunt in [false, true] {
-            let network = read_touchstone(&two_port(&z, shunt)).unwrap();
+            let network = read_touchstone(&two_port(&z, shunt), "part.s2p").unwrap();
             assert_eq!(network.ports, 2);
             assert_eq!(network.frequencies[1], 1e9);
             let (block, measured) = network.element_block().unwrap();
@@ -660,7 +873,7 @@ mod tests {
 
     #[test]
     fn files_read_in_their_versions_and_odd_two_ports_are_refused() {
-        let one = read_touchstone("# MHz Z MA R 50\n100 1 90\n200 2 90\n").unwrap();
+        let one = read_touchstone("# MHz Z MA R 50\n100 1 90\n200 2 90\n", "a.z1p").unwrap();
         assert_eq!(one.ports, 1);
         // Version 1 Z normalized: 50 Ω times j1.
         assert!((one.values[0][0] - Complex::new(0.0, 50.0)).abs() < 1e-9);
@@ -668,22 +881,43 @@ mod tests {
             "[Version] 2.0\n# GHz S RI R 50\n[Number of Ports] 2\n\
              [Two-Port Data Order] 12_21\n[Number of Frequencies] 2\n[Network Data]\n\
              1 0.1 0 0.2 0 0.3 0 0.4 0\n2 0.1 0 0.2 0 0.3 0 0.4 0\n[End]\n",
+            "b.ts",
         )
         .unwrap();
         assert_eq!(two.values[0][1], Complex::new(0.2, 0.0));
-        let (_, measured) = read_touchstone(&two_port(capacitor(1e-12, 0.0), false))
+        let (_, measured) = read_touchstone(&two_port(capacitor(1e-12, 0.0), false), "c.s2p")
             .unwrap()
             .element_block()
             .unwrap();
         assert_eq!(measured, Measured::Series);
         // An amplifier's two-port is no part.
         let amplifier = "# GHz S RI R 50\n1 0.1 0 0.01 0 3 0 0.2 0\n2 0.1 0 0.01 0 3 0 0.2 0\n";
-        let refused = read_touchstone(amplifier).unwrap().element_block();
+        let refused = read_touchstone(amplifier, "amp.s2p")
+            .unwrap()
+            .element_block();
         assert!(refused.unwrap_err().contains("neither"));
         assert!(
-            read_touchstone("# GHz H MA\n")
+            read_touchstone("# GHz H MA\n", "h.s2p")
                 .unwrap_err()
                 .contains("H parameters")
+        );
+    }
+
+    #[test]
+    fn a_version_one_three_port_reads_its_ports_by_name_row_by_row() {
+        // Rows wrap after four pairs, each row on its own line.
+        let text = "# GHz S RI R 50\n\
+                    1 0.1 0 0.2 0 0.3 0\n  0.2 0 0.1 0 0.4 0\n  0.3 0 0.4 0 0.1 0\n\
+                    2 0.1 0 0.2 0 0.3 0\n  0.2 0 0.1 0 0.4 0\n  0.3 0 0.4 0 0.1 0\n";
+        let network = read_touchstone(text, "LFB182G45.S3P").unwrap();
+        assert_eq!(network.ports, 3);
+        assert_eq!(network.values[0][5], Complex::new(0.4, 0.0));
+        assert_eq!(network.block().values.len(), 18);
+        assert!(network.element_block().unwrap_err().contains("3 ports"));
+        assert!(
+            read_touchstone(text, "x.s9p")
+                .unwrap_err()
+                .contains("1 to 8")
         );
     }
 }

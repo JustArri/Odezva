@@ -72,7 +72,8 @@ vary in time. The GPU gathers each sheet's E as the update left it, and
 the engine replays the step from it on the CPU, in double precision, so
 the elements' books, the ports' waves and the energy balance are the
 3D FDTD's own. Diodes and circuits solve each step by Newton's method,
-which stays on the CPU: with one in the setup the GPU takes one step at
+and multiport blocks by a solve across their ports, which stays on the
+CPU: with one in the setup the GPU takes one step at
 a time, the CPU solves them from the E the step left, and their E goes
 back before the next step, which the CPU encodes while the GPU takes the
 one before. Submitting it and reading it back still cost some 0.5 ms a

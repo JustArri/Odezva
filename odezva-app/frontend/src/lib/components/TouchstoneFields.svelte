@@ -42,26 +42,33 @@
     function change(settings: { max_order?: number; error_limit?: number }) {
         if (block) return commit({ ...block, ...settings });
     }
+
+    /** A multiport block's ports; files load here as one-ports only. */
+    let ports = $derived(block?.ports ?? 1);
 </script>
 
 <section class="grid gap-2">
     <h3 class="font-semibold">Touchstone block</h3>
     <div class="flex flex-wrap items-center gap-3">
-        <label class="btn btn-secondary cursor-pointer">
-            {block ? 'Load another file…' : 'Load file…'}
-            <input
-                type="file"
-                accept=".s1p,.y1p,.z1p,.ts,.txt"
-                class="hidden"
-                onchange={(event) => {
-                    const file = event.currentTarget.files?.[0];
-                    event.currentTarget.value = '';
-                    if (file) load(file);
-                }} />
-        </label>
+        {#if ports === 1}
+            <label class="btn btn-secondary cursor-pointer">
+                {block ? 'Load another file…' : 'Load file…'}
+                <input
+                    type="file"
+                    accept=".s1p,.y1p,.z1p,.ts,.txt"
+                    class="hidden"
+                    onchange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        event.currentTarget.value = '';
+                        if (file) load(file);
+                    }} />
+            </label>
+        {/if}
         {#if block}
             <span class="text-xs">
-                {block.source ?? 'Data'}: {block.parameter.toUpperCase()},
+                {block.source ?? 'Data'}: {ports > 1
+                    ? `${ports} ports, `
+                    : ''}{block.parameter.toUpperCase()},
                 {block.frequencies.length} points from
                 {formatNumber(block.frequencies[0] / frequency.scale)} to
                 {formatNumber(block.frequencies[block.frequencies.length - 1] / frequency.scale)}
@@ -99,10 +106,17 @@
         </div>
         {#if fit}
             <p class="text-muted text-xs">
-                Fitted with order {fit.order}, RMS error in S {fit.error.toExponential(2)}: G = {formatNumber(
-                    fit.conductance
-                )} S, C = {formatNumber(fit.capacitance)} F and {fit.poles.length}
-                {fit.poles.length === 1 ? 'pole' : 'poles'} (pairs counted once).
+                Fitted with order {fit.order}, RMS error in S {fit.error.toExponential(2)}:
+                {#if fit.ports === 1}
+                    G = {formatNumber(fit.conductance[0])} S, C = {formatNumber(fit.capacitance[0])}
+                    F
+                {:else}
+                    G and C {fit.ports}×{fit.ports}
+                {/if}
+                and {fit.poles.length}
+                {fit.poles.length === 1 ? 'pole' : 'poles'} (pairs counted once){fit.ports > 1
+                    ? ', shared by every entry'
+                    : ''}.
             </p>
         {:else if fitNote}
             <p class="text-muted text-xs">{fitNote}</p>

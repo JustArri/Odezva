@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { ElementInfo, PartModelInfo } from '$lib/generated/editor/models';
-import { fileStem, isIdeal, matchFiles, modelState } from './partModels';
+import { fileStem, isIdeal, matchFiles, modelState, padNumbers } from './partModels';
 
 const model = (part_number: string, measured?: 'series'): PartModelInfo => ({
     part_number,
@@ -48,4 +48,37 @@ test('a diode runs on its SPICE model, its own parameters or as ideal', () => {
     expect(modelState(element('A', own), models).kind).toBe('measured');
     expect(isIdeal(modelState(element(undefined, bare), models))).toBe(true);
     expect(isIdeal(modelState(element('X', own), models))).toBe(false);
+});
+
+test('a multipin part runs as its network in its state, the first by default', () => {
+    const switcher: PartModelInfo = {
+        part_number: 'SW1',
+        file_name: 'rf1.s3p',
+        ports: 3,
+        pads: ['1', '3', '4'],
+        states: [
+            { name: 'RF1', file_name: 'rf1.s3p', band: [1e8, 1e10] },
+            { name: 'RF2', file_name: 'rf2.s3p', band: [1e8, 1e10] }
+        ],
+        elements: []
+    };
+    const block = (state?: string, paths = 2) =>
+        ({
+            id: 1,
+            name: 'U1',
+            model: 'SW1',
+            state,
+            ports: Array.from({ length: paths }, () => ({ position: {}, end: {} })),
+            circuit: { type: 'touchstone' }
+        }) as unknown as ElementInfo;
+    expect(modelState(block(), [switcher])).toEqual({
+        kind: 'multiport',
+        model: switcher,
+        state: 'RF1'
+    });
+    const second = modelState(block('RF2'), [switcher]);
+    expect(second.kind === 'multiport' && second.state).toBe('RF2');
+    expect(modelState(block(undefined, 1), [switcher]).kind).toBe('unusable');
+    expect(isIdeal(second)).toBe(false);
+    expect(padNumbers(['U1.1', 'U1.2', 'U1.2', 'U1.EP'], 'U1')).toEqual(['1', '2', 'EP']);
 });

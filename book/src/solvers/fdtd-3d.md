@@ -13,7 +13,7 @@ dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
 every boundary with a convolutional PML on open faces, plane waves at
 any angle, Bloch-periodic cells for plane waves crossing periodic faces
 at an angle, waveguide ports with S-parameters and port signals, lumped
-elements, diodes, Touchstone blocks, circuits, discrete ports and voltage
+elements, diodes, Touchstone blocks of one port or more, circuits, discrete ports and voltage
 and current sources on paths of edges, probes, field monitors at
 frequencies and at times, surface current and charge, voltages and
 currents, far fields, the energy balance, and the

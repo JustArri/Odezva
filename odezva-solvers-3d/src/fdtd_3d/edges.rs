@@ -84,7 +84,9 @@ impl Edges {
         materials: &super::Materials,
     ) -> Result<(), String> {
         let size = space.layout.size();
-        let mut used: Vec<(Component, usize)> = Vec::new();
+        // Each edge taken: by which sheet's block, if any, and whether as a
+        // wire.
+        let mut used: Vec<(Component, usize, Option<usize>, bool)> = Vec::new();
         let mut wires = Vec::new();
         let mut list = Vec::new();
         let mut dispersed: Vec<String> = Vec::new();
@@ -163,10 +165,18 @@ impl Edges {
                         dispersed.push(what.clone());
                     }
                 }
-                if used.contains(&(component, index)) {
+                let block = element.block();
+                let wire = k != middle;
+                // A multiport block's ports may share wire, as its ports
+                // share the part's ground pad; nothing else shares an edge.
+                let clash = used.iter().any(|&(c, i, other, other_wire)| {
+                    (c, i) == (component, index)
+                        && !(wire && other_wire && block.is_some() && other == block)
+                });
+                if clash {
                     return Err(format!("{what} shares an edge with another element"));
                 }
-                used.push((component, index));
+                used.push((component, index, block, wire));
                 if k != middle {
                     wires.push(component.index() * size + index);
                     continue;

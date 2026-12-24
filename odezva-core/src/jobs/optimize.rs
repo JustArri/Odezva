@@ -557,7 +557,7 @@ impl Optimizer for CmaEs {
 
 /// The eigenvectors (columns, row-major) and eigenvalues of the symmetric
 /// `n × n` matrix `a`, by cyclic Jacobi rotations.
-fn eigen(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn eigen(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut a = a.to_vec();
     // Kept symmetric against rounding.
     for i in 0..n {
