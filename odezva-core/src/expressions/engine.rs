@@ -1,5 +1,5 @@
 use crate::expressions::{
-    ExpressionId, ParameterId, ParameterReference, Real, Span, Variables,
+    ExpressionId, ParameterId, ParameterReference, Real, Span, TableId, Variables,
     ast::{AstNode, Atom, BuiltinConst, VarKind},
     lexer::{TokenKind, lex},
     parser::{self, parse_expression},
@@ -14,10 +14,12 @@ use std::{
 mod change_set;
 mod dependency;
 mod evaluation;
+mod table;
 #[cfg(test)]
 mod tests;
 mod value;
 
+pub use table::{Table, TableEdit, tables_read};
 pub use value::{ExpressionErrorKind, ExpressionValue};
 
 #[derive(Debug, Clone)]
@@ -25,6 +27,8 @@ pub struct Expression {
     source: String,
     parsed: Result<Arc<ParsedExpression>, ExpressionError>,
     parameter: Option<ParameterId>,
+    /// The table whose cell it is.
+    table: Option<TableId>,
     evaluation: Option<Result<Real, EvaluationError>>,
     /// Transitive application-variable dependencies, cached with a successful
     /// evaluation.
@@ -46,6 +50,8 @@ pub enum ExpressionStatus<'a> {
     },
     CircularDependency(&'a [ParameterId]),
     NumericalError(&'a NumericalError),
+    /// A table it reads is missing or has no constant value.
+    TableError(&'a str),
     InvalidEvaluation,
 }
 
@@ -92,6 +98,11 @@ impl Expression {
         self.parameter
     }
 
+    /// The table whose cell it is.
+    pub fn table_id(&self) -> Option<TableId> {
+        self.table
+    }
+
     pub fn evaluation(&self) -> Option<Result<Real, &EvaluationError>> {
         self.evaluation
             .as_ref()
@@ -131,6 +142,7 @@ impl Expression {
                 ExpressionStatus::CircularDependency(cycle)
             }
             Some(Err(EvaluationError::Numerical(error))) => ExpressionStatus::NumericalError(error),
+            Some(Err(EvaluationError::Table(message))) => ExpressionStatus::TableError(message),
             Some(Err(
                 EvaluationError::ParameterDepthExceeded { .. }
                 | EvaluationError::ComposedDepthExceeded { .. },
@@ -414,6 +426,15 @@ pub enum EngineError {
     #[error("cannot delete an expression owned by a parameter")]
     ExpressionOwnedByParameter,
 
+    #[error("cannot delete a table's cell")]
+    ExpressionOwnedByTable,
+
+    #[error("invalid table id")]
+    InvalidTableId,
+
+    #[error("{0}")]
+    TableShape(String),
+
     #[error("invalid parameter id")]
     InvalidParameterId,
 
@@ -464,6 +485,9 @@ pub enum EvaluationError {
 
     #[error(transparent)]
     Numerical(#[from] NumericalError),
+
+    #[error("{0}")]
+    Table(String),
 }
 
 #[derive(Debug, Clone)]
@@ -534,6 +558,9 @@ pub struct Engine {
     expressions: HashMap<ExpressionId, Expression>,
     parameters: HashMap<ParameterId, Parameter>,
     parameter_by_name: HashMap<String, ParameterId>,
+    next_table_id: usize,
+    tables: HashMap<TableId, Table>,
+    table_by_name: HashMap<String, TableId>,
     variables: Variables,
     /// Expressions awaiting evaluation, with their evaluation from before they
     /// were first invalidated (`None` for new or never-evaluated expressions).
@@ -550,7 +577,27 @@ struct StoredEngine {
     next_param_id: usize,
     expressions: Vec<StoredExpression>,
     parameters: Vec<StoredParameter>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    next_table_id: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tables: Vec<StoredTable>,
     variables: Variables,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Serialize, Deserialize)]
+struct StoredTable {
+    id: usize,
+    name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
+    columns: Vec<String>,
+    /// Each row's cells, by expression id.
+    rows: Vec<Vec<usize>>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -559,6 +606,8 @@ struct StoredExpression {
     id: usize,
     source: String,
     parameter: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table: Option<usize>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -605,6 +654,7 @@ impl Serialize for Engine {
                 id: id.0,
                 source: expression.source.clone(),
                 parameter: expression.parameter.map(|id| id.0),
+                table: expression.table.map(|id| id.0),
             })
             .collect();
         expressions.sort_unstable_by_key(|expression| expression.id);
@@ -621,11 +671,30 @@ impl Serialize for Engine {
             .collect();
         parameters.sort_unstable_by_key(|parameter| parameter.id);
 
+        let mut tables: Vec<_> = self
+            .tables
+            .iter()
+            .map(|(id, table)| StoredTable {
+                id: id.0,
+                name: table.name.clone(),
+                description: table.description.clone(),
+                columns: table.columns.clone(),
+                rows: table
+                    .rows
+                    .iter()
+                    .map(|row| row.iter().map(|cell| cell.0).collect())
+                    .collect(),
+            })
+            .collect();
+        tables.sort_unstable_by_key(|table| table.id);
+
         StoredEngine {
             next_expr_id: self.next_expr_id,
             next_param_id: self.next_param_id,
             expressions,
             parameters,
+            next_table_id: self.next_table_id,
+            tables,
             variables: self.variables,
         }
         .serialize(serializer)
@@ -670,6 +739,7 @@ impl Engine {
                     parsed: create_parsed_expr(&source).map(Arc::new),
                     source,
                     parameter: expression.parameter.map(ParameterId),
+                    table: expression.table.map(TableId),
                     evaluation: None,
                     variables: None,
                 },
@@ -712,6 +782,52 @@ impl Engine {
             );
         }
 
+        for table in stored.tables {
+            let id = TableId(table.id);
+            if engine.tables.contains_key(&id) {
+                return Err(format!("duplicate table id {id}"));
+            }
+            engine
+                .check_parameter_name(&table.name)
+                .map_err(|error| format!("table {id} `{}`: {error}", table.name))?;
+            let cells: Vec<Vec<String>> = table
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|_| String::new()).collect())
+                .collect();
+            table::check_shape(&table.columns, &cells)
+                .map_err(|error| format!("table `{}`: {error}", table.name))?;
+            let mut rows = Vec::with_capacity(table.rows.len());
+            for row in table.rows {
+                let mut cells = Vec::with_capacity(row.len());
+                for cell in row {
+                    let cell = ExpressionId(cell);
+                    let owner = engine
+                        .expressions
+                        .get(&cell)
+                        .ok_or_else(|| format!("table {id} refers to missing expression {cell}"))?;
+                    if owner.table != Some(id)
+                        || owner.parameter.is_some()
+                        || !owned_expressions.insert(cell)
+                    {
+                        return Err(format!("expression {cell} is not owned by table {id}"));
+                    }
+                    cells.push(cell);
+                }
+                rows.push(cells);
+            }
+            engine.table_by_name.insert(table.name.clone(), id);
+            engine.tables.insert(
+                id,
+                Table {
+                    name: table.name,
+                    description: table.description,
+                    columns: table.columns,
+                    rows,
+                },
+            );
+        }
+
         for (id, expression) in &engine.expressions {
             if let Some(parameter_id) = expression.parameter
                 && !owned_expressions.contains(id)
@@ -719,6 +835,11 @@ impl Engine {
                 return Err(format!(
                     "expression {id} claims missing parameter {parameter_id}"
                 ));
+            }
+            if let Some(table_id) = expression.table
+                && !owned_expressions.contains(id)
+            {
+                return Err(format!("expression {id} claims missing table {table_id}"));
             }
         }
 
@@ -728,8 +849,10 @@ impl Engine {
         const MAX_ID: usize = 1 << 32;
         if engine.expressions.keys().any(|id| id.0 >= MAX_ID)
             || engine.parameters.keys().any(|id| id.0 >= MAX_ID)
+            || engine.tables.keys().any(|id| id.0 >= MAX_ID)
             || stored.next_expr_id > MAX_ID
             || stored.next_param_id > MAX_ID
+            || stored.next_table_id > MAX_ID
         {
             return Err(format!("an expression or parameter id is above {MAX_ID}"));
         }
@@ -737,6 +860,8 @@ impl Engine {
         let next_param_id = engine.parameters.keys().map(|id| id.0 + 1).max();
         engine.next_expr_id = stored.next_expr_id.max(next_expr_id.unwrap_or(0));
         engine.next_param_id = stored.next_param_id.max(next_param_id.unwrap_or(0));
+        let next_table_id = engine.tables.keys().map(|id| id.0 + 1).max();
+        engine.next_table_id = stored.next_table_id.max(next_table_id.unwrap_or(0));
 
         engine.resolve_all();
         engine.pending = engine.expressions.keys().map(|&id| (id, None)).collect();
@@ -1211,6 +1336,7 @@ impl Engine {
                 source,
                 parsed,
                 parameter,
+                table: None,
                 evaluation: None,
                 variables: None,
             },
@@ -1227,6 +1353,9 @@ impl Engine {
 
         if expression.parameter.is_some() {
             return Err(EngineError::ExpressionOwnedByParameter);
+        }
+        if expression.table.is_some() {
+            return Err(EngineError::ExpressionOwnedByTable);
         }
 
         self.expressions
@@ -1256,7 +1385,7 @@ impl Engine {
             return Err(EngineError::ReservedName);
         }
 
-        if self.parameter_by_name.contains_key(name) {
+        if self.parameter_by_name.contains_key(name) || self.table_by_name.contains_key(name) {
             return Err(EngineError::NameAlreadyExists);
         }
 
@@ -1329,6 +1458,8 @@ fn resolve_references(
                 resolve_references(argument, parameters, out);
             }
         }
+
+        AstNode::Lookup(lookup) => resolve_references(&lookup.argument, parameters, out),
     }
 }
 
@@ -1354,5 +1485,6 @@ fn depends_on_variable(node: &AstNode, kind: &VarKind) -> bool {
         AstNode::BinOp { left, right, .. } => {
             depends_on_variable(left, kind) || depends_on_variable(right, kind)
         }
+        AstNode::Lookup(lookup) => depends_on_variable(&lookup.argument, kind),
     }
 }

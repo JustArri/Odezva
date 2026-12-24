@@ -1,7 +1,10 @@
-use super::{DependencyError, Engine, EngineError, ExpressionDependencies, VariableDependencies};
+use super::{
+    DependencyError, Engine, EngineError, ExpressionDependencies, VariableDependencies,
+    table::lookup_columns,
+};
 use crate::expressions::{
-    ExpressionId, ParameterId, ParameterReference,
-    ast::{AstNode, Atom},
+    ExpressionId, ParameterId, ParameterReference, TableId,
+    ast::{AstNode, Atom, Column, Lookup},
     simplifier::simplify,
 };
 use std::collections::{HashMap, HashSet};
@@ -79,6 +82,25 @@ impl Engine {
             self.collect_parameter_dependencies(parameter_id, state)?;
         }
 
+        // The parameters a table's cells name. Cells are constant, so they
+        // add no variables a solver sees.
+        let mut columns = Vec::new();
+        lookup_columns(&parsed.ast_root, &mut columns);
+        for column in columns {
+            let Some(id) = self.table_id(&column.table) else {
+                return Err(DependencyError::InvalidExpression);
+            };
+            if !state.tables.insert(id) {
+                continue;
+            }
+            let cells: Vec<_> = self.tables[&id].rows.iter().flatten().copied().collect();
+            let variables = state.variables;
+            for cell in cells {
+                self.collect_expression_dependencies(cell, state)?;
+            }
+            state.variables = variables;
+        }
+
         Ok(())
     }
 
@@ -151,6 +173,12 @@ impl Engine {
                     );
                 }
                 Ok(depth)
+            }
+            AstNode::Lookup(lookup) => {
+                Ok(
+                    self.composed_node_depth(&lookup.argument, references, state, call_depth + 1)?
+                        + 1,
+                )
             }
         }
     }
@@ -250,6 +278,27 @@ impl Engine {
                     },
                     node_count,
                     depth,
+                })
+            }
+            AstNode::Lookup(lookup) => {
+                let argument =
+                    self.expand_node(&lookup.argument, references, state, call_depth + 1)?;
+                state.reserve_nodes(1)?;
+                let with_data = |column: &Column| -> Result<Column, EngineError> {
+                    Ok(Column {
+                        data: Some(self.cached_column(column)?),
+                        ..column.clone()
+                    })
+                };
+                Ok(ExpandedAst {
+                    node_count: argument.node_count + 1,
+                    depth: argument.depth + 1,
+                    ast: AstNode::Lookup(Box::new(Lookup {
+                        kind: lookup.kind,
+                        key: with_data(&lookup.key)?,
+                        value: with_data(&lookup.value)?,
+                        argument: argument.ast,
+                    })),
                 })
             }
         }
@@ -358,6 +407,7 @@ struct DependencyState {
     parameters: HashSet<ParameterId>,
     completed_parameters: HashSet<ParameterId>,
     parameter_stack: Vec<ParameterId>,
+    tables: HashSet<TableId>,
 }
 
 #[derive(Default)]
@@ -467,6 +517,7 @@ fn ast_metrics(root: &AstNode) -> (usize, usize) {
             AstNode::Function { arguments, .. } => {
                 nodes.extend(arguments.iter().map(|argument| (argument, node_depth + 1)));
             }
+            AstNode::Lookup(lookup) => nodes.push((&lookup.argument, node_depth + 1)),
         }
     }
 
@@ -490,5 +541,6 @@ pub(super) fn collect_variable_dependencies(
                 collect_variable_dependencies(argument, dependencies);
             }
         }
+        AstNode::Lookup(lookup) => collect_variable_dependencies(&lookup.argument, dependencies),
     }
 }

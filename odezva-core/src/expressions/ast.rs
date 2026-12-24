@@ -1,5 +1,5 @@
 use super::{Real, Span};
-use std::str::FromStr;
+use std::{str::FromStr, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AstNode {
@@ -17,6 +17,63 @@ pub enum AstNode {
         kind: MathFunction,
         arguments: Vec<AstNode>,
     },
+    Lookup(Box<Lookup>),
+}
+
+/// `interp(x, t.key, t.value)` or `spline(x, t.key, t.value)`: `value` at
+/// `argument` along `key`, two columns of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lookup {
+    pub kind: LookupKind,
+    pub argument: AstNode,
+    pub key: Column,
+    pub value: Column,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupKind {
+    /// Straight lines between rows.
+    Interp,
+    /// A Catmull–Rom cubic through every row.
+    Spline,
+}
+
+impl LookupKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Interp => "interp",
+            Self::Spline => "spline",
+        }
+    }
+}
+
+impl FromStr for LookupKind {
+    type Err = UnknownFunction;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "interp" => Ok(Self::Interp),
+            "spline" => Ok(Self::Spline),
+            _ => Err(UnknownFunction),
+        }
+    }
+}
+
+/// A table's column as written, `table.column`. `data` holds its numbers
+/// once the expression is expanded for a runtime.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Column {
+    pub table: String,
+    pub column: String,
+    /// The table name's span in the source.
+    pub span: Span,
+    pub data: Option<Arc<[Real]>>,
+}
+
+impl Column {
+    pub fn text(&self) -> String {
+        format!("{}.{}", self.table, self.column)
+    }
 }
 
 impl AstNode {
@@ -44,6 +101,13 @@ impl AstNode {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            AstNode::Lookup(lookup) => format!(
+                "{}({}, {}, {})",
+                lookup.kind.as_str(),
+                lookup.argument.normalized_text_parenthesized(),
+                lookup.key.text(),
+                lookup.value.text()
+            ),
         }
     }
 
@@ -58,7 +122,7 @@ impl AstNode {
             // that of an ordinary atom.
             AstNode::Atom(Atom::Const(value)) if value.is_sign_negative() => 30,
             AstNode::Atom(_) => 100,
-            AstNode::Function { .. } => 100,
+            AstNode::Function { .. } | AstNode::Lookup(_) => 100,
             AstNode::UnaryOp {
                 kind: UnaryOpKind::Neg,
                 ..
@@ -112,6 +176,14 @@ impl AstNode {
                     .map(|argument| argument.text_with_context(RenderContext::TopLevel))
                     .collect::<Vec<_>>()
                     .join(", ")
+            ),
+
+            AstNode::Lookup(lookup) => format!(
+                "{}({}, {}, {})",
+                lookup.kind.as_str(),
+                lookup.argument.text_with_context(RenderContext::TopLevel),
+                lookup.key.text(),
+                lookup.value.text()
             ),
         };
 

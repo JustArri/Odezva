@@ -2,7 +2,7 @@ use super::{Coordinate, CoordinateError, Instruction, Program};
 use crate::expressions::{
     Real,
     ast::{BinOpKind, VarKind},
-    numeric::{NumericalError, checked_power_finite},
+    numeric::{NumericalError, checked_lookup, checked_power_finite},
 };
 
 pub(super) const FIELD_CHUNK_SIZE: usize = 1024;
@@ -173,6 +173,19 @@ pub(super) fn evaluate_scalar_program(
             Instruction::Min(left, right) => register!(left).min(register!(right)),
             Instruction::Max(left, right) => register!(left).max(register!(right)),
             Instruction::Log(value, base) => register!(value).log(register!(base)),
+            Instruction::Lookup(index, input) => {
+                let table = &program.lookups()[usize::from(index)];
+                match checked_lookup(table.kind, register!(input), &table.keys, &table.values) {
+                    Ok(value) => value,
+                    Err(source) => {
+                        return Err(ProgramError {
+                            instruction: destination,
+                            coordinate: None,
+                            source,
+                        });
+                    }
+                }
+            }
         };
 
         if !value.is_finite() {
@@ -387,6 +400,27 @@ pub(super) fn evaluate_field_program(
                 }
                 Instruction::Log(value, base) => {
                     binary!(value, base, value, base => value.log(base))
+                }
+                Instruction::Lookup(index, input) => {
+                    let table = &program.lookups()[usize::from(index)];
+                    let input = usize::from(input.0) * chunk_len;
+                    for offset in 0..chunk_len {
+                        match checked_lookup(
+                            table.kind,
+                            registers[input + offset],
+                            &table.keys,
+                            &table.values,
+                        ) {
+                            Ok(value) => registers[destination + offset] = value,
+                            Err(source) => {
+                                return Err(ProgramError {
+                                    instruction: instruction_index,
+                                    coordinate: Some(start + offset),
+                                    source,
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }

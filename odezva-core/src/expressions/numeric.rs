@@ -1,6 +1,6 @@
 use super::{
     Real,
-    ast::{BinOpKind, MathFunction, UnaryOpKind},
+    ast::{BinOpKind, LookupKind, MathFunction, UnaryOpKind},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -26,6 +26,74 @@ pub enum NumericalError {
 
     #[error("numeric value is non-finite")]
     NonFiniteValue,
+
+    #[error("the value is outside the key column's range")]
+    OutsideTable,
+
+    #[error("the key column is not strictly rising or falling")]
+    KeyNotMonotone,
+}
+
+/// Whether `keys` can be looked up along: two or more, strictly rising or
+/// strictly falling.
+pub fn check_key_column(keys: &[Real]) -> Result<(), NumericalError> {
+    let rising = keys.len() >= 2 && keys[1] > keys[0];
+    let monotone = keys.len() >= 2
+        && keys.windows(2).all(|pair| {
+            if rising {
+                pair[1] > pair[0]
+            } else {
+                pair[1] < pair[0]
+            }
+        });
+    monotone.then_some(()).ok_or(NumericalError::KeyNotMonotone)
+}
+
+/// `values` at `x` along `keys`, which [`check_key_column`] passed: by
+/// straight lines between rows, or by a Catmull–Rom cubic through them,
+/// whose slope at a row is the difference across its neighbors (one-sided
+/// at the ends). Outside the keys' range is an error.
+pub fn checked_lookup(
+    kind: LookupKind,
+    x: Real,
+    keys: &[Real],
+    values: &[Real],
+) -> Result<Real, NumericalError> {
+    checked_value(x)?;
+    let n = keys.len();
+    debug_assert!(n >= 2 && values.len() == n);
+    let rising = keys[n - 1] > keys[0];
+    let (low, high) = if rising {
+        (keys[0], keys[n - 1])
+    } else {
+        (keys[n - 1], keys[0])
+    };
+    if !(low..=high).contains(&x) {
+        return Err(NumericalError::OutsideTable);
+    }
+    let after = if rising {
+        keys.partition_point(|&key| key <= x)
+    } else {
+        keys.partition_point(|&key| key >= x)
+    };
+    let i = after.saturating_sub(1).min(n - 2);
+    let h = keys[i + 1] - keys[i];
+    let t = (x - keys[i]) / h;
+    let value = match kind {
+        LookupKind::Interp => values[i] + (values[i + 1] - values[i]) * t,
+        LookupKind::Spline => {
+            let slope = |j: usize| {
+                let (a, b) = (j.saturating_sub(1), (j + 1).min(n - 1));
+                (values[b] - values[a]) / (keys[b] - keys[a])
+            };
+            let (t2, t3) = (t * t, t * t * t);
+            (2.0 * t3 - 3.0 * t2 + 1.0) * values[i]
+                + (t3 - 2.0 * t2 + t) * h * slope(i)
+                + (-2.0 * t3 + 3.0 * t2) * values[i + 1]
+                + (t3 - t2) * h * slope(i + 1)
+        }
+    };
+    checked_value(value)
 }
 
 pub fn checked_value(value: Real) -> Result<Real, NumericalError> {

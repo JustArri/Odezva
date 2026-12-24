@@ -77,3 +77,67 @@ In the GUI, the **Masks** tab of the bottom panel draws each mask as a
 grid: click a free cell to step its state; tied cells are pale.
 *Random*, *Clear*, *Fill* and *Invert* set every cell, and the value
 copies and pastes as text.
+
+## Tables
+
+A table is a named grid of expressions, beside the parameters and
+sharing their names. Expressions read it two columns at a time: a
+**key** column to look along and a **value** column to read, written
+`table.column`.
+
+```json
+{ "name": "horn", "description": "flare control points",
+  "columns": ["x", "w"],
+  "rows": [[0, 1.2], [10, "w1"], [25, "w2"], [40, 6]] }
+```
+
+| Function | Gives |
+|---|---|
+| `interp(x, t.key, t.value)` | `t.value` at `x`, joined by straight lines between rows |
+| `spline(x, t.key, t.value)` | the same through a smooth curve through every row |
+
+- **Cells are expressions** and may name parameters: `w1` above is a
+  parameter, so a sweep or an optimization moves that control point.
+  A cell may not use a variable (`$u`, `$t`, `$x`, `$i`, …), directly
+  or through a parameter, so a table is constant.
+- **Columns** are identifiers, unique in the table: 1 to 16 of them,
+  and 2 to 10 000 rows. A plain number may be sent as a number.
+- **The key column must be strictly rising or falling**, so the same
+  table looks up either way: phase from size, or size from phase. The
+  editor's `keys` says which columns can be keys.
+- **Outside the key's range** the expression has the error
+  `outside_table`, rather than the end value held: a lookup that runs
+  off its table should say so. To wrap a phase, write it in the
+  argument: `φ - 360 * floor(φ / 360)` (not `fract`, which keeps a
+  negative sign).
+- **`spline`** is a cubic through every row (Catmull–Rom), its slope at
+  a row the difference across its neighbors, one-sided at the ends.
+  Moving one row changes only the two spans on each side of it. Like
+  any cubic it may overshoot a little where the values turn; rows
+  closer together hold it tighter. With two rows it is a straight line.
+- **The argument may vary** with whatever the field allows: `$u` in a
+  [stretch](geometry.md), the copy indices in an array, `$t`
+  or the coordinates in a material. Other errors (no such table or
+  column, a cell with no constant value, a key column that turns) are
+  `table` errors on the expressions that read it.
+- **Units:** numbers are in the project's units, as a parameter's are,
+  and rescaling the units leaves tables as written: the factor goes
+  around the field that reads one.
+- **Renaming** a table, or a column in place (`columns` with as many
+  names and no `rows`), rewrites the expressions that read it.
+  Deleting a table that expressions read is refused with
+  `used_by_fields`, its `users` listing them.
+
+A smooth flare drawn by a [stretch](geometry.md) through the
+control points, and a metalens's patch size per copy from a simulated
+unit cell, with `lens_phase` a parameter in `$i` and `$j`:
+
+```json
+{ "x": "40 * $u", "z": "spline(40 * $u, horn.x, horn.w) / 2",
+  "u": { "segments": 64 } }
+"size": "interp(lens_phase - 360 * floor(lens_phase / 360), cell.phase, cell.size)"
+```
+
+`/api/projects/{id}/tables` lists, creates, patches and deletes them; the
+editor's `Tables` event carries them.
+

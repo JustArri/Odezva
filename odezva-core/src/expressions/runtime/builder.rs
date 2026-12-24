@@ -1,8 +1,12 @@
-use super::{Instruction, Program, Register, RuntimeBuildErrorKind, RuntimeEntry, RuntimeId};
+use super::{
+    Instruction, Program, Register, RuntimeBuildErrorKind, RuntimeEntry, RuntimeId,
+    bytecode::LookupTable,
+};
 use crate::expressions::{
     CopyIndex, ExpressionId, ParameterId, ParameterReference, Real,
-    ast::{AstNode, Atom, BinOpKind, MathFunction, UnaryOpKind, VarKind},
+    ast::{AstNode, Atom, BinOpKind, Column, Lookup, MathFunction, UnaryOpKind, VarKind},
     engine::{DependencyClass, DependencyError, Engine, EngineError},
+    numeric::check_key_column,
     simplifier::simplify,
 };
 use std::collections::HashMap;
@@ -172,6 +176,7 @@ impl<'a> RuntimeBuilder<'a> {
             })
             .collect();
         let ast = replace_constant_parameters(
+            self.engine,
             parsed.ast_root(),
             parsed.references(),
             &parameter_ids,
@@ -202,6 +207,7 @@ impl<'a> RuntimeBuilder<'a> {
             RuntimeEntry::Program(Program::new(
                 dependency_class,
                 compiler.instructions,
+                compiler.lookups,
                 result,
             ))
         };
@@ -213,6 +219,7 @@ impl<'a> RuntimeBuilder<'a> {
 }
 
 fn replace_constant_parameters(
+    engine: &Engine,
     node: &AstNode,
     references: &[ParameterReference],
     parameter_ids: &HashMap<ParameterId, RuntimeId>,
@@ -220,7 +227,7 @@ fn replace_constant_parameters(
     copy: CopyIndex,
 ) -> Result<AstNode, EngineError> {
     let replace =
-        |node| replace_constant_parameters(node, references, parameter_ids, entries, copy);
+        |node| replace_constant_parameters(engine, node, references, parameter_ids, entries, copy);
     match node {
         AstNode::Atom(Atom::Var(kind)) if let Some(index) = copy.get(*kind) => {
             Ok(AstNode::Atom(Atom::Const(index as Real)))
@@ -251,6 +258,22 @@ fn replace_constant_parameters(
             kind: *kind,
             arguments: arguments.iter().map(replace).collect::<Result<_, _>>()?,
         }),
+        // The columns' numbers, which a table's constant cells give.
+        AstNode::Lookup(lookup) => {
+            let with_data = |column: &Column| -> Result<Column, EngineError> {
+                let data = engine.column_data(column)?;
+                Ok(Column {
+                    data: Some(data),
+                    ..column.clone()
+                })
+            };
+            Ok(AstNode::Lookup(Box::new(Lookup {
+                kind: lookup.kind,
+                argument: replace(&lookup.argument)?,
+                key: with_data(&lookup.key)?,
+                value: with_data(&lookup.value)?,
+            })))
+        }
     }
 }
 
@@ -323,6 +346,14 @@ fn collect_runtime_dependencies(
                 )?;
             }
         }
+        AstNode::Lookup(lookup) => collect_runtime_dependencies(
+            &lookup.argument,
+            references,
+            parameter_ids,
+            entries,
+            time,
+            space,
+        )?,
     }
 
     Ok(())
@@ -332,6 +363,7 @@ struct Compiler<'a> {
     references: &'a [ParameterReference],
     parameter_ids: &'a HashMap<ParameterId, RuntimeId>,
     instructions: Vec<Instruction>,
+    lookups: Vec<LookupTable>,
 }
 
 impl<'a> Compiler<'a> {
@@ -343,6 +375,7 @@ impl<'a> Compiler<'a> {
             references,
             parameter_ids,
             instructions: Vec::new(),
+            lookups: Vec::new(),
         }
     }
 
@@ -407,6 +440,21 @@ impl<'a> Compiler<'a> {
                     None
                 };
                 self.emit(function_instruction(*kind, first, second))
+            }
+            AstNode::Lookup(lookup) => {
+                let input = self.compile(&lookup.argument)?;
+                let (Some(keys), Some(values)) = (&lookup.key.data, &lookup.value.data) else {
+                    unreachable!("columns are filled before compiling")
+                };
+                check_key_column(keys).map_err(EngineError::from)?;
+                let index = u16::try_from(self.lookups.len())
+                    .map_err(|_| RuntimeBuildErrorKind::ProgramTooLarge)?;
+                self.lookups.push(LookupTable {
+                    kind: lookup.kind,
+                    keys: keys.clone(),
+                    values: values.clone(),
+                });
+                self.emit(Instruction::Lookup(index, input))
             }
         }
     }

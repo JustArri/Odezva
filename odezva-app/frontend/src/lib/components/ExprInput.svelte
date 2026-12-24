@@ -60,7 +60,13 @@
     const value = $derived(info.value);
     const suggestions = $derived(
         focused && !dismissed
-            ? complete(draft, cursor, project()?.details?.parameters ?? [], exclude)
+            ? complete(
+                  draft,
+                  cursor,
+                  project()?.details?.parameters ?? [],
+                  exclude,
+                  project()?.details?.tables ?? []
+              )
             : null
     );
 
@@ -143,7 +149,8 @@
         parameter: 'P',
         function: 'f',
         constant: 'c',
-        variable: '$'
+        variable: '$',
+        table: 'T'
     };
 </script>
 

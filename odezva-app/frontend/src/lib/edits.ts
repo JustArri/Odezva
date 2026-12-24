@@ -45,6 +45,8 @@ import type {
     OptimizationPatch,
     Sweep,
     SweepPatch,
+    TableInput,
+    TablePatch,
     TransformString,
     Units
 } from '$lib/generated/editor/models';
@@ -656,6 +658,46 @@ export const masks = collection<ProjectDetails['masks'][number], Mask, MaskPatch
     update: (project, id, patch) => api.updateMask(project, id, patch),
     remove: (project, id) => api.deleteMask(project, id)
 });
+
+const tableOps = collection<ProjectDetails['tables'][number], TableInput, TablePatch>('tables', {
+    noun: 'table',
+    list: (details) => details.tables,
+    state: (info) => ({
+        name: info.name,
+        description: info.description,
+        columns: info.columns,
+        rows: info.rows.map((row) => row.map((cell) => cell.expression))
+    }),
+    create: async (project, input) => ok(await api.createTable(project, input)).data.id,
+    update: (project, id, patch) => api.updateTable(project, id, patch),
+    remove: (project, id) => api.deleteTable(project, id)
+});
+
+export const tables = {
+    ...tableOps,
+
+    /**
+     * Changes a table. Undo sends back only what the patch changed, so a
+     * column renamed in place is renamed back in its readers too.
+     */
+    async update(target: Target, id: number, patch: TablePatch) {
+        const project = target.id;
+        const info = target.details?.tables.find((entry) => entry.id === id);
+        await api.updateTable(project, id, patch).then(ok);
+        if (!info) return;
+        const before: TablePatch = {};
+        if (patch.name != null) before.name = info.name;
+        if (patch.description != null) before.description = info.description;
+        if (patch.columns != null) before.columns = info.columns;
+        if (patch.rows != null)
+            before.rows = info.rows.map((row) => row.map((cell) => cell.expression));
+        record(project, {
+            label: `edit table ‘${info.name}’`,
+            undo: () => api.updateTable(project, resolve(project, 'tables', id), before).then(ok),
+            redo: () => api.updateTable(project, resolve(project, 'tables', id), patch).then(ok)
+        });
+    }
+};
 
 /** Records a change of a project-wide setting, given what to send to set it. */
 async function setting<T>(

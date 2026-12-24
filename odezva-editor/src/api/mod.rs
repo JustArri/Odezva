@@ -34,6 +34,7 @@ pub mod projects;
 mod setups;
 mod signals;
 mod sweeps;
+mod tables;
 
 const VERSION: &str = env!("APP_VERSION");
 
@@ -138,6 +139,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(tagged(outputs::router(), "outputs"))
                 .merge(tagged(setups::router(), "setups"))
                 .merge(tagged(masks::router(), "masks"))
+                .merge(tagged(tables::router(), "tables"))
                 .merge(tagged(sweeps::router(), "sweeps"))
                 .merge(tagged(optimizations::router(), "optimizations"))
                 .merge(tagged(model::router(), "model")),
@@ -180,19 +182,24 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::SetupNotFound(_)
         | ProjectError::SweepNotFound(_)
         | ProjectError::MaskNotFound(_)
+        | ProjectError::TableNotFound(_)
         | ProjectError::OptimizationNotFound(_)
         | ProjectError::Engine(
-            EngineError::InvalidParameterId | EngineError::InvalidExpressionId,
+            EngineError::InvalidParameterId
+            | EngineError::InvalidExpressionId
+            | EngineError::InvalidTableId,
         ) => ErrorCode::NotFound,
         ProjectError::InUse { .. } => ErrorCode::InUse,
-        ProjectError::ParameterUsed { .. } => ErrorCode::UsedByFields,
+        ProjectError::ParameterUsed { .. } | ProjectError::TableUsed { .. } => {
+            ErrorCode::UsedByFields
+        }
         ProjectError::Builtin { .. } => ErrorCode::Builtin,
         _ => ErrorCode::InvalidRequest,
     };
     let users = match &error {
-        ProjectError::InUse { users, .. } | ProjectError::ParameterUsed { users, .. } => {
-            Some(users.clone())
-        }
+        ProjectError::InUse { users, .. }
+        | ProjectError::ParameterUsed { users, .. }
+        | ProjectError::TableUsed { users, .. } => Some(users.clone()),
         _ => None,
     };
     let mut answer = ApiError::new(code, error.to_string());

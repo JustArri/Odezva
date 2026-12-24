@@ -27,6 +27,7 @@
     import JobState from './JobState.svelte';
     import ParametersEditor from './ParametersEditor.svelte';
     import MasksEditor from './MasksEditor.svelte';
+    import TablesEditor from './TablesEditor.svelte';
     import {
         fitIssues,
         jobIssues,
@@ -92,6 +93,11 @@
         (store.details?.parameters ?? []).filter((parameter) => parameter.value.kind === 'error')
             .length
     );
+    const badTables = $derived(
+        (store.details?.tables ?? []).filter((table) =>
+            table.rows.some((row) => row.some((cell) => cell.value.kind === 'error'))
+        ).length
+    );
     const active = $derived(
         jobs.filter((job) => job.state.type === 'queued' || job.state.type === 'running').length
     );
@@ -105,7 +111,8 @@
         },
         { id: 'jobs' as const, label: 'Jobs', count: active, tone: 'accent' },
         { id: 'parameters' as const, label: 'Parameters', count: badParameters, tone: 'danger' },
-        { id: 'masks' as const, label: 'Masks', count: 0, tone: 'accent' }
+        { id: 'masks' as const, label: 'Masks', count: 0, tone: 'accent' },
+        { id: 'tables' as const, label: 'Tables', count: badTables, tone: 'danger' }
     ]);
 
     // Resizing by dragging the top edge, at most 70 % of the window.
@@ -285,6 +292,8 @@
                 <ParametersEditor {store} />
             {:else if ui.bottomTab === 'masks'}
                 <MasksEditor {store} />
+            {:else if ui.bottomTab === 'tables'}
+                <TablesEditor {store} />
             {:else if jobs.length === 0}
                 <p class="text-muted">No jobs for this project yet.</p>
             {:else}

@@ -16,6 +16,7 @@ pub enum TokenKind {
     LParen,
     RParen,
     Comma,
+    Dot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +127,7 @@ fn punctuation(ch: char) -> Option<TokenKind> {
         '(' => TokenKind::LParen,
         ')' => TokenKind::RParen,
         ',' => TokenKind::Comma,
+        '.' => TokenKind::Dot,
         _ => return None,
     })
 }

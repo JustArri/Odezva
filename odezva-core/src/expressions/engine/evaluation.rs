@@ -3,10 +3,13 @@ use super::{
     VariableDependencies, dependency::collect_variable_dependencies, variable,
 };
 use crate::expressions::{
-    CopyIndex, ExpressionId, ParameterId, ParameterReference, Real,
+    CopyIndex, ExpressionId, ParameterId, ParameterReference, Real, TableId,
     ast::{AstNode, Atom, VarKind},
     engine::{ExpressionErrorKind, ExpressionValue},
-    numeric::{checked_binary, checked_function, checked_unary, checked_value},
+    numeric::{
+        check_key_column, checked_binary, checked_function, checked_lookup, checked_unary,
+        checked_value,
+    },
 };
 
 impl Engine {
@@ -85,7 +88,7 @@ impl Engine {
         }
     }
 
-    fn eval_expression_internal(
+    pub(super) fn eval_expression_internal(
         &mut self,
         id: ExpressionId,
         state: &mut EvaluationState,
@@ -219,6 +222,13 @@ impl Engine {
                 let right = self.eval_node(right, references, state, call_depth + 1)?;
                 Ok(checked_binary(*kind, left, right)?)
             }
+            AstNode::Lookup(lookup) => {
+                let x = self.eval_node(&lookup.argument, references, state, call_depth + 1)?;
+                let keys = self.column_values(&lookup.key, state, call_depth)?;
+                let values = self.column_values(&lookup.value, state, call_depth)?;
+                check_key_column(&keys)?;
+                Ok(checked_lookup(lookup.kind, x, &keys, &values)?)
+            }
         }
     }
 
@@ -294,8 +304,10 @@ impl Engine {
 }
 
 #[derive(Default)]
-struct EvaluationState {
+pub(super) struct EvaluationState {
     parameter_stack: Vec<ParameterId>,
+    /// The tables whose cells are being evaluated.
+    pub(super) table_stack: Vec<TableId>,
 }
 
 fn check_evaluation_depth(depth: usize) -> Result<(), EvaluationError> {
@@ -337,6 +349,7 @@ fn ast_depth(root: &AstNode) -> usize {
             AstNode::Function { arguments, .. } => {
                 nodes.extend(arguments.iter().map(|argument| (argument, node_depth + 1)));
             }
+            AstNode::Lookup(lookup) => nodes.push((&lookup.argument, node_depth + 1)),
         }
     }
 
@@ -478,6 +491,13 @@ impl Engine {
             }
             AstNode::BinOp { kind, left, right } => {
                 Ok(checked_binary(*kind, eval(left)?, eval(right)?)?)
+            }
+            AstNode::Lookup(lookup) => {
+                let x = eval(&lookup.argument)?;
+                let keys = self.cached_column(&lookup.key)?;
+                let values = self.cached_column(&lookup.value)?;
+                check_key_column(&keys)?;
+                Ok(checked_lookup(lookup.kind, x, &keys, &values)?)
             }
         }
     }

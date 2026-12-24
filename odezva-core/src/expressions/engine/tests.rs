@@ -1209,3 +1209,261 @@ fn copy_indices_preview_copy_zero_and_evaluate_per_copy() {
     ));
     assert_eq!(engine.value_at(plain, copy), engine.expression_value(plain));
 }
+
+fn rows(rows: &[&[&str]]) -> Vec<Vec<String>> {
+    rows.iter()
+        .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+        .collect()
+}
+
+fn horn(engine: &mut Engine) -> TableId {
+    engine
+        .create_table(
+            "horn",
+            "",
+            vec!["x".into(), "w".into()],
+            rows(&[&["0", "1"], &["1", "w1"], &["2", "5"], &["4", "5"]]),
+        )
+        .unwrap()
+        .0
+}
+
+#[test]
+fn interp_and_spline_read_a_tables_columns() {
+    let mut engine = Engine::default();
+    let (w1, _) = create_parameter(&mut engine, "w1", "3");
+    horn(&mut engine);
+    let (linear, _) = engine.create_expression("interp(0.5, horn.x, horn.w)");
+    let (smooth, _) = engine.create_expression("spline(1, horn.x, horn.w)");
+    let (between, _) = engine.create_expression("spline(3, horn.x, horn.w)");
+    let (inverse, _) = engine.create_expression("interp(4, horn.w, horn.x)");
+    engine.evaluate_pending();
+
+    assert_eq!(engine.eval(linear).unwrap(), 2.0);
+    // A spline passes through its rows. Between 2 and 4 it rises a little
+    // above 5: the slope at 2 carries the rise before it, (5 - 3) / (4 - 1).
+    assert_eq!(engine.eval(smooth).unwrap(), 3.0);
+    assert!((engine.eval(between).unwrap() - (5.0 + 1.0 / 6.0)).abs() < 1e-12);
+    // `w` rises through 1, 3, 5, then stays: no key column.
+    assert_eq!(
+        engine.expression_value(inverse).unwrap(),
+        ExpressionValue::Error {
+            error: ExpressionErrorKind::Table,
+            message: "the key column is not strictly rising or falling".into(),
+        }
+    );
+
+    // A cell's parameter reaches the readers.
+    engine.set_parameter_expression(w1, "2").unwrap();
+    engine.evaluate_pending();
+    assert_eq!(engine.eval(linear).unwrap(), 1.5);
+    assert_eq!(engine.eval(smooth).unwrap(), 2.0);
+}
+
+#[test]
+fn a_spline_is_catmull_rom_and_falling_keys_look_up() {
+    let mut engine = Engine::default();
+    engine
+        .create_table(
+            "t",
+            "",
+            vec!["k".into(), "v".into()],
+            rows(&[&["3", "0"], &["2", "1"], &["1", "0"], &["0", "1"]]),
+        )
+        .unwrap();
+    // Between keys 2 and 1 the slopes are (0 - 0) / (1 - 3) = 0 at both
+    // ends, so halfway is the mean.
+    let (half, _) = engine.create_expression("spline(1.5, t.k, t.v)");
+    // Between 3 and 2: slope -1/1... one-sided at 3, (0 - 0)/(1 - 3) at 2.
+    let (quarter, _) = engine.create_expression("spline(2.75, t.k, t.v)");
+    let (outside, _) = engine.create_expression("interp(3.5, t.k, t.v)");
+    engine.evaluate_pending();
+
+    assert_eq!(engine.eval(half).unwrap(), 0.5);
+    // h = -1, t = 0.25, m0 = (1 - 0) / (2 - 3) = -1, m1 = 0.
+    let (t, h, m0) = (0.25_f64, -1.0, -1.0);
+    let expected = (-2.0 * t.powi(3) + 3.0 * t * t) + (t.powi(3) - 2.0 * t * t + t) * h * m0;
+    assert!((engine.eval(quarter).unwrap() - expected).abs() < 1e-12);
+    assert_eq!(
+        engine.expression_value(outside).unwrap(),
+        ExpressionValue::Error {
+            error: ExpressionErrorKind::OutsideTable,
+            message: "the value is outside the key column's range".into(),
+        }
+    );
+}
+
+#[test]
+fn tables_report_bad_names_cells_and_shapes() {
+    let mut engine = Engine::default();
+    horn(&mut engine);
+    let (missing, _) = engine.create_expression("interp(1, horn.y, horn.w)");
+    let (unknown, _) = engine.create_expression("interp(1, cone.x, cone.w)");
+    engine.evaluate_pending();
+    let message = |engine: &Engine, id| match engine.expression_value(id).unwrap() {
+        ExpressionValue::Error {
+            error: ExpressionErrorKind::Table,
+            message,
+        } => message,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(message(&engine, missing), "table `horn` has no column `y`");
+    assert_eq!(message(&engine, unknown), "there is no table `cone`");
+    // `w1` is no parameter yet.
+    let (cell, _) = engine.create_expression("interp(1, horn.x, horn.w)");
+    engine.evaluate_pending();
+    assert!(message(&engine, cell).starts_with("horn.w row 2: unresolved parameters"));
+
+    // A cell may not vary.
+    create_parameter(&mut engine, "w1", "2 + $t");
+    engine.evaluate_pending();
+    assert_eq!(
+        message(&engine, cell),
+        "horn.w row 2 varies; a table's cells must be constant"
+    );
+
+    // Names are shared with parameters; shapes are checked.
+    assert!(matches!(
+        engine.create_parameter("horn", "", "1"),
+        Err(EngineError::NameAlreadyExists)
+    ));
+    assert!(matches!(
+        engine.create_table("w1", "", vec!["a".into()], rows(&[&["1"], &["2"]])),
+        Err(EngineError::NameAlreadyExists)
+    ));
+    for (columns, cells) in [
+        (vec![], rows(&[&[], &[]])),
+        (vec!["a".into()], rows(&[&["1"]])),
+        (
+            vec!["a".into(), "a".into()],
+            rows(&[&["1", "2"], &["3", "4"]]),
+        ),
+        (vec!["1a".into()], rows(&[&["1"], &["2"]])),
+        (vec!["a".into()], rows(&[&["1"], &["2", "3"]])),
+    ] {
+        assert!(matches!(
+            engine.create_table("cone", "", columns, cells),
+            Err(EngineError::TableShape(_))
+        ));
+    }
+}
+
+#[test]
+fn renaming_a_table_or_column_rewrites_readers_and_delete_unresolves_them() {
+    let mut engine = Engine::default();
+    create_parameter(&mut engine, "w1", "3");
+    let id = horn(&mut engine);
+    let (reader, _) = engine.create_expression("2 * interp(1, horn.x, horn.w)");
+    engine.evaluate_pending();
+    assert_eq!(engine.references_to_table(id), vec![reader]);
+
+    engine
+        .update_table(
+            id,
+            TableEdit {
+                name: Some("flare".into()),
+                columns: Some(vec!["x".into(), "width".into()]),
+                ..TableEdit::default()
+            },
+        )
+        .unwrap();
+    engine.evaluate_pending();
+    assert_eq!(
+        engine.expression(reader).unwrap().source(),
+        "2 * interp(1, flare.x, flare.width)"
+    );
+    assert_eq!(engine.eval(reader).unwrap(), 6.0);
+
+    // New rows replace the cells; the readers follow.
+    engine
+        .update_table(
+            id,
+            TableEdit {
+                rows: Some(rows(&[&["0", "0"], &["2", "8"]])),
+                ..TableEdit::default()
+            },
+        )
+        .unwrap();
+    engine.evaluate_pending();
+    assert_eq!(engine.eval(reader).unwrap(), 8.0);
+
+    // A round trip keeps the table.
+    let json = serde_json::to_string(&engine).unwrap();
+    let mut restored: Engine = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.eval(reader).unwrap(), 8.0);
+    assert_eq!(restored.table(id).unwrap().name(), "flare");
+
+    engine.delete_table(id).unwrap();
+    engine.evaluate_pending();
+    assert!(matches!(
+        engine.expression_value(reader).unwrap(),
+        ExpressionValue::Error {
+            error: ExpressionErrorKind::Table,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_lookup_varies_per_copy_and_runs_in_a_runtime() {
+    let mut engine = Engine::default();
+    create_parameter(&mut engine, "w1", "3");
+    horn(&mut engine);
+    let (per_copy, _) = engine.create_expression("interp($i, horn.x, horn.w)");
+    let (in_space, _) = engine.create_expression("spline($x, horn.x, horn.w) * 2");
+    engine.evaluate_pending();
+    assert_eq!(
+        engine.value_at(
+            per_copy,
+            CopyIndex {
+                i: 1,
+                ..CopyIndex::ZERO
+            }
+        ),
+        Some(ExpressionValue::Value { value: 3.0 })
+    );
+
+    let mut runtime = ExpressionRuntime::new(
+        &engine,
+        [in_space],
+        [(0.5, 0.0, 0.0), (2.0, 0.0, 0.0), (9.0, 0.0, 0.0)],
+    )
+    .unwrap();
+    // The last point is outside the table.
+    assert!(runtime.evaluate_space().is_err());
+    runtime
+        .set_coordinates([(1.0, 0.0, 0.0), (2.0, 0.0, 0.0)])
+        .unwrap();
+    runtime.evaluate_space().unwrap();
+    let mut values = [0.0; 2];
+    runtime.fill_output(0, &mut values).unwrap();
+    assert_eq!(values, [6.0, 10.0]);
+}
+
+#[test]
+fn a_table_that_reads_itself_is_an_error_not_a_hang() {
+    let mut engine = Engine::default();
+    create_parameter(&mut engine, "w1", "interp(1, horn.x, horn.w)");
+    horn(&mut engine);
+    let (reader, _) = engine.create_expression("interp(1, horn.x, horn.w)");
+    engine.evaluate_pending();
+    assert!(matches!(
+        engine.expression_value(reader).unwrap(),
+        ExpressionValue::Error { .. }
+    ));
+}
+
+#[test]
+fn a_column_outside_a_lookup_does_not_parse() {
+    let mut engine = Engine::default();
+    let (id, _) = engine.create_expression("horn.x + 1");
+    let (wrong, _) = engine.create_expression("interp(1, horn, horn.w)");
+    assert!(matches!(
+        engine.expression(id).unwrap().status(),
+        ExpressionStatus::SyntaxError(_)
+    ));
+    assert!(matches!(
+        engine.expression(wrong).unwrap().status(),
+        ExpressionStatus::SyntaxError(_)
+    ));
+}

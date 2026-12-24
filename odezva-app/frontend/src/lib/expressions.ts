@@ -1,7 +1,10 @@
 import type { ExpressionValue, ParameterInfo } from '$lib/generated/editor/models';
 import { formatNumber } from '$lib/units';
 
-export type CompletionKind = 'parameter' | 'function' | 'constant' | 'variable';
+export type CompletionKind = 'parameter' | 'function' | 'constant' | 'variable' | 'table';
+
+/** A table's name and columns, which `interp` and `spline` read. */
+export type TableColumns = { name: string; columns: string[] };
 
 export type Completion = {
     label: string;
@@ -61,7 +64,9 @@ const variables: [string, string][] = [
     ['$i', "copy's place in an array, first direction"],
     ['$j', "copy's place in an array, second direction"],
     ['$k', "copy's place in an array, third direction"],
-    ['$n', "copy's number in a mirror, polar or symmetric node"]
+    ['$n', "copy's number in a mirror, polar or symmetric node"],
+    ['$m', "copy's state in a masked array"],
+    ['$u', "a stretch's parameter, along its range"]
 ];
 
 const builtins: Completion[] = [
@@ -88,6 +93,14 @@ const builtins: Completion[] = [
             insert: `${label}(`,
             detail: label === 'log' ? 'log(x, base)' : `${label}(a, b)`
         })
+    ),
+    ...['interp', 'spline'].map(
+        (label): Completion => ({
+            label,
+            kind: 'function',
+            insert: `${label}(`,
+            detail: `${label}(x, table.key, table.value)`
+        })
     )
 ];
 
@@ -106,7 +119,7 @@ export function describeValue(value: ExpressionValue, unit = ''): string {
 }
 
 export function variableNames(value: Extract<ExpressionValue, { kind: 'varying' }>): string[] {
-    const { time, x, y, z, i, j, k, n } = value.variables;
+    const { time, x, y, z, i, j, k, n, m, u } = value.variables;
     return [
         time && '$t',
         x && '$x',
@@ -115,7 +128,9 @@ export function variableNames(value: Extract<ExpressionValue, { kind: 'varying' 
         i && '$i',
         j && '$j',
         k && '$k',
-        n && '$n'
+        n && '$n',
+        m && '$m',
+        u && '$u'
     ].filter(Boolean) as string[];
 }
 
@@ -127,9 +142,30 @@ export function complete(
     text: string,
     cursor: number,
     parameters: ParameterInfo[],
-    exclude?: string
+    exclude?: string,
+    tables: TableColumns[] = []
 ): { from: number; to: number; items: Completion[] } | null {
     const before = text.slice(0, cursor);
+    // After `table.`: its columns.
+    const column = /([A-Za-z][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/.exec(before);
+    const table = column && tables.find((entry) => entry.name === column[1]);
+    if (column && table) {
+        let end = cursor;
+        while (end < text.length && /[A-Za-z0-9_]/.test(text[end])) end += 1;
+        const from = cursor - column[2].length;
+        const items = table.columns
+            .filter((name) => name.toLowerCase().startsWith(column[2].toLowerCase()))
+            .filter((name) => name !== column[2])
+            .map(
+                (name): Completion => ({
+                    label: name,
+                    kind: 'table',
+                    insert: name,
+                    detail: `column of ${table.name}`
+                })
+            );
+        return items.length ? { from, to: end, items } : null;
+    }
     const match = /\$?[A-Za-z][A-Za-z0-9_]*$|\$$/.exec(before);
     if (!match) return null;
     // A word glued to a number (`2e5`) is not an identifier.
@@ -153,6 +189,14 @@ export function complete(
                           detail: describeValue(parameter.value)
                       })
                   ),
+              ...tables.map(
+                  (entry): Completion => ({
+                      label: entry.name,
+                      kind: 'table',
+                      insert: `${entry.name}.`,
+                      detail: `table: ${entry.columns.join(', ')}`
+                  })
+              ),
               ...builtins
           ];
     const rank = (item: Completion) => {
