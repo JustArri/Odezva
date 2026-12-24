@@ -257,6 +257,9 @@ export function features(shape: ShapeExprInfo, dimension: Dimension): Feature[] 
             const c = vec(shape.center);
             return c ? [center(c)] : null;
         }
+        // A loft is a node; the server gives its features.
+        case 'loft':
+            return null;
         case 'revolve': {
             const form = solid(shape);
             const origin = shape.origin ? vec(shape.origin) : [0, 0, 0];

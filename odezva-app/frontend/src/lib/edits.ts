@@ -187,6 +187,14 @@ function nodeFields(info: NodeInfo): NodeInput {
                 ...(info.start_angle ? { start_angle: info.start_angle.expression } : {}),
                 ...(info.end_angle ? { end_angle: info.end_angle.expression } : {})
             };
+        case 'loft':
+            return {
+                ...common,
+                kind: 'loft',
+                material: info.material ?? null,
+                ...(info.twist ? { twist: info.twist.expression } : {}),
+                ...(info.origin ? { origin: toSource(info.origin) as PointString } : {})
+            };
         case 'array':
             return {
                 ...common,

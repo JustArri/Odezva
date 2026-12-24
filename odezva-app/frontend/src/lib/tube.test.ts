@@ -53,7 +53,7 @@ test('an arc through a point, a closed ring, and lines refused', () => {
     ])!;
     expect(ring.closed).toBe(true);
     expect(tubeLine([{ at: [0, 0, 0] }, { at: [0, 0, 0] }])).toBe(null);
-    expect(
-        tubeLine([{ at: [0, 0, 0] }, { at: [1, 0, 0], fillet: 5 }, { at: [1, 1, 0] }])
-    ).toBe(null);
+    expect(tubeLine([{ at: [0, 0, 0] }, { at: [1, 0, 0], fillet: 5 }, { at: [1, 1, 0] }])).toBe(
+        null
+    );
 });

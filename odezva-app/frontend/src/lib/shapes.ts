@@ -46,7 +46,8 @@ export const shapeLabels: Record<ShapeType, string> = {
     cone: 'Cone',
     torus: 'Torus',
     revolve: 'Revolve',
-    tube: 'Tube'
+    tube: 'Tube',
+    loft: 'Loft'
 };
 
 /** Whether a shape is a 3D solid, which the plane views do not draw. */
@@ -193,6 +194,17 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
                 profile: shapeSource(shape.profile),
                 start_angle: optional(shape.start_angle),
                 end_angle: optional(shape.end_angle)
+            };
+        case 'loft':
+            return {
+                type: 'loft',
+                axis: shape.axis,
+                sections: shape.sections.map((section) => ({
+                    at: section.at.expression,
+                    profile: shapeSource(section.profile)
+                })),
+                ...(shape.twist ? { twist: shape.twist.expression } : {}),
+                ...(shape.origin ? { origin: point(shape.origin) } : {})
             };
     }
 }
@@ -425,6 +437,7 @@ export function outline(shape: ShapeExprInfo): Outline | null {
         case 'torus':
         case 'revolve':
         case 'tube':
+        case 'loft':
             return null;
     }
 }

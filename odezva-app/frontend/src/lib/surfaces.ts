@@ -1,6 +1,7 @@
 /**
  * The surfaces the server makes, which the canvases draw in place of their
- * own: of offsets, shells, and booleans with bevels or either in them.
+ * own: of offsets, shells, lofts, and booleans with bevels or one of those
+ * in them.
  */
 
 import type { NodeInfo, ProjectDetails, SurfaceView } from '$lib/generated/editor/models';
@@ -39,16 +40,16 @@ export function useSurfaceViews(lookup: typeof surfaceView) {
 }
 
 /**
- * Whether the server makes a node's surface: an offset's, a shell's, or a
- * boolean's with bevels or either inside it.
+ * Whether the server makes a node's surface: an offset's, a shell's, a
+ * loft's, or a boolean's with bevels or one of those inside it.
  */
 export function serverDrawn(details: ProjectDetails, node: NodeInfo): boolean {
-    if (isWrap(node)) return true;
+    if (isWrap(node) || node.kind === 'loft') return true;
     if (node.kind !== 'boolean') return false;
     if (node.bevels?.length) return true;
     const byId = new Map(details.geometry.map((n) => [n.id, n]));
     return details.geometry.some((inner) => {
-        if (!isWrap(inner)) return false;
+        if (!isWrap(inner) && inner.kind !== 'loft') return false;
         const seen = new Set<number>();
         for (let up = byId.get(inner.parent ?? -1); up && !seen.has(up.id); ) {
             if (up.id === node.id) return true;

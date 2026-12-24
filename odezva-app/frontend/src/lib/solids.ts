@@ -10,6 +10,7 @@ import type {
     VertexExprInfo
 } from '$lib/generated/editor/models';
 import { wrapReach, type BooleanInfo, type ObjectInfo, type WrapInfo } from '$lib/nodes';
+import type { LoftInfo } from '$lib/swept';
 import { constant } from '$lib/geometry';
 import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
 import { isPlaced, nodeHolders } from '$lib/transform';
@@ -429,7 +430,7 @@ export type SolidTree =
 
 /** What the model fills in 3D: an object, or a boolean's tree. */
 export type PlacedBody = {
-    node: ObjectInfo | BooleanInfo | WrapInfo;
+    node: ObjectInfo | BooleanInfo | WrapInfo | LoftInfo;
     material: number | null;
     tree: SolidTree;
 };

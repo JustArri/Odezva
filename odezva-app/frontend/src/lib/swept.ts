@@ -28,11 +28,84 @@ export function sweptSheet(details: ProjectDetails, node: SweepInfo): SheetInfo 
     return inside.length === 1 && inside[0].kind === 'sheet' ? inside[0] : null;
 }
 
-/** Whether a sheet is a sweep's profile, so fills nothing itself. */
-export const isProfile = (details: ProjectDetails, sheet: { parent?: number | null }) => {
+/** A loft: the solid ruled between its sheets. */
+export type LoftInfo = Extract<NodeInfo, { kind: 'loft' }>;
+
+const copies = (node: NodeInfo) =>
+    node.kind === 'array' ||
+    node.kind === 'mirror' ||
+    node.kind === 'polar' ||
+    node.kind === 'symmetric';
+
+/**
+ * The sweep or loft a sheet is a profile of, so fills nothing itself: its
+ * parent, or a loft around the copy node it is in.
+ */
+export function profileHolder(
+    details: ProjectDetails,
+    sheet: { parent?: number | null }
+): SweepInfo | LoftInfo | null {
     const parent = details.geometry.find((entry) => entry.id === sheet.parent);
-    return parent != null && isSweep(parent);
-};
+    if (!parent) return null;
+    if (isSweep(parent) || parent.kind === 'loft') return parent;
+    if (!copies(parent)) return null;
+    const above = details.geometry.find((entry) => entry.id === parent.parent);
+    return above?.kind === 'loft' ? above : null;
+}
+
+/** Whether a sheet is a sweep's or a loft's profile, so fills nothing itself. */
+export const isProfile = (details: ProjectDetails, sheet: { parent?: number | null }) =>
+    profileHolder(details, sheet) != null;
+
+/**
+ * A loft's stand-in until the server's surface comes: its first sheet
+ * pushed from the lowest sheet to the highest, an array's copies counted
+ * by its steps. `null` without a sheet in it.
+ */
+export function loftObject(details: ProjectDetails, node: LoftInfo): ObjectInfo | null {
+    const inside = (parent: number) => details.geometry.filter((entry) => entry.parent === parent);
+    const heights: number[] = [];
+    let first: SheetInfo | null = null;
+    for (const child of inside(node.id)) {
+        const sheets = child.kind === 'sheet' ? [child] : copies(child) ? inside(child.id) : [];
+        for (const sheet of sheets) {
+            if (sheet.kind !== 'sheet' || sheet.at.value.kind !== 'value') continue;
+            first ??= sheet;
+            const at = sheet.at.value.value;
+            heights.push(at);
+            if (child.kind === 'array')
+                for (const step of child.steps) {
+                    const count = step.count.value;
+                    const along = step.step[sheet.axis]?.value;
+                    if (count.kind === 'value' && along?.kind === 'value')
+                        heights.push(at + (count.value - 1) * along.value);
+                }
+        }
+    }
+    if (!first) return null;
+    const low = Math.min(...heights);
+    const high = Math.max(...heights);
+    const shape = {
+        type: 'extrusion',
+        axis: first.axis,
+        from: number(low),
+        to: number(high > low ? high : low + 1e-9),
+        profile: first.profile
+    } as ShapeExprInfo;
+    return {
+        kind: 'object',
+        id: node.id,
+        name: node.name,
+        path: node.path,
+        parent: node.id,
+        index: 0,
+        enabled: node.enabled,
+        tags: [],
+        material: node.material ?? null,
+        shape,
+        transform: {}
+    } as ObjectInfo;
+}
 
 const field = (expression: string, value: ExpressionValue): ExprInfo => ({ expression, value });
 const number = (value: number): ExprInfo => field(String(value), { kind: 'value', value });
