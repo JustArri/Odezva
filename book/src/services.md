@@ -135,8 +135,12 @@ each job runs in a process of it:
 |---|---|
 | `odezva-fdtd-1d` | `fdtd_1d` |
 | `odezva-fdfd-1d` | `fdfd_1d` |
+| `odezva-fdtd-2d` | `fdtd_2d` |
+| `odezva-fdtd-2d-gpu` | `fdtd_2d_gpu` |
+| `odezva-fdtd-3d` | `fdtd_3d` |
+| `odezva-fdtd-3d-gpu` | `fdtd_3d_gpu` |
 
-By default the job service hosts the first two from its own directory, so
+By default the job service hosts all six from its own directory, so
 build the whole workspace (`cargo build --workspace`, or `scripts/dev.sh`)
 and they are found; a missing one is a warning at start. `--solver
 <command>` adds a program, which may be any shell command line, so it can
