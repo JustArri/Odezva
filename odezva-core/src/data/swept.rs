@@ -160,6 +160,7 @@ fn renamed<F>(shape: Shape<F>, from: Axis, to: Axis) -> Shape<F> {
             through,
             fillet,
             chamfer,
+            u,
         } = vertex;
         let at = moved(Point::new(x, y, z), from, to);
         Vertex {
@@ -169,6 +170,7 @@ fn renamed<F>(shape: Shape<F>, from: Axis, to: Axis) -> Shape<F> {
             through: through.map(|through| moved(through, from, to)),
             fillet,
             chamfer,
+            u,
         }
     };
     let vertices = |points: Vec<Vertex<F>>| points.into_iter().map(vertex).collect::<Vec<_>>();

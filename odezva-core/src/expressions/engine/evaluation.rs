@@ -4,7 +4,7 @@ use super::{
 };
 use crate::expressions::{
     CopyIndex, ExpressionId, ParameterId, ParameterReference, Real,
-    ast::{AstNode, Atom},
+    ast::{AstNode, Atom, VarKind},
     engine::{ExpressionErrorKind, ExpressionValue},
     numeric::{checked_binary, checked_function, checked_unary, checked_value},
 };
@@ -363,9 +363,43 @@ impl Engine {
         let Some(variables) = expression.variables.filter(|used| used.copies()) else {
             return self.expression_value(id);
         };
-        Some(match self.eval_at(id, copy, 0) {
+        Some(match self.eval_at(id, copy, None, 0) {
             Ok(value) => {
                 let left = variables.without_copies();
+                if left.is_constant() {
+                    ExpressionValue::Value { value }
+                } else {
+                    ExpressionValue::Varying {
+                        preview: value,
+                        variables: left,
+                    }
+                }
+            }
+            Err(error) => ExpressionValue::Error {
+                error: ExpressionErrorKind::Numerical,
+                message: error.to_string(),
+            },
+        })
+    }
+
+    /// Its value for one copy at a stretch's `$u`: no copy index or `$u`
+    /// left in it.
+    pub fn value_at_u(
+        &self,
+        id: ExpressionId,
+        copy: CopyIndex,
+        u: Real,
+    ) -> Option<ExpressionValue> {
+        let expression = self.expressions.get(&id)?;
+        let Some(variables) = expression.variables.filter(|used| used.copies() || used.u) else {
+            return self.expression_value(id);
+        };
+        Some(match self.eval_at(id, copy, Some(u), 0) {
+            Ok(value) => {
+                let left = VariableDependencies {
+                    u: false,
+                    ..variables.without_copies()
+                };
                 if left.is_constant() {
                     ExpressionValue::Value { value }
                 } else {
@@ -386,6 +420,7 @@ impl Engine {
         &self,
         id: ExpressionId,
         copy: CopyIndex,
+        u: Option<Real>,
         depth: usize,
     ) -> Result<Real, EvaluationError> {
         check_evaluation_depth(depth)?;
@@ -393,7 +428,10 @@ impl Engine {
             .expressions
             .get(&id)
             .ok_or(EvaluationError::InvalidExpression)?;
-        if !expression.variables.is_some_and(|used| used.copies()) {
+        if !expression
+            .variables
+            .is_some_and(|used| used.copies() || (u.is_some() && used.u))
+        {
             return expression
                 .evaluation
                 .clone()
@@ -403,7 +441,7 @@ impl Engine {
             .parsed
             .as_ref()
             .map_err(|_| EvaluationError::InvalidExpression)?;
-        self.eval_node_at(&parsed.ast_root, &parsed.references, copy, depth)
+        self.eval_node_at(&parsed.ast_root, &parsed.references, copy, u, depth)
     }
 
     fn eval_node_at(
@@ -411,16 +449,18 @@ impl Engine {
         node: &AstNode,
         references: &[ParameterReference],
         copy: CopyIndex,
+        u: Option<Real>,
         depth: usize,
     ) -> Result<Real, EvaluationError> {
         check_evaluation_depth(depth)?;
-        let eval = |node| self.eval_node_at(node, references, copy, depth + 1);
+        let eval = |node| self.eval_node_at(node, references, copy, u, depth + 1);
         match node {
             AstNode::Atom(Atom::Const(value)) => Ok(checked_value(*value)?),
             AstNode::Atom(Atom::BuiltinConst(constant)) => Ok(checked_value(constant.value())?),
-            AstNode::Atom(Atom::Var(kind)) => Ok(checked_value(match copy.get(*kind) {
-                Some(index) => index as Real,
-                None => variable(&self.variables, kind),
+            AstNode::Atom(Atom::Var(kind)) => Ok(checked_value(match (copy.get(*kind), kind) {
+                (Some(index), _) => index as Real,
+                (None, VarKind::U) if u.is_some() => u.expect("given"),
+                (None, _) => variable(&self.variables, kind),
             })?),
             AstNode::Atom(Atom::Param { span, .. }) => {
                 let parameter = references
@@ -429,7 +469,7 @@ impl Engine {
                     .and_then(|reference| reference.target)
                     .and_then(|id| self.parameters.get(&id))
                     .ok_or(EvaluationError::InvalidExpression)?;
-                self.eval_at(parameter.expression_id, copy, depth + 1)
+                self.eval_at(parameter.expression_id, copy, u, depth + 1)
             }
             AstNode::UnaryOp { kind, node } => Ok(checked_unary(*kind, eval(node)?)?),
             AstNode::Function { kind, arguments } => {

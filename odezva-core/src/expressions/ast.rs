@@ -271,6 +271,8 @@ pub enum VarKind {
     N,
     /// The copy's state in a masked array.
     M,
+    /// A stretch's parameter, sampled along its range.
+    U,
 }
 
 impl std::fmt::Display for VarKind {
@@ -291,6 +293,7 @@ impl VarKind {
             VarKind::K => "k",
             VarKind::N => "n",
             VarKind::M => "m",
+            VarKind::U => "u",
         }
     }
 }
@@ -312,6 +315,7 @@ impl FromStr for VarKind {
             "k" => Ok(Self::K),
             "n" => Ok(Self::N),
             "m" => Ok(Self::M),
+            "u" => Ok(Self::U),
             _ => Err(UnknownVariable),
         }
     }

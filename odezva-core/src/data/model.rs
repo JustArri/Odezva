@@ -2158,6 +2158,27 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         field_values_at(stored, engine, self.si, self.binding.copy)
     }
 
+    /// [`Self::values`] of a shape, its stretches sampled.
+    fn shape_values(&mut self, id: NodeId, stored: &Shape<ExprField>) -> Shape<ExpressionValue> {
+        let values = self.values(id, stored);
+        let length = (self.si)(Quantity::Length);
+        let engine = &self.definition.expressions;
+        crate::data::stretches::sampled(stored, values, engine, length, self.binding.copy)
+    }
+
+    /// [`Self::values`] of a node kind, the stretches of its shape or
+    /// profile sampled.
+    fn kind_values(
+        &mut self,
+        id: NodeId,
+        stored: &NodeKind<ExprField>,
+    ) -> NodeKind<ExpressionValue> {
+        let values = self.values(id, stored);
+        let length = (self.si)(Quantity::Length);
+        let engine = &self.definition.expressions;
+        crate::data::stretches::sampled_kind(stored, values, engine, length, self.binding.copy)
+    }
+
     /// Walks each copy of copy node `id`, as `walk` does with the copy's
     /// map, inside it.
     fn each_copy<T>(
@@ -2366,7 +2387,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             return;
         };
         let name = nodes.path(id);
-        match self.values(id, node.kind()) {
+        match self.kind_values(id, node.kind()) {
             NodeKind::Sheet {
                 axis,
                 at,
@@ -2617,7 +2638,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         }
         Some(Body::Shape {
             id,
-            shape: Box::new(self.values(id, shape)),
+            shape: Box::new(self.shape_values(id, shape)),
             transform: map.unwrap_or(Affine::IDENTITY),
         })
     }
@@ -2692,7 +2713,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         }
         let NodeKind::Sheet {
             axis, at, profile, ..
-        } = self.values(sheet, inner.kind())
+        } = self.kind_values(sheet, inner.kind())
         else {
             unreachable!("a sheet");
         };

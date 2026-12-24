@@ -56,6 +56,13 @@ pub struct Variables {
     /// The copy indices' previews: copy 0 unless set.
     #[serde(default, skip_serializing_if = "CopyIndex::is_zero")]
     pub copy: CopyIndex,
+    /// A stretch's parameter's preview.
+    #[serde(default, skip_serializing_if = "is_zero_real")]
+    pub u: Real,
+}
+
+fn is_zero_real(value: &Real) -> bool {
+    *value == 0.0
 }
 
 /// Which copy an expression is evaluated for: `$i`, `$j` and `$k` of the

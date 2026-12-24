@@ -6,6 +6,7 @@
 <script lang="ts">
     import { withPlacedLoads } from '$lib/anchors';
     import { shownDevices } from '$lib/hiddenDevices';
+    import { drawn } from '$lib/stretches';
     import { page } from '$app/state';
     import { untrack } from 'svelte';
     import Icon from '@iconify/svelte';
@@ -103,7 +104,7 @@
     let { store }: { store: ProjectStore } = $props();
 
     // Loads where the geometry puts them, less those the views leave out.
-    const details = $derived(shownDevices(withPlacedLoads(store.details!), true));
+    const details = $derived(shownDevices(withPlacedLoads(drawn(store.details!)), true));
     const unit = $derived(lengthUnits[details.units.length]);
     const section = $derived(page.params.section);
     const inGeometry = $derived(section === 'geometry');

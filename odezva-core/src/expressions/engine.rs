@@ -176,6 +176,9 @@ pub struct VariableDependencies {
     /// A masked array's copy state, known as the indices are.
     #[serde(default, skip_serializing_if = "is_false")]
     pub m: bool,
+    /// A stretch's parameter: sampled into points when the model is built.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub u: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -194,6 +197,13 @@ impl VariableDependencies {
         k: false,
         n: false,
         m: false,
+        u: false,
+    };
+
+    /// A stretch's parameter.
+    pub const U: Self = Self {
+        u: true,
+        ..Self::NONE
     };
 
     /// The copy indices.
@@ -253,6 +263,7 @@ impl VariableDependencies {
             k: self.k && !allowed.k,
             n: self.n && !allowed.n,
             m: self.m && !allowed.m,
+            u: self.u && !allowed.u,
         }
     }
 
@@ -285,6 +296,7 @@ impl VariableDependencies {
             (self.k, "$k"),
             (self.n, "$n"),
             (self.m, "$m"),
+            (self.u, "$u"),
         ]
         .into_iter()
         .filter_map(|(used, name)| used.then_some(name))
@@ -302,7 +314,7 @@ impl VariableDependencies {
 
     /// Whether it uses no variable, copy indices included.
     pub fn is_constant(self) -> bool {
-        !self.time && !self.x && !self.y && !self.z && !self.copies()
+        !self.time && !self.x && !self.y && !self.z && !self.copies() && !self.u
     }
 
     pub fn class(self) -> DependencyClass {
@@ -333,6 +345,7 @@ impl VariableDependencies {
         self.k |= other.k;
         self.n |= other.n;
         self.m |= other.m;
+        self.u |= other.u;
     }
 
     fn insert(&mut self, kind: VarKind) {
@@ -346,6 +359,7 @@ impl VariableDependencies {
             VarKind::K => self.k = true,
             VarKind::N => self.n = true,
             VarKind::M => self.m = true,
+            VarKind::U => self.u = true,
         }
     }
 }
@@ -833,6 +847,7 @@ impl Engine {
             VarKind::X => self.variables.x = value,
             VarKind::Y => self.variables.y = value,
             VarKind::Z => self.variables.z = value,
+            VarKind::U => self.variables.u = value,
             VarKind::I | VarKind::J | VarKind::K | VarKind::N | VarKind::M => {
                 if value < 0.0 || value.fract() != 0.0 || value > u32::MAX as Real {
                     return Err(EngineError::NonFiniteVariable(kind));
@@ -1323,6 +1338,7 @@ fn variable(vars: &Variables, kind: &VarKind) -> Real {
         VarKind::X => vars.x,
         VarKind::Y => vars.y,
         VarKind::Z => vars.z,
+        VarKind::U => vars.u,
         kind => vars.copy.get(*kind).expect("a copy index") as Real,
     }
 }

@@ -8,6 +8,7 @@
         viewSwitches
     } from '$lib/state/sharedView.svelte';
     import { shownDevices } from '$lib/hiddenDevices';
+    import { drawn } from '$lib/stretches';
     import { page } from '$app/state';
     import { onMount, untrack } from 'svelte';
     import * as THREE from 'three';
@@ -86,7 +87,7 @@
     let { store }: { store: ProjectStore } = $props();
 
     // Loads where the geometry puts them, less those the views leave out.
-    const details = $derived(shownDevices(withPlacedLoads(store.details!), true));
+    const details = $derived(shownDevices(withPlacedLoads(drawn(store.details!)), true));
     const unit = $derived(lengthUnits[details.units.length]);
     const section = $derived(page.params.section);
     const selected = $derived(selectedId());

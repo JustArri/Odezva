@@ -358,7 +358,11 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   you pan or zoom. The corner shows the pointer's x and z.
 - Shapes are edited in the object's form: the shape type (another type
   keeps the place and size), its fields, and a polygon's points, which
-  *Edit as text* takes pasted as lines or JSON.
+  *Edit as text* takes pasted as lines or JSON. A point's ⋯ menu makes it
+  a [stretch](project/geometry.md): *Stretch in $u* turns it into a
+  straight run in `$u` to the next point, to reshape with formulas, with
+  `$u`'s range and its segments beside; its row's number is marked ∿.
+  The views draw a stretch's points as the editor samples them.
 
 1D projects keep the strip above the editors; objects there take their
 transforms too, and an object moved by a transform is edited in its form.

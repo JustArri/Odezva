@@ -9620,6 +9620,86 @@ mod tests {
     }
 
     #[test]
+    fn stretches_are_sampled_and_anchors_count_entries() {
+        let mut project = project_2d();
+        project
+            .create_parameter("r".into(), String::new(), "2".into())
+            .unwrap();
+        let add = |project: &mut Project, name: &str, points: serde_json::Value| {
+            let shape = serde_json::json!({ "type": "polygon", "points": points });
+            let shape = serde_json::from_value(shape).unwrap();
+            project.create_object(ObjectInput::new(name, VACUUM, shape))
+        };
+        // A half disk: the arc from (r, 0) to (−r, 0) in 4 steps, then a
+        // point below the middle.
+        let half = add(
+            &mut project,
+            "half",
+            serde_json::json!([
+                { "x": "r * cos(PI * $u)", "z": "r * sin(PI * $u)", "u": { "segments": 4 } },
+                { "x": "0", "z": "-1" } ]),
+        )
+        .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let Body::Shape { shape, .. } = &model.geometry[0].body else {
+            panic!("a shape");
+        };
+        let Shape::Polygon { points, .. } = shape.as_ref() else {
+            panic!("a polygon");
+        };
+        let value = |v: &Option<ExpressionValue>| match v {
+            Some(ExpressionValue::Value { value }) => *value,
+            other => panic!("{other:?}"),
+        };
+        let xz: Vec<[f64; 2]> = points.iter().map(|v| [value(&v.x), value(&v.z)]).collect();
+        assert_eq!(xz.len(), 6);
+        let r = xz[0][0];
+        assert!(r > 0.0);
+        assert!(xz[2][0].abs() < 1e-12 * r.max(1.0) && (xz[2][1] - r).abs() < 1e-12);
+        assert!((xz[4][0] + r).abs() < 1e-12 && xz[4][1].abs() < 1e-12);
+        assert!(points.iter().all(|v| v.u.is_none()));
+
+        // Clients get the samples to draw, in project units.
+        let info = project.node(half).unwrap();
+        let Some(Shape::Polygon { points, .. }) = info.sampled else {
+            panic!("sampled: {:?}", info.sampled);
+        };
+        assert_eq!(points.len(), 6);
+        assert_eq!(
+            points[0].x.as_ref().unwrap().value,
+            ExpressionValue::Value { value: 2.0 }
+        );
+
+        // Features count entries: the arc's corner and its end, the sides
+        // between entries, none inside the arc.
+        let anchors = project.anchor_points(half).unwrap();
+        let names: Vec<&str> = anchors.iter().filter_map(|a| a.at.as_deref()).collect();
+        for name in ["corner 0", "corner 0 end", "side 0", "corner 1", "side 1"] {
+            assert!(names.contains(&name), "{name} in {names:?}");
+        }
+        assert!(!names.contains(&"corner 2"), "{names:?}");
+        let end = anchors
+            .iter()
+            .find(|a| a.at.as_deref() == Some("corner 0 end"))
+            .unwrap();
+        assert!((end.point.x.unwrap() + 2.0).abs() < 1e-9, "{end:?}");
+        assert!(end.point.z.unwrap().abs() < 1e-9, "{end:?}");
+
+        // $u only in a stretch, which takes no bevel and 1 to 4096 steps.
+        for points in [
+            serde_json::json!([{ "x": "$u", "z": "0" }, { "x": "1", "z": "0" },
+                { "x": "1", "z": "1" }]),
+            serde_json::json!([{ "x": "$u", "z": "$u", "u": { "segments": 0 } },
+                { "x": "1", "z": "0" }, { "x": "1", "z": "1" }]),
+            serde_json::json!([{ "x": "$u", "z": "$u", "fillet": "0.1", "u": {} },
+                { "x": "1", "z": "0" }, { "x": "1", "z": "1" }]),
+        ] {
+            assert!(add(&mut project, "bad", points).is_err());
+        }
+    }
+
+    #[test]
     fn the_model_lists_objects_in_the_trees_order() {
         let mut project = project_2d();
         let square =

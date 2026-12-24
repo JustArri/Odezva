@@ -127,6 +127,40 @@
     }
 
     /**
+     * Makes point `index` a stretch, a straight run in `$u` from it to the
+     * next point to start from, or a plain point again at where it starts.
+     */
+    function toggleStretch(path: string, infos: VertexExprInfo[], index: number) {
+        const values = valuesOf(infos);
+        const [a, b] = [values[index], values[(index + 1) % values.length]];
+        return editList(path, (points) =>
+            points.map((point, i) => {
+                if (i !== index) return point;
+                if (point.u) {
+                    const plain = { ...point, u: undefined };
+                    return a ? { ...plain, x: fmt(a[0]), z: fmt(a[1]) } : plain;
+                }
+                if (!a || !b) return point;
+                const run = (from: number, to: number) => {
+                    const step = to - from;
+                    if (step === 0) return fmt(from);
+                    if (from === 0) return `${fmt(step)} * $u`;
+                    return `${fmt(from)} ${step < 0 ? '-' : '+'} ${fmt(Math.abs(step))} * $u`;
+                };
+                return { x: run(a[0], b[0]), z: run(a[1], b[1]), u: { segments: 32 } };
+            })
+        );
+    }
+
+    function setSegments(path: string, index: number, segments: number) {
+        return editList(path, (points) =>
+            points.map((point, i) =>
+                i === index && point.u ? { ...point, u: { ...point.u, segments } } : point
+            )
+        );
+    }
+
+    /**
      * Makes the edge into point `index` an arc, through a point a quarter of
      * its length off its middle, or straight again.
      */
@@ -305,17 +339,23 @@
         {@const key = `${path}.${index}`}
         {@const at = `${path === 'points' ? 'points' : path.replace(/\.(\d+)$/, '[$1]')}[${index}]`}
         <div class="grid grid-cols-[2rem_1fr_1fr_2rem_2rem] items-center gap-2">
-            <span class="text-muted text-xs tabular-nums">{index}</span>
+            <span
+                class="text-muted text-xs tabular-nums"
+                title={point.u
+                    ? `Point ${index} is a stretch: its coordinates are formulas in $u`
+                    : undefined}>
+                {index}{point.u ? ' ∿' : ''}
+            </span>
             <ExprInput {unit} info={point.x!} commit={set(`${at}.x`)} />
             <ExprInput {unit} info={point.z!} commit={set(`${at}.z`)} />
             <button
                 type="button"
                 class={[
                     'btn btn-ghost',
-                    point.through || point.fillet || point.chamfer ? '' : 'text-muted'
+                    point.through || point.fillet || point.chamfer || point.u ? '' : 'text-muted'
                 ]}
-                title="Arc and corner of point {index}"
-                aria-label="Arc and corner of point {index}"
+                title="Arc, corner or stretch of point {index}"
+                aria-label="Arc, corner or stretch of point {index}"
                 aria-expanded={open === key}
                 onclick={() => (open = open === key ? null : key)}>
                 <Icon icon={ellipsis} />
@@ -332,7 +372,37 @@
         </div>
         {#if open === key}
             <div class="ml-8 grid grid-cols-2 gap-2 border-l pl-3">
-                {#if closed || index > 0}
+                <label
+                    class="col-span-2 flex items-center gap-2 text-xs"
+                    title="A stretch stands for the points at $u along its range, its coordinates formulas in $u">
+                    <input
+                        type="checkbox"
+                        checked={!!point.u}
+                        onchange={() => toggleStretch(path, infos, index)} />
+                    Stretch in $u
+                </label>
+                {#if point.u}
+                    <ExprInput
+                        label="$u from"
+                        info={or(point.u.from)}
+                        commit={set(`${at}.u.from`)} />
+                    <ExprInput label="$u to" info={or(point.u.to)} commit={set(`${at}.u.to`)} />
+                    <label class="col-span-2 flex items-center gap-2 text-xs">
+                        Segments
+                        <input
+                            type="number"
+                            class="input w-24"
+                            min="1"
+                            max="4096"
+                            value={point.u.segments ?? 32}
+                            onchange={(event) => {
+                                const n = Number(event.currentTarget.value);
+                                if (Number.isInteger(n) && n >= 1 && n <= 4096)
+                                    setSegments(path, index, n);
+                            }} />
+                    </label>
+                {/if}
+                {#if !point.u && (closed || index > 0)}
                     <label class="col-span-2 flex items-center gap-2 text-xs">
                         <input
                             type="checkbox"
@@ -343,7 +413,7 @@
                             : index - 1}
                     </label>
                 {/if}
-                {#if point.through}
+                {#if point.through && !point.u}
                     <ExprInput
                         label="Through {axes.x}"
                         {unit}
@@ -355,7 +425,7 @@
                         info={point.through.z}
                         commit={set(`${at}.through.z`)} />
                 {/if}
-                {#if closed}
+                {#if closed && !point.u}
                     <ExprInput
                         label="Fillet radius"
                         {unit}

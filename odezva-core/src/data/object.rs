@@ -11,7 +11,7 @@ use crate::{
     data::{
         domain::Dimension,
         field::{FieldSet, FieldSpec, Quantity},
-        geometry::{Axis, Point},
+        geometry::{Axis, Point, X, Y, Z},
         material::MaterialId,
         node::{NodeId, NodeInput, NodePatch, NodeRef},
         project::ProjectError,
@@ -311,6 +311,8 @@ pub fn revolve_axes(axis: Axis) -> [Axis; 2] {
 /// point, for the first), as KiCad stores arcs. `fillet` rounds the
 /// polygon's corner here with an arc of that radius, `chamfer` cuts it
 /// that far along both edges; both need straight edges on either side.
+/// With `u` it is a stretch: its coordinates are formulas in `$u`, which
+/// stand for the points at `$u` along its range.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -327,7 +329,42 @@ pub struct Vertex<F> {
     pub fillet: Option<F>,
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub chamfer: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub u: Option<Stretch<F>>,
 }
+
+/// The range a stretch's `$u` runs over, from `from` (0 when absent) to
+/// `to` (1) in `segments` equal steps (32), both ends sampled.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stretch<F> {
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub from: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub to: Option<F>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<u32>,
+}
+
+/// A stretch's samples when it gives no `segments`.
+pub const DEFAULT_SEGMENTS: u32 = 32;
+
+/// The most samples' steps a stretch may take.
+pub const MAX_SEGMENTS: u32 = 4096;
+
+impl<F> Stretch<F> {
+    /// How many steps it takes: one point more than that.
+    pub fn segments(&self) -> u32 {
+        self.segments.unwrap_or(DEFAULT_SEGMENTS)
+    }
+}
+
+pub static STRETCH_X: FieldSpec = X.with_u();
+pub static STRETCH_Y: FieldSpec = Y.with_u();
+pub static STRETCH_Z: FieldSpec = Z.with_u();
+pub static U_FROM: FieldSpec = FieldSpec::constant("from", Quantity::Dimensionless).per_copy();
+pub static U_TO: FieldSpec = FieldSpec::constant("to", Quantity::Dimensionless).per_copy();
 
 impl<F> From<Point<F>> for Vertex<F> {
     fn from(point: Point<F>) -> Self {
@@ -338,6 +375,7 @@ impl<F> From<Point<F>> for Vertex<F> {
             through: None,
             fillet: None,
             chamfer: None,
+            u: None,
         }
     }
 }
@@ -362,13 +400,31 @@ impl<F> Vertex<F> {
         }
     }
 
+    /// The specs of its coordinates: a stretch's may use `$u`.
+    fn coordinate_specs(&self) -> [&'static FieldSpec; 3] {
+        match self.u {
+            Some(_) => [&STRETCH_X, &STRETCH_Y, &STRETCH_Z],
+            None => [&X, &Y, &Z],
+        }
+    }
+
     fn prefixed_fields(&self, prefix: &str) -> Vec<(String, &'static FieldSpec, &F)> {
-        let mut fields: Vec<_> = self
-            .at()
-            .prefixed_fields(prefix)
+        let [sx, sy, sz] = self.coordinate_specs();
+        let mut fields: Vec<_> = [(sx, &self.x), (sy, &self.y), (sz, &self.z)]
             .into_iter()
-            .map(|(path, spec, value)| (path, spec, *value))
+            .filter_map(|(spec, value)| {
+                value
+                    .as_ref()
+                    .map(|value| (format!("{prefix}{}", spec.name), spec, value))
+            })
             .collect();
+        if let Some(stretch) = &self.u {
+            for (spec, value) in [(&U_FROM, &stretch.from), (&U_TO, &stretch.to)] {
+                if let Some(value) = value {
+                    fields.push((format!("{prefix}u.{}", spec.name), spec, value));
+                }
+            }
+        }
         if let Some(through) = &self.through {
             fields.extend(through.prefixed_fields(&format!("{prefix}through.")));
         }
@@ -381,20 +437,19 @@ impl<F> Vertex<F> {
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Vertex<G> {
-        let point = Point {
-            anchor: None,
-            x: self.x,
-            y: self.y,
-            z: self.z,
-        }
-        .map(f);
+        let [sx, sy, sz] = self.coordinate_specs();
         Vertex {
-            x: point.x,
-            y: point.y,
-            z: point.z,
+            x: self.x.map(|value| f(sx, value)),
+            y: self.y.map(|value| f(sy, value)),
+            z: self.z.map(|value| f(sz, value)),
             through: self.through.map(|through| through.map(f)),
             fillet: self.fillet.map(|value| f(&FILLET, value)),
             chamfer: self.chamfer.map(|value| f(&CHAMFER, value)),
+            u: self.u.map(|stretch| Stretch {
+                from: stretch.from.map(|value| f(&U_FROM, value)),
+                to: stretch.to.map(|value| f(&U_TO, value)),
+                segments: stretch.segments,
+            }),
         }
     }
 
@@ -407,6 +462,19 @@ impl<F> Vertex<F> {
         check: &impl Fn(&Point<&F>, &str) -> Result<(), String>,
     ) -> Result<(), ProjectError> {
         let shape = ProjectError::InvalidShape;
+        if let Some(stretch) = &self.u {
+            if self.through.is_some() || self.fillet.is_some() || self.chamfer.is_some() {
+                return Err(shape(format!(
+                    "{what} is a stretch, already a curve: it takes no through, fillet or chamfer"
+                )));
+            }
+            let segments = stretch.segments();
+            if !(1..=MAX_SEGMENTS).contains(&segments) {
+                return Err(shape(format!(
+                    "{what}.u.segments must be 1 to {MAX_SEGMENTS}, not {segments}"
+                )));
+            }
+        }
         if self.fillet.is_some() && self.chamfer.is_some() {
             return Err(shape(format!(
                 "{what} takes a fillet or a chamfer, not both"
@@ -457,10 +525,17 @@ fn check_vertices<F>(
 ) -> Result<(), ProjectError> {
     let least = if path { 2 } else { 3 };
     let what = if path { "a path" } else { "a polygon" };
-    if points.len() < least {
+    // A stretch stands for its samples.
+    let count = |points: &[Vertex<F>]| -> usize {
+        points
+            .iter()
+            .map(|v| v.u.as_ref().map_or(1, |s| s.segments() as usize + 1))
+            .sum()
+    };
+    if count(points) < least {
         return Err(ProjectError::InvalidShape(format!(
             "{what} needs at least {least} points, not {}",
-            points.len()
+            count(points)
         )));
     }
     for (index, point) in points.iter().enumerate() {
@@ -472,10 +547,10 @@ fn check_vertices<F>(
         ));
     }
     for (h, hole) in holes.iter().enumerate() {
-        if hole.len() < 3 {
+        if count(hole) < 3 {
             return Err(ProjectError::InvalidShape(format!(
                 "holes[{h}] needs at least 3 points, not {}",
-                hole.len()
+                count(hole)
             )));
         }
         for (index, point) in hole.iter().enumerate() {
