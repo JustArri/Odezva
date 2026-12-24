@@ -57,6 +57,17 @@ pub enum Shape<F> {
         #[serde(default, skip_serializing_if = "PathEnds::is_round")]
         ends: PathEnds,
     },
+    /// 3D: the points within `radius` of the line through its points, at
+    /// least two: a thick wire, a rod or a pipe. Its edges may be arcs
+    /// ([`Vertex::through`]); a point's fillet rounds the line's corner
+    /// there, a bend radius. A line whose last point is its first is a
+    /// ring, which takes no `flat` ends.
+    Tube {
+        points: Vec<Vertex<F>>,
+        radius: F,
+        #[serde(default, skip_serializing_if = "PathEnds::is_round")]
+        ends: PathEnds,
+    },
     Circle {
         center: Point<F>,
         radius: F,
@@ -148,6 +159,30 @@ pub enum Shape<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         end_angle: Option<F>,
     },
+    /// 3D: the solid ruled between `sections` across `axis`, at rising
+    /// heights, each point of one running straight to the matching point
+    /// of the next; turned by `twist` about the line along `axis` through
+    /// `origin`, from none at the first section to all of it at the last.
+    /// The model makes it of a loft node's sheets: no object takes it.
+    Loft {
+        axis: Axis,
+        sections: Vec<LoftSection<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        twist: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+    },
+}
+
+/// A loft's profile at height `at` along its axis: a plane shape whose
+/// points give the plane's two other axes, as an extrusion's profile.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoftSection<F> {
+    pub at: F,
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
+    pub profile: Shape<F>,
 }
 
 /// Edges of a box rounded (`fillet`, a radius) or cut (`chamfer`, how far
@@ -453,11 +488,12 @@ impl<F> Vertex<F> {
     }
 
     /// Checks the point and its arc's point with `check`, and that it does
-    /// not both round and cut its corner, nor bevel a path's.
+    /// not both round and cut its corner, nor bevel a path's, nor cut a
+    /// tube's.
     pub(crate) fn check(
         &self,
         what: &str,
-        path: bool,
+        kind: Points,
         check: &impl Fn(&Point<&F>, &str) -> Result<(), String>,
     ) -> Result<(), ProjectError> {
         let shape = ProjectError::InvalidShape;
@@ -479,9 +515,14 @@ impl<F> Vertex<F> {
                 "{what} takes a fillet or a chamfer, not both"
             )));
         }
-        if path && (self.fillet.is_some() || self.chamfer.is_some()) {
+        if kind == Points::Path && (self.fillet.is_some() || self.chamfer.is_some()) {
             return Err(shape(format!(
                 "{what}: a path's bends are round and take no fillet or chamfer"
+            )));
+        }
+        if kind == Points::Tube && self.chamfer.is_some() {
+            return Err(shape(format!(
+                "{what}: a tube's bends take a fillet, a bend radius, and no chamfer"
             )));
         }
         check(&self.at(), what).map_err(ProjectError::DimensionMismatch)?;
@@ -515,15 +556,30 @@ impl PathEnds {
     }
 }
 
-/// Checks a polygon's or a path's points with `check`: at least `least`.
+/// What a list of points outlines, which says what its points take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Points {
+    Polygon,
+    Path,
+    Tube,
+    Wire,
+}
+
+/// Checks a polygon's, a path's or a tube's points with `check`: at least
+/// three for a polygon, two for a line.
 fn check_vertices<F>(
     points: &[Vertex<F>],
     holes: &[Vec<Vertex<F>>],
-    path: bool,
+    kind: Points,
     check: &impl Fn(&Point<&F>, &str) -> Result<(), String>,
 ) -> Result<(), ProjectError> {
+    let path = kind != Points::Polygon;
     let least = if path { 2 } else { 3 };
-    let what = if path { "a path" } else { "a polygon" };
+    let what = match kind {
+        Points::Polygon => "a polygon",
+        Points::Tube => "a tube",
+        _ => "a path",
+    };
     // A stretch stands for its samples.
     let count = |points: &[Vertex<F>]| -> usize { points.iter().map(Vertex::samples).sum() };
     if count(points) < least {
@@ -533,12 +589,12 @@ fn check_vertices<F>(
         )));
     }
     for (index, point) in points.iter().enumerate() {
-        point.check(&format!("points[{index}]"), path, check)?;
+        point.check(&format!("points[{index}]"), kind, check)?;
     }
     if path && points[0].through.is_some() {
-        return Err(ProjectError::InvalidShape(
-            "points[0].through: no edge comes into a path's first point".into(),
-        ));
+        return Err(ProjectError::InvalidShape(format!(
+            "points[0].through: no edge comes into {what}'s first point"
+        )));
     }
     for (h, hole) in holes.iter().enumerate() {
         if count(hole) < 3 {
@@ -548,7 +604,7 @@ fn check_vertices<F>(
             )));
         }
         for (index, point) in hole.iter().enumerate() {
-            point.check(&format!("holes[{h}][{index}]"), false, check)?;
+            point.check(&format!("holes[{h}][{index}]"), Points::Polygon, check)?;
         }
     }
     Ok(())
@@ -610,6 +666,8 @@ pub static WIDTH: FieldSpec = FieldSpec::constant("width", Quantity::Length)
     .positive()
     .per_copy();
 pub static TAPER: FieldSpec = FieldSpec::constant("taper", Quantity::Angle).per_copy();
+pub static TWIST: FieldSpec = FieldSpec::constant("twist", Quantity::Angle).per_copy();
+pub static AT: FieldSpec = FieldSpec::constant("at", Quantity::Length).per_copy();
 pub static CONE_RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length)
     .non_negative()
     .per_copy();
@@ -628,6 +686,7 @@ pub enum ShapeKind {
     Box,
     Polygon,
     Path,
+    Tube,
     Circle,
     Ellipse,
     Ring,
@@ -638,6 +697,7 @@ pub enum ShapeKind {
     Cone,
     Torus,
     Revolve,
+    Loft,
 }
 
 impl ShapeKind {
@@ -646,6 +706,7 @@ impl ShapeKind {
             ShapeKind::Box => "box",
             ShapeKind::Polygon => "polygon",
             ShapeKind::Path => "path",
+            ShapeKind::Tube => "tube",
             ShapeKind::Circle => "circle",
             ShapeKind::Ellipse => "ellipse",
             ShapeKind::Ring => "ring",
@@ -656,6 +717,7 @@ impl ShapeKind {
             ShapeKind::Cone => "cone",
             ShapeKind::Torus => "torus",
             ShapeKind::Revolve => "revolve",
+            ShapeKind::Loft => "loft",
         }
     }
 
@@ -665,12 +727,14 @@ impl ShapeKind {
         matches!(
             self,
             ShapeKind::Sphere
+                | ShapeKind::Tube
                 | ShapeKind::Ellipsoid
                 | ShapeKind::Cylinder
                 | ShapeKind::Extrusion
                 | ShapeKind::Cone
                 | ShapeKind::Torus
                 | ShapeKind::Revolve
+                | ShapeKind::Loft
         )
     }
 }
@@ -718,6 +782,12 @@ impl<F> FieldSet<F> for Shape<F> {
                     fields.extend(point.prefixed_fields(&format!("points[{index}].")));
                 }
                 fields.push(("width".to_owned(), &WIDTH, width));
+            }
+            Shape::Tube { points, radius, .. } => {
+                for (index, point) in points.iter().enumerate() {
+                    fields.extend(point.prefixed_fields(&format!("points[{index}].")));
+                }
+                fields.push(("radius".to_owned(), &RADIUS, radius));
             }
             Shape::Circle { center, radius } => {
                 fields.extend(center.prefixed_fields("center."));
@@ -813,6 +883,25 @@ impl<F> FieldSet<F> for Shape<F> {
                         .map(|(path, spec, value)| (format!("profile.{path}"), spec, value)),
                 );
             }
+            Shape::Loft {
+                sections,
+                twist,
+                origin,
+                ..
+            } => {
+                for (k, section) in sections.iter().enumerate() {
+                    fields.push((format!("sections[{k}].at"), &AT, &section.at));
+                    fields.extend(section.profile.fields().into_iter().map(
+                        |(path, spec, value)| {
+                            (format!("sections[{k}].profile.{path}"), spec, value)
+                        },
+                    ));
+                }
+                optional(&mut fields, &TWIST, twist);
+                if let Some(origin) = origin {
+                    fields.extend(origin.prefixed_fields("origin."));
+                }
+            }
         }
         fields
     }
@@ -845,6 +934,15 @@ impl<F> FieldSet<F> for Shape<F> {
             } => Shape::Path {
                 points: points.into_iter().map(|point| point.map(f)).collect(),
                 width: f(&WIDTH, width),
+                ends,
+            },
+            Shape::Tube {
+                points,
+                radius,
+                ends,
+            } => Shape::Tube {
+                points: points.into_iter().map(|point| point.map(f)).collect(),
+                radius: f(&RADIUS, radius),
                 ends,
             },
             Shape::Circle { center, radius } => Shape::Circle {
@@ -936,6 +1034,23 @@ impl<F> FieldSet<F> for Shape<F> {
                 start_angle: start_angle.map(|value| f(&START_ANGLE, value)),
                 end_angle: end_angle.map(|value| f(&END_ANGLE, value)),
             },
+            Shape::Loft {
+                axis,
+                sections,
+                twist,
+                origin,
+            } => Shape::Loft {
+                axis,
+                sections: sections
+                    .into_iter()
+                    .map(|section| LoftSection {
+                        at: f(&AT, section.at),
+                        profile: section.profile.map(f),
+                    })
+                    .collect(),
+                twist: twist.map(|value| f(&TWIST, value)),
+                origin: origin.map(|origin| origin.map(f)),
+            },
         }
     }
 }
@@ -954,6 +1069,7 @@ impl<F> Shape<F> {
             Shape::Box { .. } => ShapeKind::Box,
             Shape::Polygon { .. } => ShapeKind::Polygon,
             Shape::Path { .. } => ShapeKind::Path,
+            Shape::Tube { .. } => ShapeKind::Tube,
             Shape::Circle { .. } => ShapeKind::Circle,
             Shape::Ellipse { .. } => ShapeKind::Ellipse,
             Shape::Ring { .. } => ShapeKind::Ring,
@@ -964,6 +1080,7 @@ impl<F> Shape<F> {
             Shape::Cone { .. } => ShapeKind::Cone,
             Shape::Torus { .. } => ShapeKind::Torus,
             Shape::Revolve { .. } => ShapeKind::Revolve,
+            Shape::Loft { .. } => ShapeKind::Loft,
         }
     }
 
@@ -1006,13 +1123,20 @@ impl<F> Shape<F> {
                 check_bevels(bevels, dimension)
             }
             Shape::Polygon { points, holes } => {
-                check_vertices(points, holes, false, &|point, what| {
+                check_vertices(points, holes, Points::Polygon, &|point, what| {
                     point.check_plain_axes(dimension, what)
                 })
             }
-            Shape::Path { points, .. } => check_vertices(points, &[], true, &|point, what| {
-                point.check_plain_axes(dimension, what)
-            }),
+            Shape::Path { points, .. } => {
+                check_vertices(points, &[], Points::Path, &|point, what| {
+                    point.check_plain_axes(dimension, what)
+                })
+            }
+            Shape::Tube { points, .. } => {
+                check_vertices(points, &[], Points::Tube, &|point, what| {
+                    point.check_plain_axes(dimension, what)
+                })
+            }
             Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => center
                 .check_plain_axes(dimension, "center")
                 .map_err(mismatch),
@@ -1079,6 +1203,11 @@ impl<F> Shape<F> {
                 }
                 profile.check_profile_axes(revolve_axes(*axis), "a profile about", *axis)
             }
+            Shape::Loft { axis, sections, .. } => sections.iter().try_for_each(|section| {
+                section
+                    .profile
+                    .check_profile_axes(profile_axes(*axis), "a profile along", *axis)
+            }),
         }
     }
 
@@ -1136,12 +1265,15 @@ impl<F> Shape<F> {
                 return check_bevels(&bevels, Dimension::Two);
             }
             Shape::Polygon { points, holes } => {
-                return check_vertices(points, holes, false, &|p: &Point<&F>, what: &str| {
-                    point(p, what)
-                });
+                return check_vertices(
+                    points,
+                    holes,
+                    Points::Polygon,
+                    &|p: &Point<&F>, what: &str| point(p, what),
+                );
             }
             Shape::Path { points, .. } => {
-                return check_vertices(points, &[], true, &|p: &Point<&F>, what: &str| {
+                return check_vertices(points, &[], Points::Path, &|p: &Point<&F>, what: &str| {
                     point(p, what)
                 });
             }
@@ -1162,12 +1294,14 @@ impl<F> Shape<F> {
                 point(&borrowed(center), "center")
             }
             Shape::Sphere { .. }
+            | Shape::Tube { .. }
             | Shape::Ellipsoid { .. }
             | Shape::Cylinder { .. }
             | Shape::Extrusion { .. }
             | Shape::Cone { .. }
             | Shape::Torus { .. }
-            | Shape::Revolve { .. } => Ok(()),
+            | Shape::Revolve { .. }
+            | Shape::Loft { .. } => Ok(()),
         };
         result.map_err(ProjectError::DimensionMismatch)
     }

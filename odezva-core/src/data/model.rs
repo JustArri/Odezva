@@ -35,7 +35,7 @@ use crate::{
             DRIVE_AMPLITUDE, DRIVE_DELAY, DRIVE_PHASE, Disabled, Drive, SetupId, SolverSetup,
             Switchable,
         },
-        shapes::{Outline, ShapeError, constant_shape},
+        shapes::{Outline, ShapeError, Solid, constant_shape},
         signal::{SignalId, SignalKind, Signals},
         touchstone_block::BlockFit,
         transform::{Affine, constant_transform},
@@ -826,6 +826,9 @@ pub enum IssueCode {
     /// A warning: a shell whose wall is as thick as its child, which it
     /// fills whole.
     ThickWall,
+    /// A warning: a tube whose line comes back within twice its radius of
+    /// itself, so that its parts overlap.
+    TubeCrossing,
     /// A point that cannot be placed: its anchor names a feature the shape
     /// does not have, a transform turns a box or a port's face off the
     /// axes, or a gap's faces do not face each other.
@@ -1418,6 +1421,20 @@ impl Model {
                     continue;
                 }
                 match Outline::new(&shape, dimension) {
+                    Ok(Outline::Solid {
+                        solid: Solid::Tube(tube),
+                        ..
+                    }) if tube.line.crosses_itself(tube.radius) => {
+                        geometry_warnings.push(ModelIssue {
+                            target,
+                            field: Some("radius".into()),
+                            code: IssueCode::TubeCrossing,
+                            message: format!(
+                                "tube '{name}' comes within its girth of itself, where it is the \
+                                 union of the parts that overlap"
+                            ),
+                        });
+                    }
                     Ok(_) => {}
                     Err(ShapeError::Empty { axis, start, end }) => {
                         issues.push(ModelIssue {
@@ -2872,6 +2889,185 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         })
     }
 
+    /// The sheets in `parent`, a loft or a copy node in one, in order,
+    /// each copy of a copy node with its values: each sheet's id, its map
+    /// in the loft's frame (`None` while a field has no value) and its
+    /// values. Anything else in it is an issue.
+    fn loft_sheets(
+        &mut self,
+        loft: NodeId,
+        parent: NodeId,
+        map: Option<Affine>,
+    ) -> Vec<(NodeId, Option<Affine>, NodeKind<ExpressionValue>)> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let mut sheets = Vec::new();
+        for (id, map) in self.children(Some(parent), map) {
+            let node = nodes.get(id).expect("listed");
+            match node.kind() {
+                NodeKind::Sheet { .. } => {
+                    let values = self.kind_values(id, node.kind());
+                    sheets.push((id, map, values));
+                }
+                kind if kind.copies() => {
+                    let copies = self.each_copy(id, map, |me, map| me.loft_sheets(loft, id, map));
+                    sheets.extend(copies.into_iter().flatten());
+                }
+                kind => self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id: loft },
+                    field: None,
+                    code: IssueCode::InvalidShape,
+                    message: format!(
+                        "loft '{}' holds sheets, and copy nodes of them; '{}' is neither \
+                         ({})",
+                        nodes.path(loft),
+                        nodes.path(id),
+                        kind.name()
+                    ),
+                }),
+            }
+        }
+        sheets
+    }
+
+    /// Loft `id` where `map` puts it: the solid ruled between its sheets.
+    /// None, with an issue, where they don't make one.
+    fn lofted(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let node = nodes.get(id).expect("listed");
+        let path = nodes.path(id);
+        let issues_before = self.issues.len();
+        let sheets = self.loft_sheets(id, id, Some(Affine::IDENTITY));
+        if self.issues.len() > issues_before {
+            return None;
+        }
+        let invalid = |target: NodeId, message: String| ModelIssue {
+            target: IssueTarget::Node { id: target },
+            field: None,
+            code: IssueCode::InvalidShape,
+            message,
+        };
+        if sheets.len() < 2 {
+            self.issues.push(invalid(
+                id,
+                format!(
+                    "loft '{path}' needs two sheets at least, its profiles; it has {}",
+                    sheets.len()
+                ),
+            ));
+            return None;
+        }
+        let mut sections = Vec::new();
+        let mut axis = None;
+        let mut warned = std::collections::BTreeSet::new();
+        for (sheet, place, values) in sheets {
+            let inner = nodes.get(sheet).expect("listed");
+            let sheet_path = nodes.path(sheet);
+            if !inner.transform().is_identity() {
+                self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id: sheet },
+                    field: Some("transform".into()),
+                    code: IssueCode::InvalidShape,
+                    message: format!(
+                        "sheet '{sheet_path}' is a profile of loft '{path}' and takes no \
+                         transform: give it to the loft"
+                    ),
+                });
+                return None;
+            }
+            let NodeKind::Sheet {
+                axis: own,
+                at,
+                profile,
+                material,
+                thickness,
+            } = values
+            else {
+                unreachable!("a sheet");
+            };
+            if warned.insert(sheet) {
+                for (given, field) in [
+                    (material.is_some(), "material"),
+                    (thickness.is_some(), "thickness"),
+                ] {
+                    if given {
+                        self.warnings.push(ModelIssue {
+                            target: IssueTarget::Node { id: sheet },
+                            field: Some(field.into()),
+                            code: IssueCode::UnusedMaterial,
+                            message: format!(
+                                "sheet '{sheet_path}' is a profile of loft '{path}'; its {field} \
+                                 is not used"
+                            ),
+                        });
+                    }
+                }
+            }
+            let axis = *axis.get_or_insert(own);
+            if own != axis {
+                self.issues.push(invalid(
+                    id,
+                    format!(
+                        "loft '{path}': its sheets must lie across one axis; '{sheet_path}' lies \
+                         across {}, the first across {}",
+                        own.name(),
+                        axis.name()
+                    ),
+                ));
+                return None;
+            }
+            // A copy may move its sheet along the axis, nothing more.
+            let mut at = at;
+            if let Some(place) = place {
+                let turned = (0..3).any(|i| {
+                    (0..3).any(|j| {
+                        (place.matrix[i][j] - if i == j { 1.0 } else { 0.0 }).abs() > 1e-12
+                    })
+                });
+                let aside = Axis::ALL
+                    .into_iter()
+                    .filter(|&other| other != axis)
+                    .any(|other| place.offset[other.index()] != 0.0);
+                if turned || aside {
+                    self.issues.push(invalid(
+                        id,
+                        format!(
+                            "loft '{path}': a copy of sheet '{sheet_path}' turns or moves off \
+                             its plane; copies of a loft's sheets may only move along its axis"
+                        ),
+                    ));
+                    return None;
+                }
+                let shift = place.offset[axis.index()];
+                at = crate::data::swept::combine(
+                    &at,
+                    &ExpressionValue::Value { value: shift },
+                    |a, b| a + b,
+                );
+            } else {
+                at = ExpressionValue::Unevaluated;
+            }
+            sections.push(crate::data::object::LoftSection { at, profile });
+        }
+        let NodeKind::Loft { twist, origin, .. } = self.values(id, node.kind()) else {
+            unreachable!("a loft");
+        };
+        if map.is_none() {
+            self.unplaced.insert(id);
+        }
+        Some(Body::Shape {
+            id,
+            shape: Box::new(Shape::Loft {
+                axis: axis.expect("two sheets at least"),
+                sections,
+                twist,
+                origin,
+            }),
+            transform: map.unwrap_or(Affine::IDENTITY),
+        })
+    }
+
     /// The model's objects among the children of `parent` and inside its
     /// groups.
     fn top(&mut self, parent: Option<NodeId>, outer: Option<Affine>) -> Vec<ModelObject> {
@@ -2889,6 +3085,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 NodeKind::Extrude { .. } | NodeKind::Revolve { .. } => self.swept(id, map),
+                NodeKind::Loft { .. } => self.lofted(id, map),
                 NodeKind::Offset { .. } | NodeKind::Shell { .. } => self.wrapped(id, map),
                 NodeKind::Sheet { .. } | NodeKind::Wire { .. } => {
                     self.conductor(id, map);
@@ -3318,6 +3515,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 NodeKind::Extrude { .. } | NodeKind::Revolve { .. } => self.swept(id, map),
+                NodeKind::Loft { .. } => self.lofted(id, map),
                 NodeKind::Offset { .. } | NodeKind::Shell { .. } => self.wrapped(id, map),
                 _ => {
                     let operands: Vec<Body> = self

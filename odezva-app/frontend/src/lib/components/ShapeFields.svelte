@@ -89,9 +89,31 @@
         info?.value.kind === 'value' ? info.value.value : null;
     const fmt = (v: number) => String(Number(v.toPrecision(6)));
 
+    /** The coordinates of a point list's points: x, y and z for a tube's. */
+    const keys = $derived<('x' | 'y' | 'z')[]>(
+        shape.type === 'tube' ? ['x', 'y', 'z'] : ['x', 'z']
+    );
+    const keyLabel = (key: 'x' | 'y' | 'z') => (key === 'x' ? axes.x : key === 'z' ? axes.z : 'y');
+    /** Point fields from values in the order of `keys`. */
+    const fields = (values: number[] | string[]) =>
+        Object.fromEntries(
+            keys.map((key, i) => [key, typeof values[i] === 'number' ? fmt(values[i]) : values[i]])
+        ) as VertexString;
+
+    /** Whether a tube's points close into a ring, whose first point is a corner. */
+    const ring = (infos: VertexExprInfo[]) => {
+        const [first, last] = [infos[0], infos[infos.length - 1]];
+        return (
+            infos.length >= 3 &&
+            !first.u &&
+            !last.u &&
+            keys.every((key) => first[key]?.expression === last[key]?.expression)
+        );
+    };
+
     /** A point list of the source: `points`, or `holes.h`. */
     function listAt(copy: ShapeString, path: string): VertexString[] | null {
-        if (copy.type !== 'polygon' && copy.type !== 'path') return null;
+        if (copy.type !== 'polygon' && copy.type !== 'path' && copy.type !== 'tube') return null;
         if (path === 'points') return copy.points;
         return copy.type === 'polygon' ? (copy.holes?.[Number(path.split('.')[1])] ?? null) : null;
     }
@@ -107,7 +129,8 @@
 
     /** The sampled points of the point list at `path`: `points`, or `holes.h`. */
     function samplesAt(path: string): VertexExprInfo[] | null {
-        if (sampled?.type !== 'polygon' && sampled?.type !== 'path') return null;
+        if (sampled?.type !== 'polygon' && sampled?.type !== 'path' && sampled?.type !== 'tube')
+            return null;
         if (path === 'points') return sampled.points;
         return sampled.type === 'polygon'
             ? (sampled.holes?.[Number(path.split('.')[1])] ?? null)
@@ -121,8 +144,8 @@
     /** Values of a point list, `null` where one is missing. */
     const valuesOf = (infos: VertexExprInfo[]) =>
         infos.map((v) => {
-            const [x, z] = [num(v.x), num(v.z)];
-            return x == null || z == null ? null : ([x, z] as [number, number]);
+            const values = keys.map((key) => num(v[key]));
+            return values.some((value) => value == null) ? null : (values as number[]);
         });
 
     function addPoint(path: string, infos: VertexExprInfo[], closed: boolean) {
@@ -133,10 +156,10 @@
             values[0]
         ];
         // A polygon's new point splits its closing edge; a path goes on as far again.
-        let at: [number, number] = [0, 0];
-        if (closed && first && last) at = [(first[0] + last[0]) / 2, (first[1] + last[1]) / 2];
-        else if (!closed && last && before) at = [2 * last[0] - before[0], 2 * last[1] - before[1]];
-        return editList(path, (points) => [...points, { x: fmt(at[0]), z: fmt(at[1]) }]);
+        let at = keys.map(() => 0);
+        if (closed && first && last) at = first.map((v, i) => (v + last[i]) / 2);
+        else if (!closed && last && before) at = last.map((v, i) => 2 * v - before[i]);
+        return editList(path, (points) => [...points, fields(at)]);
     }
 
     function removePoint(path: string, index: number) {
@@ -155,12 +178,11 @@
                 if (i !== index) return point;
                 if (point.u) {
                     const plain = { ...point, u: undefined };
-                    return a ? { ...plain, x: fmt(a[0]), z: fmt(a[1]) } : plain;
+                    return a ? { ...plain, ...fields(a) } : plain;
                 }
                 if (!a || !b) return point;
                 return {
-                    x: linearInU(a[0], b[0]),
-                    z: linearInU(a[1], b[1]),
+                    ...fields(a.map((v, i) => linearInU(v, b[i]))),
                     u: { segments: 32 }
                 };
             })
@@ -187,11 +209,14 @@
                 if (i !== index) return point;
                 if (point.through) return { ...point, through: undefined };
                 if (!a || !b) return point;
-                const [dx, dz] = [b[0] - a[0], b[1] - a[1]];
-                const through = {
-                    x: fmt((a[0] + b[0]) / 2 + dz / 4),
-                    z: fmt((a[1] + b[1]) / 2 - dx / 4)
-                };
+                const d = b.map((v, i) => v - a[i]);
+                // Off the middle across the edge: in the plane, or in 3D
+                // across it and z (x for an edge along z).
+                let off = d.length === 2 ? [d[1], -d[0]] : [d[1], -d[0], 0];
+                if (d.length === 3 && Math.hypot(off[0], off[1]) <= 1e-9 * Math.hypot(...d))
+                    off = [0, d[2], -d[1]];
+                const scale = Math.hypot(...d) / Math.hypot(...off) / 4;
+                const through = fields(a.map((v, i) => (v + b[i]) / 2 + off[i] * scale));
                 return { ...point, through };
             })
         );
@@ -322,13 +347,22 @@
             A trace of the width along its points; an arc point makes the stretch into a point an
             arc through it. Bends are round.
         </p>
-    {:else if shape.type === 'cylinder'}
-        <p>Leave the inner radius empty for a solid cylinder.</p>
-    {:else if shape.type === 'cone'}
+    {:else if shape.type === 'cylinder' || shape.type === 'cone'}
+        <p>For a pipe, wrap it in a shell open at its start and end.</p>
+    {:else if shape.type === 'tube'}
         <p>
-            Leave the inner radii empty for a solid cone; an empty inner end radius keeps the wall
-            as thick as at the start.
+            Every point within the radius of the line through its points, as a thick wire, a rod or
+            a pipe. A line whose last point is its first is a ring.
         </p>
+        <ul>
+            <li>
+                Under <Icon icon={ellipsis} class="inline" />, an arc point makes the edge into a
+                point an arc through it, a bend radius rounds the line's corner, and a stretch makes
+                a helix one point.
+            </li>
+            <li>Corners without a bend radius are round on the outside.</li>
+            <li>An offset or a shell of a tube changes its radius.</li>
+        </ul>
     {:else if shape.type === 'torus'}
         <p>The radius runs from the center to the middle of the tube, around the axis.</p>
     {/if}
@@ -343,17 +377,23 @@
 {/snippet}
 
 {#snippet pointList(infos: VertexExprInfo[], path: string, closed: boolean)}
-    <div class="text-muted grid grid-cols-[2rem_1fr_1fr_2rem_2rem] gap-2 text-xs">
+    {@const columns =
+        keys.length === 3
+            ? 'grid grid-cols-[2rem_1fr_1fr_1fr_2rem_2rem] gap-2'
+            : 'grid grid-cols-[2rem_1fr_1fr_2rem_2rem] gap-2'}
+    {@const bends = shape.type === 'tube'}
+    <div class={['text-muted text-xs', columns]}>
         <span>#</span>
-        <span>{axes.x} ({unit})</span>
-        <span>{axes.z} ({unit})</span>
+        {#each keys as key (key)}
+            <span>{keyLabel(key)} ({unit})</span>
+        {/each}
         <span></span>
         <span></span>
     </div>
     {#each infos as point, index (index)}
         {@const key = `${path}.${index}`}
         {@const at = `${path === 'points' ? 'points' : path.replace(/\.(\d+)$/, '[$1]')}[${index}]`}
-        <div class="grid grid-cols-[2rem_1fr_1fr_2rem_2rem] items-center gap-2">
+        <div class={['items-center', columns]}>
             <span
                 class="text-muted text-xs tabular-nums"
                 title={point.u
@@ -361,16 +401,17 @@
                     : undefined}>
                 {index}{point.u ? ' ∿' : ''}
             </span>
-            <ExprInput {unit} info={point.x!} commit={set(`${at}.x`)} />
-            <ExprInput {unit} info={point.z!} commit={set(`${at}.z`)} />
+            {#each keys as key (key)}
+                <ExprInput {unit} info={point[key]!} commit={set(`${at}.${key}`)} />
+            {/each}
             <button
                 type="button"
                 class={[
                     'btn btn-ghost',
                     point.through || point.fillet || point.chamfer || point.u ? '' : 'text-muted'
                 ]}
-                title="Arc, corner or stretch of point {index}"
-                aria-label="Arc, corner or stretch of point {index}"
+                title="{bends ? 'Arc, bend' : 'Arc, corner'} or stretch of point {index}"
+                aria-label="{bends ? 'Arc, bend' : 'Arc, corner'} or stretch of point {index}"
                 aria-expanded={open === key}
                 onclick={() => (open = open === key ? null : key)}>
                 <Icon icon={ellipsis} />
@@ -429,16 +470,20 @@
                     </label>
                 {/if}
                 {#if point.through && !point.u}
+                    {#each keys as key (key)}
+                        <ExprInput
+                            label="Through {keyLabel(key)}"
+                            {unit}
+                            info={point.through[key]!}
+                            commit={set(`${at}.through.${key}`)} />
+                    {/each}
+                {/if}
+                {#if bends && !point.u && (index > 0 ? index < infos.length - 1 : ring(infos))}
                     <ExprInput
-                        label="Through {axes.x}"
+                        label="Bend radius"
                         {unit}
-                        info={point.through.x}
-                        commit={set(`${at}.through.x`)} />
-                    <ExprInput
-                        label="Through {axes.z}"
-                        {unit}
-                        info={point.through.z}
-                        commit={set(`${at}.through.z`)} />
+                        info={or(point.fillet)}
+                        commit={set(`${at}.fillet`)} />
                 {/if}
                 {#if closed && !point.u}
                     <ExprInput
@@ -593,6 +638,27 @@
                     <Icon icon={plus} /> Add bevel
                 </button>
             </div>
+        </div>
+    {:else if shape.type === 'tube'}
+        <div class="grid grid-cols-2 gap-3">
+            <ExprInput label="Radius" {unit} info={shape.radius} commit={set('radius')} />
+            <label class="flex flex-col gap-1">
+                <span class="label">Ends</span>
+                <select
+                    class="control"
+                    value={shape.ends ?? 'round'}
+                    onchange={(event) => {
+                        if (source.type !== 'tube') return;
+                        const ends = event.currentTarget.value as 'round' | 'flat';
+                        return commit({ ...source, ends: ends === 'round' ? undefined : ends });
+                    }}>
+                    <option value="round">Round</option>
+                    <option value="flat">Flat</option>
+                </select>
+            </label>
+        </div>
+        <div class="grid gap-1">
+            {@render pointList(shape.points, 'points', false)}
         </div>
     {:else if shape.type === 'polygon' || shape.type === 'path'}
         {#if shape.type === 'path'}

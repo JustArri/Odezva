@@ -16,7 +16,7 @@ import { holderWorld3, isCopying, planeMap, worldCopies } from '$lib/copies';
 import { outline, outlineBounds, placed, type Bounds } from '$lib/shapes';
 import { isConductor, type ConductorInfo } from '$lib/conductors';
 import { isMesh, type MeshInfo } from '$lib/meshes';
-import { isSweep, sweptObject } from '$lib/swept';
+import { isSweep, loftObject, sweptObject, type LoftInfo } from '$lib/swept';
 
 export type Row =
     | { kind: HolderInfo['kind']; item: HolderInfo; depth: number; size: number }
@@ -84,9 +84,10 @@ export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[]
                 kind: child.kind,
                 item: child,
                 depth,
-                size: isSweep(child)
-                    ? children(details, child.id).length
-                    : inside.objects.length + inside.holders.length
+                size:
+                    isSweep(child) || child.kind === 'loft'
+                        ? children(details, child.id).length
+                        : inside.objects.length + inside.holders.length
             });
             if (!isCollapsed(collapsed, child)) visit(child.id, depth + 1);
         }
@@ -123,7 +124,7 @@ export type Body =
     | { kind: 'boolean'; node: HolderInfo; operation: Operation; operands: Body[] };
 
 /** A body the model fills, under the object or boolean that fills it. */
-export type Drawn = { node: ObjectInfo | BooleanInfo | WrapInfo; body: Body };
+export type Drawn = { node: ObjectInfo | BooleanInfo | WrapInfo | LoftInfo; body: Body };
 
 /** The copies masked arrays leave out, by array id: their indices as JSON. */
 function absentCopies(details: ProjectDetails): Map<number, Set<string>> {
@@ -187,6 +188,10 @@ export function drawnBodies(details: ProjectDetails, ghosts = false): Drawn[] {
                       const object = sweptObject(d, child);
                       return object ? [leaf(d, object)] : [];
                   }
+                  if (child.kind === 'loft') {
+                      const object = loftObject(d, child);
+                      return object ? [leaf(d, object)] : [];
+                  }
                   const inner = isCopying(child)
                       ? present(d, child, path).flatMap((copy) =>
                             operands(copy.d, child.id, depth + 1, copy.path).map((body) =>
@@ -214,6 +219,19 @@ export function drawnBodies(details: ProjectDetails, ghosts = false): Drawn[] {
             } else if (isSweep(child)) {
                 const object = sweptObject(d, child);
                 if (object && !ghost) result.push({ node: object, body: leaf(d, object) });
+            } else if (child.kind === 'loft') {
+                // Drawn as the server makes it; a stand-in until then.
+                const object = loftObject(d, child);
+                if (object && !ghost)
+                    result.push({
+                        node: child,
+                        body: {
+                            kind: 'boolean',
+                            node: child,
+                            operation: 'union',
+                            operands: [leaf(d, object)]
+                        }
+                    });
             } else if (child.kind === 'group')
                 result.push(...visit(d, child.id, depth + 1, path, ghost));
             else if (isCopying(child) && ghost) {

@@ -813,7 +813,7 @@ fn segment(
     if log < LEAST_LOG {
         return Err(format!(
             "straight wire '{}' of radius {} m is as thick as its cells: refine the mesh, or \
-             make it a cylinder",
+             make it a tube",
             wire.name, wire.radius
         ));
     }

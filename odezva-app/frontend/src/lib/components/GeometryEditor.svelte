@@ -32,6 +32,7 @@
     import ellipsis from '@iconify-icons/lucide/ellipsis';
     import extrudeIcon from '@iconify-icons/lucide/arrow-up-from-line';
     import revolveIcon from '@iconify-icons/lucide/rotate-3d';
+    import loftIcon from '@iconify-icons/lucide/cone';
     import layerIcon from '@iconify-icons/lucide/layers';
     import trashIcon from '@iconify-icons/lucide/trash-2';
     import closeIcon from '@iconify-icons/lucide/x';
@@ -42,7 +43,7 @@
     import viasIcon from '@iconify-icons/lucide/circle-dot';
     import partsIcon from '@iconify-icons/lucide/component';
     import partIcon from '@iconify-icons/lucide/microchip';
-    import { isProfile, isSweep, sweptSheet, type SweepInfo } from '$lib/swept';
+    import { profileHolder, isSweep, sweptSheet, type LoftInfo, type SweepInfo } from '$lib/swept';
     import { surfaceProblems } from '$lib/surfaces.svelte';
     import { openFaces } from '$lib/surfaces';
     import { toSource } from '$lib/source';
@@ -66,6 +67,8 @@
         wrapInCopies,
         wrapIn,
         sweepSheet,
+        loftable,
+        loftSheets,
         type CopyKind
     } from '$lib/objects';
     import CopyFields from './CopyFields.svelte';
@@ -212,6 +215,7 @@
         ...copyIcons,
         extrude: extrudeIcon,
         revolve: revolveIcon,
+        loft: loftIcon,
         offset: offsetIcon,
         shell: shellIcon,
         board_layer: layerIcon,
@@ -358,6 +362,12 @@
                 })
             ).data;
             meshNotes = imported.notes;
+        });
+
+    /** Replaces a wire by an object of a tube on its points; the node keeps its id. */
+    const makeTube = (wire: WireInfo) =>
+        attempt(async () => {
+            ok(await api.wireToTube(store.id, wire.id));
         });
 
     const reimportBoard = (board: BoardInfo) =>
@@ -549,6 +559,14 @@
         attempt(async () => {
             const id = await sweepSheet(store, details, sheet, kind);
             await selectGroup(store.id, id);
+        });
+
+    const lofting = $derived(space ? loftable(details, combining) : null);
+    const loftInto = () =>
+        attempt(async () => {
+            const id = await loftSheets(store, details, combining);
+            clearPicks();
+            if (id != null) await selectGroup(store.id, id);
         });
 
     const wrapInto = (kind: 'offset' | 'shell') =>
@@ -1203,6 +1221,58 @@
     </section>
 {/snippet}
 
+{#snippet loftFields(target: LoftInfo)}
+    {@const inside = details.geometry.filter((node) => node.parent === target.id)}
+    {@const sheet = inside
+        .flatMap((node) =>
+            node.kind === 'sheet'
+                ? [node]
+                : details.geometry.filter((inner) => inner.parent === node.id)
+        )
+        .find((node) => node.kind === 'sheet')}
+    {@const plane = sheet?.kind === 'sheet' ? profileAxes[sheet.axis] : null}
+    <section class="grid gap-3">
+        {#if !sheet}
+            <p class="text-warning text-xs">
+                Put two sheets in it at least, its profiles: drag sheets onto it in the list.
+            </p>
+        {/if}
+        <div class="grid grid-cols-3 gap-3">
+            <OptionalExpr
+                label="Twist"
+                unit="°"
+                info={target.twist}
+                fallback="0"
+                initial="90"
+                clearLabel="No twist"
+                commit={(twist) => patch(target.id, { twist: twist ?? null })}>
+                {#snippet help()}
+                    <p>
+                        How far the profiles turn from the first sheet to the last, evenly, about
+                        the line along the axis through the origin.
+                    </p>
+                {/snippet}
+            </OptionalExpr>
+            {#if plane && target.twist}
+                {#each plane as axis (axis)}
+                    <ExprInput
+                        label="Origin {axis}"
+                        {unit}
+                        info={target.origin?.[axis] ?? undefined}
+                        commit={(value) =>
+                            patch(target.id, {
+                                origin: { ...toSource(target.origin ?? {}), [axis]: value }
+                            })}>
+                        {#snippet help()}
+                            <p>Where the line the twist turns about crosses the profiles' plane.</p>
+                        {/snippet}
+                    </ExprInput>
+                {/each}
+            {/if}
+        </div>
+    </section>
+{/snippet}
+
 {#snippet boxInfo(id: number)}
     {@const box = nodeBox(details, id)}
     {@const open = ui.cardOpen('bounds', true)}
@@ -1354,6 +1424,21 @@
                 all the way round.
             </li>
             <li>Its transform moves it all.</li>
+        </ul>
+    {:else if kind === 'loft'}
+        <p>A loft fills the solid ruled between its sheets, which lie across one axis.</p>
+        <ul>
+            <li>
+                Its children are those sheets, its profiles, in the order they rise; a copy node of
+                one counts as its copies, which may only move along the axis.
+            </li>
+            <li>
+                Their points match one to one as written: each sheet needs as many edges and holes,
+                and a circle counts as four quarters from its lower left.
+            </li>
+            <li>Boxes without bevels, circles and polygons can be profiles.</li>
+            <li>A twist turns the profiles evenly about a line along the axis.</li>
+            <li>Its transform moves it all; the server draws its surface.</li>
         </ul>
     {:else if kind === 'offset'}
         <p>
@@ -2070,6 +2155,24 @@
                     </button>
                 {/each}
             </div>
+            {#if lofting}
+                <div
+                    class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
+                    <span
+                        class="mr-auto min-w-0 truncate"
+                        title="Put the selected sheets in a new loft, the solid ruled between them">
+                        Loft the sheets
+                    </span>
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm text-accent size-7 px-0"
+                        title="Loft: put the selected sheets in a new loft, ordered by where they lie"
+                        aria-label="Loft"
+                        onclick={loftInto}>
+                        <Icon icon={loftIcon} class="size-4" />
+                    </button>
+                </div>
+            {/if}
         {/if}
         <ul
             class="flex min-h-0 flex-1 flex-col gap-px overflow-auto py-2 outline-none"
@@ -2414,9 +2517,7 @@
         {:else if conductor}
             {@const target = conductor}
             {@const profileOf =
-                target.kind === 'sheet' && isProfile(details, target)
-                    ? holders.find((entry) => entry.id === target.parent)
-                    : undefined}
+                target.kind === 'sheet' ? (profileHolder(details, target) ?? undefined) : undefined}
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
@@ -2631,6 +2732,23 @@
                 {:else}
                     {@const wire = target}
                     <section class="grid gap-3">
+                        <div class="flex items-center gap-1">
+                            <button
+                                type="button"
+                                class="btn btn-ghost"
+                                onclick={() => makeTube(wire)}>
+                                Make a tube
+                            </button>
+                            <Help title="Make a tube">
+                                <p>
+                                    Replaces the wire by an object with a tube of the same points,
+                                    radius and material, for a wire too thick for its cells. It
+                                    keeps its name, place, transform and tags, and what refers to
+                                    it.
+                                </p>
+                                <p>A wire along the axes gets its corners as points.</p>
+                            </Help>
+                        </div>
                         <div class="grid grid-cols-3 gap-3">
                             <ExprInput
                                 label="Radius"
@@ -2968,7 +3086,7 @@
                             </select>
                         </label>
                         {@render materialPicker(target.id, target.material, true)}
-                    {:else if target.kind === 'extrude' || target.kind === 'revolve' || target.kind === 'offset' || target.kind === 'shell'}
+                    {:else if target.kind === 'extrude' || target.kind === 'revolve' || target.kind === 'loft' || target.kind === 'offset' || target.kind === 'shell'}
                         {@render materialPicker(target.id, target.material, true)}
                     {/if}
                     {@render tagsField(target.id, target.tags ?? [])}
@@ -2984,6 +3102,9 @@
                 {/if}
                 {#if target.kind === 'extrude' || target.kind === 'revolve'}
                     {@render sweepFields(target)}
+                {/if}
+                {#if target.kind === 'loft'}
+                    {@render loftFields(target)}
                 {/if}
                 {#if target.kind === 'offset' || target.kind === 'shell'}
                     {@render wrapFields(target)}

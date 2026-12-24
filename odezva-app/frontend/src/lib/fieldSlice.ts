@@ -1,5 +1,6 @@
 import type { NpyArray } from '$lib/api/npy';
 import type { ProjectDetails } from '$lib/generated/editor/models';
+import { tubeContains } from '$lib/tube';
 import { cssColor } from '$lib/materials';
 import { conductorMaterial, shownConductors } from '$lib/conductors';
 import { outline, outlineLoops, type Outline } from '$lib/shapes';
@@ -225,6 +226,8 @@ export function insideSolid(shape: Solid, p: Vec3): boolean {
                     0
                 ) <= 1
             );
+        case 'tube':
+            return tubeContains(shape.line, shape.radius, shape.flat, p);
         case 'cylinder': {
             const axis = [0, 1, 2].map((a) => shape.end[a] - shape.start[a]);
             const length2 = axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2;

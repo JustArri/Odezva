@@ -255,7 +255,7 @@ pub fn distance(pieces: &[Piece], q: [Real; 2]) -> Real {
 }
 
 /// The arc from `a` through `m` to `b`.
-fn arc_through(a: [Real; 2], m: [Real; 2], b: [Real; 2]) -> Option<Piece> {
+pub(crate) fn arc_through(a: [Real; 2], m: [Real; 2], b: [Real; 2]) -> Option<Piece> {
     let (ax, ay) = (a[0], a[1]);
     let (bx, by) = (m[0], m[1]);
     let (cx, cy) = (b[0], b[1]);

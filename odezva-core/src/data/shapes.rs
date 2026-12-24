@@ -22,6 +22,8 @@ use crate::{
 use std::f64::consts::TAU;
 
 mod distance;
+pub mod loft;
+pub mod tube;
 
 pub use distance::{Exact, Face};
 
@@ -108,7 +110,10 @@ pub enum Solid {
         bevels: Box<[Option<EdgeBevel>; 12]>,
     },
     /// A sphere has equal radii.
-    Ellipsoid { center: [Real; 3], radii: [Real; 3] },
+    Ellipsoid {
+        center: [Real; 3],
+        radii: [Real; 3],
+    },
     Cylinder {
         start: [Real; 3],
         end: [Real; 3],
@@ -149,6 +154,9 @@ pub enum Solid {
     },
     /// A closed triangle mesh.
     Mesh(crate::data::mesh::MeshData),
+    /// The points within a radius of a line.
+    Tube(tube::TubeSolid),
+    Loft(loft::LoftSolid),
 }
 
 /// A box edge's bevel: a fillet of radius `size`, or a chamfer `size`
@@ -356,6 +364,48 @@ impl Solid {
                 center: xyz(center),
                 radii: [radii.x, radii.y, radii.z],
             }),
+            Shape::Tube {
+                points,
+                radius,
+                ends,
+            } => {
+                let line = tube::tube_line(points).map_err(ShapeError::Invalid)?;
+                if line.closed && *ends == PathEnds::Flat {
+                    return invalid(
+                        "a tube whose last point is its first is a ring, with no ends to cut flat"
+                            .into(),
+                    );
+                }
+                Ok(Solid::Tube(tube::TubeSolid {
+                    line,
+                    radius: *radius,
+                    flat: *ends == PathEnds::Flat,
+                }))
+            }
+            Shape::Loft {
+                axis,
+                sections,
+                twist,
+                origin,
+            } => {
+                let plane = profile_axes(*axis);
+                let sections = sections
+                    .iter()
+                    .enumerate()
+                    .map(|(k, section)| {
+                        loft::profile_loops(&section.profile, plane)
+                            .map(|loops| (section.at, loops))
+                            .map_err(|reason| format!("sheet {k}: {reason}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(ShapeError::Invalid)?;
+                let origin = origin.as_ref().map_or([0.0; 2], |origin| {
+                    plane.map(|axis| origin.get(axis).copied().unwrap_or(0.0))
+                });
+                loft::LoftSolid::new(*axis, plane, sections, twist.unwrap_or(0.0), origin)
+                    .map(Solid::Loft)
+                    .map_err(ShapeError::Invalid)
+            }
             Shape::Cylinder { start, end, radius } => {
                 let (start, end) = (xyz(start), xyz(end));
                 let length = (0..3)
@@ -423,6 +473,8 @@ impl Solid {
         match self {
             Solid::Box { min, max, .. } => (*min, *max),
             Solid::Mesh(mesh) => mesh.0.bounds(),
+            Solid::Tube(tube) => tube.bounds(),
+            Solid::Loft(loft) => loft.bounds(),
             Solid::Cone {
                 start, end, radii, ..
             } => {
@@ -540,6 +592,8 @@ impl Solid {
     fn contains(&self, p: [Real; 3]) -> bool {
         match self {
             Solid::Mesh(mesh) => mesh.0.contains(p),
+            Solid::Tube(tube) => tube.contains(p),
+            Solid::Loft(loft) => loft.contains(p),
             Solid::Box { min, max, bevels } => {
                 (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i])
                     && (bevels.iter().all(Option::is_none)
@@ -1572,6 +1626,8 @@ impl Outline {
                 })
             }
             Shape::Sphere { .. }
+            | Shape::Tube { .. }
+            | Shape::Loft { .. }
             | Shape::Ellipsoid { .. }
             | Shape::Cylinder { .. }
             | Shape::Extrusion { .. }

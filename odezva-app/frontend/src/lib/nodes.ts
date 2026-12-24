@@ -1,5 +1,5 @@
 import type { NodeInfo, ProjectDetails } from '$lib/generated/editor/models';
-import type { SweepInfo } from '$lib/swept';
+import type { LoftInfo, SweepInfo } from '$lib/swept';
 
 /** A shape filled with a material, or with nothing as a boolean's operand. */
 export type ObjectInfo = Extract<NodeInfo, { kind: 'object' }>;
@@ -30,7 +30,14 @@ export function wrapReach(node: NodeInfo): number {
 }
 
 /** A node that holds others, or a board's child, which the tree shows as one. */
-export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo | SweepInfo | WrapInfo | BoardChildInfo;
+export type HolderInfo =
+    | GroupInfo
+    | BooleanInfo
+    | CopyInfo
+    | SweepInfo
+    | LoftInfo
+    | WrapInfo
+    | BoardChildInfo;
 
 export const isObject = (node: NodeInfo): node is ObjectInfo => node.kind === 'object';
 export const isWrap = (node: NodeInfo): node is WrapInfo =>
@@ -80,6 +87,7 @@ export const materialOf = (node: NodeInfo): number | null =>
     node.kind === 'boolean' ||
     node.kind === 'extrude' ||
     node.kind === 'revolve' ||
+    node.kind === 'loft' ||
     node.kind === 'offset' ||
     node.kind === 'shell' ||
     node.kind === 'sheet' ||
@@ -95,6 +103,7 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     boolean: 'Boolean',
     extrude: 'Extrude',
     revolve: 'Revolve',
+    loft: 'Loft',
     offset: 'Offset',
     shell: 'Shell',
     array: 'Array',

@@ -784,7 +784,7 @@ impl<'a> Geometry<'a> {
                             let weight = wire_weight(length, *radius).ok_or_else(|| {
                                 format!(
                                     "wire '{name}' of radius {radius} m is as thick as its cells \
-                                     ({length} m): refine the mesh, or make it a cylinder"
+                                     ({length} m): refine the mesh, or make it a tube"
                                 )
                             })?;
                             let mut q = p;

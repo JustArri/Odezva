@@ -226,6 +226,22 @@ pub enum NodeKind<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         end_angle: Option<F>,
     },
+    /// 3D: the solid ruled between its sheets, which lie across one axis
+    /// at rising `at` in the tree's order (a copy node among them counts
+    /// as its copies); points match one to one as written. `twist`, in
+    /// degrees, turns the profiles about the line along that axis through
+    /// `origin` (0 when absent), evenly from none at the first sheet to
+    /// all of it at the last. Filled with `material`; inside a boolean, an
+    /// operand without one. The sheets take no material, thickness or
+    /// transform of their own.
+    Loft {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialId>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        twist: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+    },
     /// Its one child grown by `distance`, or shrunk when negative: the
     /// points within `distance` of it, or at least −`distance` inside it.
     /// Growing rounds its convex edges. Filled with `material`; inside a
@@ -407,6 +423,15 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 }
                 fields
             }
+            NodeKind::Loft {
+                twist, origin: o, ..
+            } => {
+                let mut fields = origin(o);
+                if let Some(twist) = twist {
+                    fields.push(("twist".to_owned(), &crate::data::object::TWIST, twist));
+                }
+                fields
+            }
             NodeKind::Revolve {
                 origin: o,
                 start_angle,
@@ -543,6 +568,18 @@ impl<F> FieldSet<F> for NodeKind<F> {
                     end_angle: end_angle.map(|value| f(&crate::data::object::END_ANGLE, value)),
                 }
             }
+            NodeKind::Loft {
+                material,
+                twist,
+                origin,
+            } => {
+                let origin = origin.map(|origin| origin.map(f));
+                NodeKind::Loft {
+                    material,
+                    twist: twist.map(|value| f(&crate::data::object::TWIST, value)),
+                    origin,
+                }
+            }
             NodeKind::Array { steps, cells } => NodeKind::Array {
                 steps: steps.into_iter().map(|step| step.map(f)).collect(),
                 cells: cells.map(|cells| cells.map(f)),
@@ -642,6 +679,7 @@ impl NodeKind<ExpressionValue> {
             | NodeKind::Boolean { .. }
             | NodeKind::Extrude { .. }
             | NodeKind::Revolve { .. }
+            | NodeKind::Loft { .. }
             | NodeKind::Offset { .. }
             | NodeKind::Shell { .. }
             | NodeKind::Sheet { .. }
@@ -721,6 +759,7 @@ impl<F> NodeKind<F> {
             NodeKind::Boolean { .. } => "boolean",
             NodeKind::Extrude { .. } => "extrude",
             NodeKind::Revolve { .. } => "revolve",
+            NodeKind::Loft { .. } => "loft",
             NodeKind::Offset { .. } => "offset",
             NodeKind::Shell { .. } => "shell",
             NodeKind::Array { .. } => "array",
@@ -756,6 +795,7 @@ impl<F> NodeKind<F> {
             | NodeKind::Boolean { material, .. }
             | NodeKind::Extrude { material, .. }
             | NodeKind::Revolve { material, .. }
+            | NodeKind::Loft { material, .. }
             | NodeKind::Offset { material, .. }
             | NodeKind::Shell { material, .. }
             | NodeKind::Sheet { material, .. } => *material,
@@ -1010,8 +1050,8 @@ pub struct NodePatch {
     pub cells: Option<Option<Cells<String>>>,
     /// A mirror's, polar's, symmetric node's, revolve's or sheet's.
     pub axis: Option<Axis>,
-    /// A mirror's, polar's, symmetric node's or revolve's; `null` is the
-    /// origin.
+    /// A mirror's, polar's, symmetric node's, revolve's or loft's; `null`
+    /// is the origin.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Point<String>>))]
     pub origin: Option<Option<Point<String>>>,
@@ -1027,6 +1067,10 @@ pub struct NodePatch {
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub start_angle: Option<Option<String>>,
+    /// A loft's, in degrees; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub twist: Option<Option<String>>,
     /// A revolve's; `null` clears it.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
@@ -1386,6 +1430,13 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
             }
             shape.check_axes(dimension)?
         }
+        NodeKind::Loft { .. } if dimension != Dimension::Three => {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "a loft rules sheets into a solid, in 3D; {} has none",
+                dimension.label()
+            )));
+        }
+        NodeKind::Loft { origin, .. } => check_origin(origin)?,
         NodeKind::Extrude { .. } | NodeKind::Revolve { .. } if dimension != Dimension::Three => {
             return Err(ProjectError::DimensionMismatch(format!(
                 "a{} {} sweeps a sheet into a solid, in 3D; {} has none",
@@ -1568,7 +1619,7 @@ fn check_wire(
                  axes would turn it into a staircase"
             )));
         }
-        point.check(&what, false, &|point, what| {
+        point.check(&what, crate::data::object::Points::Wire, &|point, what| {
             point.check_axes(dimension, what)
         })?;
     }
@@ -2052,6 +2103,7 @@ impl Nodes {
                     "boolean",
                     "extrude",
                     "revolve",
+                    "loft",
                     "offset",
                     "shell",
                     "sheet",
@@ -2075,6 +2127,7 @@ impl Nodes {
             (patch.open.is_some(), "open", &["shell"]),
             (patch.taper.is_some(), "taper", &["extrude"]),
             (patch.start_angle.is_some(), "start_angle", &["revolve"]),
+            (patch.twist.is_some(), "twist", &["loft"]),
             (patch.end_angle.is_some(), "end_angle", &["revolve"]),
             (patch.at.is_some(), "at", &["sheet"]),
             (patch.profile.is_some(), "profile", &["sheet"]),
@@ -2089,7 +2142,7 @@ impl Nodes {
             (
                 patch.origin.is_some(),
                 "origin",
-                &["mirror", "polar", "symmetric", "revolve"],
+                &["mirror", "polar", "symmetric", "revolve", "loft"],
             ),
             (patch.count.is_some(), "count", &["polar"]),
             (patch.group.is_some(), "group", &["symmetric"]),
@@ -2130,6 +2183,7 @@ impl Nodes {
                 NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
             )
             || node.kind.sweeps()
+            || matches!(node.kind, NodeKind::Loft { .. })
             || node.kind.wraps()
             || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {
@@ -2267,6 +2321,21 @@ impl Nodes {
                         *end_angle = new;
                     }
                 }
+                NodeKind::Loft {
+                    material,
+                    twist,
+                    origin,
+                } => {
+                    if let Some(new) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.twist.clone() {
+                        *twist = new;
+                    }
+                    if let Some(new) = patch.origin.clone() {
+                        *origin = new;
+                    }
+                }
                 NodeKind::Offset { material, distance } => {
                     if let Some(new) = patch.material {
                         *material = new;
@@ -2379,6 +2448,109 @@ impl Nodes {
             changes.merge(replace_fields(&mut node.transform, transform, engine)?);
         }
         Ok(changes)
+    }
+
+    /// Replaces a wire by an object of a tube of the same points, radius
+    /// and material, keeping its id, name, place, transform and tags. A
+    /// wire along the axes gets its staircase corners as points, written
+    /// from its points' coordinates.
+    pub(crate) fn wire_to_tube(
+        &mut self,
+        id: NodeId,
+        engine: &mut Engine,
+    ) -> Result<ChangeSet, ProjectError> {
+        let path_name = self.path(id);
+        let node = self.get(id).ok_or(ProjectError::NodeNotFound(id))?;
+        let NodeKind::Wire {
+            material,
+            path,
+            radius,
+            straight,
+        } = field_infos(&node.kind, engine)
+        else {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{path_name}' is a {}, not a wire",
+                node.kind.name()
+            )));
+        };
+        let text = |info: &ExprInfo| info.expression.clone();
+        let source = |vertex: &Vertex<ExprInfo>| Vertex {
+            x: vertex.x.as_ref().map(text),
+            y: vertex.y.as_ref().map(text),
+            z: vertex.z.as_ref().map(text),
+            through: None,
+            fillet: None,
+            chamfer: None,
+            u: vertex.u.as_ref().map(|u| crate::data::object::Stretch {
+                from: u.from.as_ref().map(text),
+                to: u.to.as_ref().map(text),
+                segments: u.segments,
+            }),
+        };
+        let mut points: Vec<Vertex<String>> = Vec::new();
+        if straight {
+            points.extend(path.iter().map(source));
+        } else {
+            let value = |info: &Option<ExprInfo>, axis: &str, k: usize| match info
+                .as_ref()
+                .map(|info| &info.value)
+            {
+                Some(
+                    ExpressionValue::Value { value }
+                    | ExpressionValue::Varying { preview: value, .. },
+                ) => Ok(*value),
+                _ => Err(ProjectError::InvalidNode(format!(
+                    "'{path_name}': path[{k}].{axis} has no value, which the staircase \
+                     corners need"
+                ))),
+            };
+            let mut last: Option<([crate::Real; 3], Vertex<String>)> = None;
+            for (k, vertex) in path.iter().enumerate() {
+                let at = [
+                    value(&vertex.x, "x", k)?,
+                    value(&vertex.y, "y", k)?,
+                    value(&vertex.z, "z", k)?,
+                ];
+                let here = source(vertex);
+                if let Some((from, before)) = &last {
+                    // Along x, then y, then z: each corner only where the
+                    // wire turns there.
+                    let corner =
+                        |x: &Vertex<String>, y: &Vertex<String>, z: &Vertex<String>| Vertex {
+                            x: x.x.clone(),
+                            y: y.y.clone(),
+                            z: z.z.clone(),
+                            ..Vertex::from(Point::new(None, None, None))
+                        };
+                    let moves = [0, 1, 2].map(|i| at[i] != from[i]);
+                    if moves[0] && (moves[1] || moves[2]) {
+                        points.push(corner(&here, before, before));
+                    }
+                    if moves[1] && moves[2] {
+                        points.push(corner(&here, &here, before));
+                    }
+                    if !moves.iter().any(|&m| m) {
+                        last = Some((at, here));
+                        continue;
+                    }
+                }
+                points.push(here.clone());
+                last = Some((at, here));
+            }
+        }
+        let tube = NodeKind::Object {
+            material: Some(material),
+            shape: Shape::Tube {
+                points,
+                radius: radius.expression,
+                ends: crate::data::object::PathEnds::Round,
+            },
+        };
+        let node = self
+            .items
+            .get_mut(id)
+            .ok_or(ProjectError::NodeNotFound(id))?;
+        Ok(replace_fields(&mut node.kind, tube, engine)?)
     }
 
     /// Deletes a node; the project checks that nothing is in it.

@@ -52,6 +52,7 @@ impl Face {
         let names: Vec<&'static str> = match solid {
             Solid::Box { .. } => vec!["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"],
             Solid::Cylinder { .. } | Solid::Cone { .. } => vec!["start", "end"],
+            Solid::Tube(tube) if tube.flat && !tube.line.closed => vec!["start", "end"],
             Solid::Extrusion { .. } => vec!["start", "end"],
             Solid::Revolve {
                 sector: Some(_), ..
@@ -247,7 +248,10 @@ impl Solid {
                     outside: plane.outside && sector.is_none(),
                 }
             }
-            Solid::Mesh(_) => Exact::NONE,
+            // Its sides are ruled, with no distance in closed form.
+            Solid::Mesh(_) | Solid::Loft(_) => Exact::NONE,
+            // By radius, as the tube's offsets and shells are.
+            Solid::Tube(_) => Exact::BOTH,
         }
     }
 
@@ -336,7 +340,8 @@ impl Solid {
                     .unwrap_or(Real::NEG_INFINITY))
                 .max(0.0)
             }
-            Solid::Mesh(_) => 0.0,
+            Solid::Mesh(_) | Solid::Loft(_) => 0.0,
+            Solid::Tube(tube) => tube.outside_distance(p),
         }
     }
 
@@ -443,7 +448,8 @@ impl Solid {
                 }
                 depth.max(0.0)
             }
-            Solid::Mesh(_) => 0.0,
+            Solid::Mesh(_) | Solid::Loft(_) => 0.0,
+            Solid::Tube(tube) => tube.depth(p, [is_open(Face::Start), is_open(Face::End)]),
         })
     }
 
@@ -465,6 +471,7 @@ impl Solid {
                     _ => h <= length,
                 }
             }
+            (Solid::Tube(tube), face) => tube.behind(p, [*face == Face::Start, *face == Face::End]),
             (Solid::Extrusion { axis, from, to, .. }, face) => {
                 let w = p[index(*axis)];
                 match face {

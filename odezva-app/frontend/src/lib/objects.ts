@@ -341,6 +341,79 @@ export async function wrapIn(
 }
 
 /**
+ * The picked nodes a loft can take: sheets, and copy nodes holding only
+ * sheets, two at least; else `null`.
+ */
+export function loftable(details: ProjectDetails, ids: number[]): NodeInfo[] | null {
+    const picked = ids.map((id) => nodeOf(details, id));
+    const sheetsIn = (node: NodeInfo) =>
+        node.kind === 'sheet'
+            ? 1
+            : node.kind === 'array' ||
+                node.kind === 'mirror' ||
+                node.kind === 'polar' ||
+                node.kind === 'symmetric'
+              ? children(details, node.id).every((inner) => inner.kind === 'sheet')
+                  ? children(details, node.id).length
+                  : 0
+              : 0;
+    if (picked.some((node) => !node || !sheetsIn(node))) return null;
+    const nodes = picked as NodeInfo[];
+    return nodes.reduce((sum, node) => sum + sheetsIn(node), 0) >= 2 ? nodes : null;
+}
+
+/**
+ * Puts the picked sheets, and copy nodes of them, in a new loft at the
+ * first one's place, ordered by where they lie. The loft takes the first
+ * sheet's material, and the sheets' transform when they all share it;
+ * the sheets give up their material and thickness.
+ */
+export async function loftSheets(
+    project: Target,
+    details: ProjectDetails,
+    ids: number[]
+): Promise<number | null> {
+    const picked = loftable(details, ids);
+    if (!picked) return null;
+    const first = picked[0];
+    const sheets = picked.flatMap((node) =>
+        node.kind === 'sheet' ? [node] : children(details, node.id)
+    ) as Extract<NodeInfo, { kind: 'sheet' }>[];
+    const height = (node: NodeInfo) => {
+        const sheet = (node.kind === 'sheet' ? node : children(details, node.id)[0]) as Extract<
+            NodeInfo,
+            { kind: 'sheet' }
+        >;
+        return sheet.at.value.kind === 'value' ? sheet.at.value.value : 0;
+    };
+    const ordered = [...picked].sort((a, b) => height(a) - height(b));
+    const parent = first.parent ?? null;
+    const transforms = sheets.map((sheet) => JSON.stringify(toSource(sheet.transform ?? {})));
+    const shared = transforms.every((transform) => transform === transforms[0]);
+    const material = sheets.find((sheet) => sheet.material != null)?.material;
+    const input: NodeInput = {
+        name: freshName('loft', children(details, parent)),
+        parent,
+        index: first.index,
+        kind: 'loft',
+        material: material ?? defaultMaterial(details),
+        ...(shared ? { transform: toSource(sheets[0].transform ?? {}) as TransformString } : {})
+    };
+    return grouped(project.id, `loft ${sheets.length} sheets`, async () => {
+        const id = await nodes.create(project, input);
+        for (const [index, node] of ordered.entries())
+            await nodes.update(project, node.id, { parent: id, index });
+        for (const sheet of sheets)
+            await nodes.update(project, sheet.id, {
+                material: null,
+                thickness: null,
+                ...(shared ? { transform: {} } : {})
+            });
+        return id;
+    });
+}
+
+/**
  * Puts a sheet in a new extrude or revolve at its place, as its profile:
  * the sheet gives up its material and thickness to it. An extrude rises
  * 10 along the sheet's axis; a revolve turns a full turn about its plane's

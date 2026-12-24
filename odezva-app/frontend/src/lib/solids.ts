@@ -10,10 +10,12 @@ import type {
     VertexExprInfo
 } from '$lib/generated/editor/models';
 import { wrapReach, type BooleanInfo, type ObjectInfo, type WrapInfo } from '$lib/nodes';
+import type { LoftInfo } from '$lib/swept';
 import { constant } from '$lib/geometry';
 import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
 import { isPlaced, nodeHolders } from '$lib/transform';
 import { edgeBevels, type EdgeBevel } from '$lib/bevels';
+import { lineBounds, tubeLine, type LinePoint, type TubeLine } from '$lib/tube';
 
 const TAU = 2 * Math.PI;
 import { drawnBodies, leafWorld3, type Body } from '$lib/tree';
@@ -152,6 +154,7 @@ export type Solid =
       }
     | { kind: 'ellipsoid'; center: Vec3; radii: Vec3 }
     | { kind: 'cylinder'; start: Vec3; end: Vec3; radius: number }
+    | { kind: 'tube'; line: TubeLine; radius: number; flat: boolean }
     | {
           kind: 'extrusion';
           axis: Axis;
@@ -274,6 +277,20 @@ export function solid(shape: ShapeExprInfo): Solid | null {
             if (!start || !end || radius == null) return null;
             return { kind: 'cylinder', start, end, radius };
         }
+        case 'tube': {
+            const radius = value(shape.radius, 0);
+            const points = shape.points.map((p) => {
+                const at = vec(p as PointExprInfo, 0);
+                const through = p.through ? vec(p.through, 0) : undefined;
+                const fillet = p.fillet ? value(p.fillet, 0) : undefined;
+                if (!at || through === null || fillet === null) return null;
+                return { at, through, fillet };
+            });
+            if (radius == null || radius <= 0 || points.some((p) => !p)) return null;
+            const line = tubeLine(points as LinePoint[]);
+            if (!line) return null;
+            return { kind: 'tube', line, radius, flat: shape.ends === 'flat' && !line.closed };
+        }
         case 'extrusion': {
             const [from, to] = [value(shape.from, 0), value(shape.to, 0)];
             const profile = outline(flatProfile(shape.profile, profileAxes[shape.axis]));
@@ -359,6 +376,13 @@ export function solidBounds(shape: Solid): Box3 {
                 max: [0, 1, 2].map((i) => Math.max(start[i], end[i]) + reach[i]) as Vec3
             };
         }
+        case 'tube': {
+            const { min, max } = lineBounds(shape.line);
+            return {
+                min: min.map((v) => v - shape.radius) as Vec3,
+                max: max.map((v) => v + shape.radius) as Vec3
+            };
+        }
         case 'extrusion': {
             const flat = outlineBounds(shape.profile);
             const [a, b] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
@@ -406,7 +430,7 @@ export type SolidTree =
 
 /** What the model fills in 3D: an object, or a boolean's tree. */
 export type PlacedBody = {
-    node: ObjectInfo | BooleanInfo | WrapInfo;
+    node: ObjectInfo | BooleanInfo | WrapInfo | LoftInfo;
     material: number | null;
     tree: SolidTree;
 };

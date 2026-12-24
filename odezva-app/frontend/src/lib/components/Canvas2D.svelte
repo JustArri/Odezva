@@ -11,6 +11,7 @@
     import { untrack } from 'svelte';
     import { loadSurfaces } from '$lib/surfaces.svelte';
     import { serverSurface } from '$lib/surfaces';
+    import type { LoftInfo } from '$lib/swept';
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
@@ -393,7 +394,7 @@
         key: string;
         id: number;
         name: string;
-        node: BooleanInfo | WrapInfo;
+        node: BooleanInfo | WrapInfo | LoftInfo;
         body: Body;
         mask: Mask | null;
         /** The boundary the server makes, as a path, in place of the masks. */

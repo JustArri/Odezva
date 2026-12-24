@@ -267,7 +267,7 @@ fn transposed(shape: Shape<ExpressionValue>) -> Shape<ExpressionValue> {
 }
 
 /// Two values combined; an error or a value still missing carries over.
-fn combine(
+pub(crate) fn combine(
     a: &ExpressionValue,
     b: &ExpressionValue,
     f: impl Fn(f64, f64) -> f64,
