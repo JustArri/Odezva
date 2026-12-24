@@ -1705,3 +1705,18 @@ in backscatter, against 0.9202 GHz with the old ends at the shorter
 step. Guarded by `a_free_wire_along_the_axes_holds_under_a_plane_wave`,
 which diverged before.
 
+
+## Extrusion anchors that read every profile in x and z
+
+**Symptom.** An extrude over a sheet across z, its box profile from
+(0, 0) to (4, 3) in x and y, named its `end` cap center at y = 0, not
+1.5, and its corners along x alone.
+
+**Cause.** The anchor features took an extrusion's profile corners and
+center from the profile's x and z, as for an extrusion along y, the only
+kind an object had been drawn with. A profile in x and y read its y as
+absent, 0.
+
+**Fix.** Corners and centers are read in the profile's own plane axes,
+those across the extrusion's axis. Guarded by
+`extrudes_and_revolves_sweep_their_sheet_into_a_solid`.

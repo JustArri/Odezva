@@ -741,8 +741,7 @@ export const solidTypes = [
     'ellipsoid',
     'cylinder',
     'cone',
-    'torus',
-    'extrusion'
+    'torus'
 ] as const satisfies ShapeType[];
 export type SolidType = (typeof solidTypes)[number];
 
@@ -783,17 +782,5 @@ export function solidIn(
                 tube_radius: fmt(tube)
             };
         }
-        case 'extrusion':
-            return {
-                type,
-                axis: 'z',
-                from: fmt(z0),
-                to: fmt(z1),
-                profile: {
-                    type: 'box',
-                    min: { x: fmt(x0), y: fmt(y0) },
-                    max: { x: fmt(x1), y: fmt(y1) }
-                }
-            };
     }
 }

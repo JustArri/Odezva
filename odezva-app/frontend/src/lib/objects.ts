@@ -3,9 +3,12 @@ import type {
     NodeInput,
     Operation,
     ProjectDetails,
-    ShapeString
+    ShapeString,
+    TransformString
 } from '$lib/generated/editor/models';
 import { nodes, type Target } from '$lib/edits';
+import { toSource } from '$lib/source';
+import { intoXZ, renameAxes } from '$lib/planeFrame';
 import {
     isObject,
     isOperand,
@@ -20,7 +23,15 @@ import { grouped } from '$lib/state/history.svelte';
 import { interval, objectSpans, zRange } from '$lib/geometry';
 import { freshName } from '$lib/materials';
 import { outline, outlineBounds, placed, shapeIn } from '$lib/shapes';
-import { objectWorld3, placedBounds, solid, solidBounds, type Box3, type Vec3 } from '$lib/solids';
+import {
+    objectWorld3,
+    placedBounds,
+    profileAxes,
+    solid,
+    solidBounds,
+    type Box3,
+    type Vec3
+} from '$lib/solids';
 import { objectWorld } from '$lib/transform';
 import { children, groupContentBounds } from '$lib/tree';
 import { formatNumber } from '$lib/units';
@@ -41,12 +52,12 @@ export function appendConductor(
     target: Target,
     details: ProjectDetails,
     parent: number | null,
-    kind: 'sheet' | 'wire'
+    kind: 'sheet' | 'polygon' | 'wire'
 ): Promise<number> {
     const box = groupContentBounds(details, parent);
     const pec = details.materials.find((material) => material.builtin === 'pec');
     const material = pec?.id ?? defaultMaterial(details);
-    const name = freshName(kind, children(details, parent));
+    const name = freshName(kind === 'polygon' ? 'sheet' : kind, children(details, parent));
     const space = details.domain.dimension === 'three';
     return nodes.create(target, newConductor(kind, material, parent, space, name, box));
 }
@@ -285,6 +296,45 @@ export async function wrapInCopies(
     return grouped(project.id, `put ${top.length} nodes in a ${kind}`, async () => {
         const id = await nodes.create(project, input);
         for (const node of top) await nodes.update(project, node.id, { parent: id });
+        return id;
+    });
+}
+
+/**
+ * Puts a sheet in a new extrude or revolve at its place, as its profile:
+ * the sheet gives up its material and thickness to it. An extrude rises
+ * 10 along the sheet's axis; a revolve turns a full turn about its plane's
+ * second axis, on the line along the sheet's lower edge.
+ */
+export async function sweepSheet(
+    project: Target,
+    details: ProjectDetails,
+    sheet: Extract<ConductorInfo, { kind: 'sheet' }>,
+    kind: 'extrude' | 'revolve'
+): Promise<number> {
+    const parent = sheet.parent ?? null;
+    const name = freshName(kind, children(details, parent));
+    const common = { name, parent, index: sheet.index, material: sheet.material ?? null };
+    const [, axis] = profileAxes[sheet.axis];
+    const radial = (['x', 'y', 'z'] as const).find((a) => a !== axis && a !== sheet.axis)!;
+    const plane = profileAxes[sheet.axis];
+    const form = outline(renameAxes(sheet.profile, intoXZ(plane)));
+    const bounds = form && outlineBounds(form);
+    const lower = bounds ? (radial === plane[0] ? bounds.x[0] : bounds.z[0]) : 0;
+    // The sheet's transform moves to the sweep: its profile takes none.
+    const transform = toSource(sheet.transform ?? {}) as TransformString;
+    const input: NodeInput =
+        kind === 'extrude'
+            ? { ...common, transform, kind, height: '10' }
+            : { ...common, transform, kind, axis, origin: { [radial]: formatNumber(lower) } };
+    return grouped(project.id, `make sheet '${sheet.name}' a ${kind}`, async () => {
+        const id = await nodes.create(project, input);
+        await nodes.update(project, sheet.id, {
+            parent: id,
+            material: null,
+            thickness: null,
+            transform: {}
+        });
         return id;
     });
 }

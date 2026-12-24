@@ -13,6 +13,7 @@ import { holderWorld3, isCopying, planeMap, worldCopies } from '$lib/copies';
 import { outline, outlineBounds, placed, type Bounds } from '$lib/shapes';
 import { isConductor, type ConductorInfo } from '$lib/conductors';
 import { isMesh, type MeshInfo } from '$lib/meshes';
+import { isSweep, sweptObject } from '$lib/swept';
 
 export type Row =
     | { kind: HolderInfo['kind']; item: HolderInfo; depth: number; size: number }
@@ -69,7 +70,9 @@ export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[]
                 kind: child.kind,
                 item: child,
                 depth,
-                size: inside.objects.length + inside.holders.length
+                size: isSweep(child)
+                    ? children(details, child.id).length
+                    : inside.objects.length + inside.holders.length
             });
             if (!collapsed.has(child.id)) visit(child.id, depth + 1);
         }
@@ -166,6 +169,10 @@ export function drawnBodies(details: ProjectDetails, ghosts = false): Drawn[] {
                   // Meshes draw on their own, as their triangles.
                   if (!child.enabled || isConductor(child) || isMesh(child)) return [];
                   if (isObject(child)) return [leaf(d, child)];
+                  if (isSweep(child)) {
+                      const object = sweptObject(d, child);
+                      return object ? [leaf(d, object)] : [];
+                  }
                   const inner = isCopying(child)
                       ? present(d, child, path).flatMap((copy) =>
                             operands(copy.d, child.id, depth + 1, copy.path).map((body) =>
@@ -190,6 +197,9 @@ export function drawnBodies(details: ProjectDetails, ghosts = false): Drawn[] {
             if (!child.enabled || isConductor(child) || isMesh(child)) continue;
             if (isObject(child)) {
                 if (!ghost) result.push({ node: child, body: leaf(d, child) });
+            } else if (isSweep(child)) {
+                const object = sweptObject(d, child);
+                if (object && !ghost) result.push({ node: object, body: leaf(d, object) });
             } else if (child.kind === 'group')
                 result.push(...visit(d, child.id, depth + 1, path, ghost));
             else if (isCopying(child) && ghost) {

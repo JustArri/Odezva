@@ -11,6 +11,7 @@ import { constant } from '$lib/geometry';
 import { copyMaps, isCopying } from '$lib/copies';
 import { compose3, apply3, transform3, profileAxes, type Affine3, type Vec3 } from '$lib/solids';
 import { ancestors, groupEnabled } from '$lib/transform';
+import { isProfile } from '$lib/swept';
 import { formatNumber } from '$lib/units';
 import { outline, outlineLoops, type Outline } from '$lib/shapes';
 import { oriented, signedArea } from '$lib/contours';
@@ -272,6 +273,7 @@ export function shownConductors(
     return details.geometry
         .filter(isConductor)
         .filter((node) => node.enabled && groupEnabled(details, node.parent))
+        .filter((node) => !isProfile(details, node))
         .map((node) => {
             const faces = conductorFaces(details, node);
             return { node, faces, pieces: faces.flatMap((face) => [face.outer, ...face.holes]) };
@@ -300,7 +302,7 @@ export function conductorSummary(
  * up its side along z; a 10 unit one at the origin without a box.
  */
 export function newConductor(
-    kind: 'sheet' | 'wire',
+    kind: 'sheet' | 'polygon' | 'wire',
     material: number,
     parent: number | null,
     space: boolean,
@@ -327,8 +329,24 @@ export function newConductor(
         axis: 'z',
         at: at(z[1]),
         material,
-        profile: space
-            ? { type: 'box', min: { x: at(x[0]), y: at(y[0]) }, max: { x: at(x[1]), y: at(y[1]) } }
-            : { type: 'box', min: { x: at(x[0]) }, max: { x: at(x[1]) } }
+        profile:
+            kind === 'polygon' && space
+                ? {
+                      type: 'polygon',
+                      points: [
+                          { x: at(x[0]), y: at(y[0]) },
+                          { x: at(x[1]), y: at(y[0]) },
+                          { x: at(x[1]), y: at((y[0] + y[1]) / 2) },
+                          { x: at((x[0] + x[1]) / 2), y: at(y[1]) },
+                          { x: at(x[0]), y: at((y[0] + y[1]) / 2) }
+                      ]
+                  }
+                : space
+                  ? {
+                        type: 'box',
+                        min: { x: at(x[0]), y: at(y[0]) },
+                        max: { x: at(x[1]), y: at(y[1]) }
+                    }
+                  : { type: 'box', min: { x: at(x[0]) }, max: { x: at(x[1]) } }
     };
 }

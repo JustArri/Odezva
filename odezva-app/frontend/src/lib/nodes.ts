@@ -1,4 +1,5 @@
 import type { NodeInfo, ProjectDetails } from '$lib/generated/editor/models';
+import type { SweepInfo } from '$lib/swept';
 
 /** A shape filled with a material, or with nothing as a boolean's operand. */
 export type ObjectInfo = Extract<NodeInfo, { kind: 'object' }>;
@@ -9,7 +10,7 @@ export type BooleanInfo = Extract<NodeInfo, { kind: 'boolean' }>;
 /** A node that copies what it holds: an array, a mirror, a polar or a symmetric node. */
 export type CopyInfo = Extract<NodeInfo, { kind: 'array' | 'mirror' | 'polar' | 'symmetric' }>;
 /** A node that holds others. */
-export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo;
+export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo | SweepInfo;
 
 export const isObject = (node: NodeInfo): node is ObjectInfo => node.kind === 'object';
 export const isHolder = (node: NodeInfo): node is HolderInfo =>
@@ -52,6 +53,8 @@ export const isOperand = (details: ProjectDetails, node: { parent?: number | nul
 export const materialOf = (node: NodeInfo): number | null =>
     node.kind === 'object' ||
     node.kind === 'boolean' ||
+    node.kind === 'extrude' ||
+    node.kind === 'revolve' ||
     node.kind === 'sheet' ||
     node.kind === 'wire' ||
     node.kind === 'mesh'
@@ -64,6 +67,8 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     group: 'Group',
     object: 'Object',
     boolean: 'Boolean',
+    extrude: 'Extrude',
+    revolve: 'Revolve',
     array: 'Array',
     mirror: 'Mirror',
     polar: 'Polar copies',

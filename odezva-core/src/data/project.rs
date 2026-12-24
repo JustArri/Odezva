@@ -7478,7 +7478,7 @@ mod tests {
                     NodeKind::Sheet {
                         axis: Axis::Z,
                         at: "1".into(),
-                        material: metal,
+                        material: Some(metal),
                         profile: square("10"),
                         thickness: Some("0.035".into()),
                     },
@@ -7559,6 +7559,141 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn extrudes_and_revolves_sweep_their_sheet_into_a_solid() {
+        use crate::data::{geometry::Axis, node::NodeKind};
+
+        let mut project = Project::new(
+            "sweeps".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let p =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        project
+            .create_node(NodeInput::object(
+                "space",
+                VACUUM,
+                Shape::Box {
+                    min: p("-20", "-20", "-20"),
+                    max: p("20", "20", "20"),
+                    bevels: Vec::new(),
+                },
+            ))
+            .unwrap();
+        let profile = |name: &str, axis: Axis, min: Point<String>, max: Point<String>| {
+            NodeInput::new(
+                name,
+                NodeKind::Sheet {
+                    axis,
+                    at: "0".into(),
+                    material: None,
+                    profile: Shape::Box {
+                        min,
+                        max,
+                        bevels: Vec::new(),
+                    },
+                    thickness: None,
+                },
+            )
+        };
+        let xy = |x: &str, y: &str| Point::new(Some(x.into()), Some(y.into()), None);
+        let slab = project
+            .create_node(
+                NodeInput::new(
+                    "slab",
+                    NodeKind::Extrude {
+                        material: Some(PEC),
+                        height: "2".into(),
+                        taper: None,
+                    },
+                )
+                .with_children(vec![profile(
+                    "outline",
+                    Axis::Z,
+                    xy("0", "0"),
+                    xy("4", "3"),
+                )]),
+            )
+            .unwrap();
+        project
+            .create_node(
+                NodeInput::new(
+                    "ring",
+                    NodeKind::Revolve {
+                        material: Some(PEC),
+                        axis: Axis::Y,
+                        origin: None,
+                        start_angle: None,
+                        end_angle: None,
+                    },
+                )
+                .with_children(vec![profile(
+                    "section",
+                    Axis::Z,
+                    xy("8", "-1"),
+                    xy("10", "1"),
+                )]),
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.geometry.len(), 3);
+        assert!(model.sheets.is_empty());
+        // The extrude names its cap and corners as the extrusion did.
+        let anchors = project.anchor_points(slab).unwrap();
+        let at = |name: &str| {
+            let anchor = anchors
+                .iter()
+                .find(|anchor| anchor.at.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{name}"));
+            (anchor.point.x, anchor.point.y, anchor.point.z)
+        };
+        assert_eq!(at("end"), (Some(2.0), Some(1.5), Some(2.0)));
+        assert_eq!(at("end·corner 2"), (Some(4.0), Some(3.0), Some(2.0)));
+
+        // Objects no longer take these shapes.
+        let error = project
+            .create_node(NodeInput::object(
+                "old",
+                PEC,
+                Shape::Extrusion {
+                    axis: Axis::Z,
+                    from: "0".into(),
+                    to: "1".into(),
+                    profile: Box::new(Shape::Box {
+                        min: xy("0", "0"),
+                        max: xy("1", "1"),
+                        bevels: Vec::new(),
+                    }),
+                    taper: None,
+                },
+            ))
+            .unwrap_err();
+        assert!(error.to_string().contains("extrude"), "{error}");
+
+        // A sweep without its sheet, and a sheet left without a material,
+        // are issues.
+        let empty = project
+            .create_node(NodeInput::new(
+                "empty",
+                NodeKind::Extrude {
+                    material: Some(PEC),
+                    height: "1".into(),
+                    taper: None,
+                },
+            ))
+            .unwrap();
+        let loose = project
+            .create_node(profile("loose", Axis::Z, xy("0", "0"), xy("1", "1")))
+            .unwrap();
+        let codes = issue_codes(&mut project);
+        assert!(codes.contains(&(IssueTarget::Node { id: empty }, IssueCode::InvalidShape)));
+        assert!(codes.contains(&(IssueTarget::Node { id: loose }, IssueCode::MissingMaterial)));
     }
 
     #[test]

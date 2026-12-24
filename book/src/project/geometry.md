@@ -13,11 +13,13 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 ├── group   { }
 ├── object  { shape, material? }
 ├── boolean { operation, material?, bevels? }    union | subtract | intersect
+├── extrude { material?, height, taper? }        its sheet swept along its axis, 3D
+├── revolve { material?, axis, origin?, start_angle?, end_angle? }   its sheet turned, 3D
 ├── array     { steps: [{ count, step }] }       on a lattice
 ├── mirror    { axis, origin? }                  and the image across a plane
 ├── polar     { axis?, origin?, count }          turned count times about an axis
 ├── symmetric { group, axis?, origin? }          a point group's copies of one part
-├── sheet   { axis, at, profile, material, thickness? }   a conductor of no thickness
+├── sheet   { axis, at, profile, material?, thickness? }  a conductor of no thickness
 ├── wire    { path, radius, material, straight } a thin wire, 3D
 ├── board   { source, copper, dielectrics?, components?, leave_out?, stackup? }   a KiCad board
 └── mesh    { source, material, scale? }         a triangle mesh, such as an STL file
@@ -33,7 +35,8 @@ shape
 ```
 
 3D adds solids ([below](#solids-in-3d)): `sphere`, `ellipsoid`, `cylinder`,
-`cone`, `torus`, `extrusion` and `revolve`.
+`cone` and `torus`; a solid of any other cross-section is a sheet in an
+[extrude or a revolve](#extrude-and-revolve).
 
 ```json
 { "kind": "object", "name": "slab", "material": 2,
@@ -140,22 +143,10 @@ imported geometry comes as [boards](#kicad-boards) and
 sphere    { center, radius }
 ellipsoid { center, radii: { x, y, z } }
 cylinder  { start, end, radius, inner_radius? }   a rod, or a tube with an inner radius
-extrusion { axis, from, to, profile, taper? }     a plane shape swept along an axis
 cone      { start, end, radius, end_radius,
             inner_radius?, inner_end_radius? }    a frustum, hollow with inner radii
 torus     { center, axis, radius, tube_radius }
-revolve   { axis, origin?, profile,
-            start_angle?, end_angle? }            a plane shape turned about an axis
 ```
-
-An extrusion's profile may be any plane shape above, paths included.
-Its `taper`, an angle in degrees, leans the sides in by that angle from
-`from` towards `to` (out when negative), as etched sidewalls or a horn's
-flare: a point at height h along the axis is inside when it lies at
-least (h − from)·tan(taper) inside the profile, so straight sides stay
-flat and corners become rounded where they move out. It must lie
-between −90° and 90°, and an ellipse profile that is not a circle takes
-none.
 
 - A **cone** runs from `start` (of `radius`) to `end` (of `end_radius`);
   either radius may be 0, for a point. With `inner_radius` it is hollow;
@@ -164,22 +155,45 @@ none.
 - A **torus** is a tube of `tube_radius` around a circle of `radius`
   about `axis` through `center`. The tube must not cross the axis
   (`tube_radius` up to `radius`).
-- A **revolve** turns its `profile`, any plane shape above, about the
-  line along `axis` through `origin` (the coordinate origin when absent).
-  The profile is drawn where it lies, in the half-plane of the axis and
-  the first other axis: its x is that axis (y for an `x` axis, x
-  otherwise), its z is `axis`. It must lie on one side of the axis line
+
+## Extrude and revolve
+
+An **extrude** or a **revolve** node fills the solid its one child, a
+[sheet](#sheets-and-wires), sweeps: the sheet is its profile, any plane
+shape, drawn where it lies. The node holds the material; the sheet takes
+none, no thickness and no transform of its own (the node's transform
+moves both). A sweep without one sheet in it, or a sheet with no
+material outside one, is an issue.
+
+```
+extrude { material, height, taper? }                       3D
+revolve { material, axis, origin?, start_angle?, end_angle? }
+```
+
+- An **extrude** pushes its sheet `height` (positive) along the sheet's
+  axis. Its `taper`, an angle in degrees, leans the sides in by that
+  angle as it rises (out when negative), as etched sidewalls or a horn's
+  flare: a point at height h is inside when it lies at least h·tan(taper)
+  inside the profile, so straight sides stay flat and corners become
+  rounded where they move out. It must lie between −90° and 90°, and an
+  ellipse profile that is not a circle takes none.
+- A **revolve** turns its sheet about the line along `axis`, which must
+  lie in the sheet's plane, through `origin` where that crosses the
+  plane (0 when absent): only the origin's coordinate along the plane's
+  other axis matters. The sheet must lie on one side of the line
   (`invalid_shape` otherwise). Whole without angles; with both, it
-  sweeps from `start_angle` to `end_angle`, turning the first other axis
-  towards the second (x towards y about z, x towards z about y, y
-  towards z about x).
+  sweeps from `start_angle` to `end_angle`, counted from the sheet, a
+  positive angle turning it towards its own axis.
+
+A script makes one in one request, the sheet in `children`:
 
 ```json
-{ "kind": "object", "name": "horn", "material": 1,
-  "shape": { "type": "revolve", "axis": "z",
-             "profile": { "type": "polygon", "points": [
-               { "x": "2", "z": "0" }, { "x": "3", "z": "0" },
-               { "x": "8", "z": "20" }, { "x": "7", "z": "20" }] } } }
+{ "kind": "revolve", "name": "horn", "material": 1, "axis": "z",
+  "origin": { "x": "0" },
+  "children": [ { "kind": "sheet", "name": "profile", "axis": "y", "at": "0",
+                  "profile": { "type": "polygon", "points": [
+                    { "x": "2", "z": "0" }, { "x": "3", "z": "0" },
+                    { "x": "8", "z": "20" }, { "x": "7", "z": "20" }] } } ] }
 ```
 
 ## Box bevels
@@ -204,8 +218,8 @@ edge along both faces) and the `edges` it applies to:
   cuts meet; none is refused.
 - Two bevels on opposite edges of a face must fit its width together
   (`invalid_shape` names both edges otherwise). 1D boxes take none.
-- A box as an extrusion's or revolve's profile names its corners in the
-  profile's own axes: `y_max·z_min` for a profile in y and z.
+- A box as a sheet's profile names its edges in the sheet's own axes:
+  `y_max·z_min` for a sheet across x.
 
 ## Transforms
 
@@ -380,7 +394,8 @@ Resolving them would cost cells for nothing.
   thickness on the grid. In 3D the profile is a plane shape that gives
   the two other axes (x and y across z); in 2D the axis is x or z and
   the profile a box along the other, a segment. The mesher puts a line
-  through its plane.
+  through its plane. In an [extrude or a revolve](#extrude-and-revolve)
+  it is that node's profile instead, and takes no material.
 - Its material is a conductor, PEC or a lossy metal; another is an
   `invalid_reference` issue. A sheet of PEC, or of lossy metal at least
   a skin depth thick at the top of the band, is **opaque**, a conductor's
@@ -717,10 +732,10 @@ The features, in the shape's own coordinates:
 | Circle, ellipse, ring, sphere, ellipsoid | `center` |
 | Cylinder, cone | `center`, `start`, `end` (its axis' ends) |
 | Torus | `center` |
-| Revolve | `center` (of its bounds), `origin` |
+| Revolve node | `center` (of its bounds), `origin` |
 | Wire node | `start`, `end`, `middle` (half its length along its runs, or its pieces when straight), `points[k]` |
 | Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
-| Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
+| Extrude node | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
 A corner with a `fillet` or `chamfer`, of a polygon or a box, keeps its
 point as written: the sharp corner the bevel cuts away, off the metal by

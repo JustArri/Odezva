@@ -148,6 +148,24 @@ function nodeFields(info: NodeInfo): NodeInput {
                 material: info.material ?? null,
                 operation: info.operation
             };
+        case 'extrude':
+            return {
+                ...common,
+                kind: 'extrude',
+                material: info.material ?? null,
+                height: info.height.expression,
+                ...(info.taper ? { taper: info.taper.expression } : {})
+            };
+        case 'revolve':
+            return {
+                ...common,
+                kind: 'revolve',
+                material: info.material ?? null,
+                axis: info.axis,
+                ...(info.origin ? { origin: toSource(info.origin) as PointString } : {}),
+                ...(info.start_angle ? { start_angle: info.start_angle.expression } : {}),
+                ...(info.end_angle ? { end_angle: info.end_angle.expression } : {})
+            };
         case 'array':
             return {
                 ...common,

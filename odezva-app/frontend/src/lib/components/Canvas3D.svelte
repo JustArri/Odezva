@@ -56,6 +56,7 @@
     import { ancestors } from '$lib/transform';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
+    import { isSweep } from '$lib/swept';
     import { meshView3d } from '$lib/meshView';
     import { currentLoop, voltagePath, type MeshLines } from '$lib/integrals';
     import { portLines } from '$lib/excitations';
@@ -1218,8 +1219,13 @@
         const nodes: { id: number; boolean: boolean }[] = [];
         for (const hit of hits) {
             const id = hit.object.userData.id as number;
+            // A sweep draws as the object it makes, but is selected as the holder it is.
+            const node = details.geometry.find((entry) => entry.id === id);
             if (!nodes.some((node) => node.id === id))
-                nodes.push({ id, boolean: hit.object.userData.kind === 'boolean' });
+                nodes.push({
+                    id,
+                    boolean: hit.object.userData.kind === 'boolean' || (!!node && isSweep(node))
+                });
         }
         return nodes;
     }

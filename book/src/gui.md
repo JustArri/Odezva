@@ -181,8 +181,10 @@ and blue z, each lettered at its tip.
   centers.
 - Shapes and transforms are edited in the form: x, y and z, and the axis a
   rotation turns about. *Shape* turns an object into a box, sphere,
-  ellipsoid, cylinder, cone, torus or extrusion filling the same box,
-  its axis along z; a revolve is written in the API.
+  ellipsoid, cylinder, cone or torus filling the same box, its axis
+  along z. *Extrude* and *Revolve* on a 3D sheet put it in a new extrude
+  or revolve node as its profile: a solid it sweeps along its axis, or
+  about a line in its plane.
 
 ## Points and regions
 

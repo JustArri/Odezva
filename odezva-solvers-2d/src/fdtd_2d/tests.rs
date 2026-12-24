@@ -1231,7 +1231,7 @@ fn sheet_across(project: &mut Project, material: MaterialId, thickness: Option<&
             NodeKind::Sheet {
                 axis: Axis::Z,
                 at: "30".into(),
-                material,
+                material: Some(material),
                 profile: Shape::Box {
                     min: Point::new(Some("0".into()), None, None),
                     max: Point::new(Some("10".into()), None, None),

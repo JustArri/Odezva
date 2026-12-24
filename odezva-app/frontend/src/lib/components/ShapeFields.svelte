@@ -243,15 +243,6 @@
             [bevel.fillet != null ? 'fillet' : 'chamfer']: size
         }));
 
-    /** Sets a field of a revolve's origin, the coordinate origin until one is given. */
-    function setOrigin(axis: 'x' | 'y' | 'z', expression: string) {
-        if (source.type !== 'revolve') return Promise.resolve();
-        const origin = { x: '0', y: '0', z: '0', ...source.origin };
-        return commit({ ...source, origin: { ...origin, [axis]: expression } });
-    }
-
-    const zero: ExprInfo = { expression: '0', value: { kind: 'value', value: 0 } };
-
     async function copyPoints() {
         if (source.type !== 'polygon' && source.type !== 'path') return;
         await navigator.clipboard.writeText(formatPoints(source.points));
@@ -291,17 +282,13 @@
         </p>
     {:else if shape.type === 'torus'}
         <p>The radius runs from the center to the middle of the tube, around the axis.</p>
-    {:else if shape.type === 'revolve'}
-        <p>
-            Its profile is set through the API for now: drawn in the half-plane of the axis, it
-            turns about the line through the origin along the axis.
-        </p>
-        <p>Leave both angles empty for a whole turn.</p>
-    {:else if shape.type === 'extrusion'}
-        <p>Its profile is set through the API for now.</p>
     {/if}
     {#if !space && !isSolid(shape.type)}
-        <p>Angles in degrees from +x towards +z, counterclockwise in the view.</p>
+        <p>
+            Angles in degrees from +{axes.x} towards +{axes.z}{axes.x === 'x' && axes.z === 'z'
+                ? ', counterclockwise in the view'
+                : ''}.
+        </p>
     {/if}
     <p>To turn, scale or move the shape, use its transform.</p>
 {/snippet}
@@ -546,13 +533,13 @@
             <div class="grid gap-2">
                 <label class="flex flex-col gap-1">
                     <span class="label flex items-center gap-1">
-                        Points ({unit}), one per line: x, z
+                        Points ({unit}), one per line: {axes.x}, {axes.z}
                         <Help title="Points">
                             <p>
-                                Separate x and z by a comma, a tab (as spreadsheets copy columns), a
-                                semicolon or spaces; values may be expressions.
+                                Separate {axes.x} and {axes.z} by a comma, a tab (as spreadsheets copy
+                                columns), a semicolon or spaces; values may be expressions.
                             </p>
-                            <p>A JSON array of [x, z] pairs works too.</p>
+                            <p>A JSON array of [{axes.x}, {axes.z}] pairs works too.</p>
                             <p>Lines starting with # are skipped.</p>
                         </Help>
                     </span>
@@ -780,47 +767,6 @@
                 {unit}
                 info={shape.tube_radius}
                 commit={set('tube_radius')} />
-        </div>
-    {:else if shape.type === 'revolve'}
-        <div class="grid grid-cols-3 gap-3">
-            <div class="flex flex-col gap-1">
-                <span class="label">About</span>
-                <span>{shape.axis}</span>
-            </div>
-            <ExprInput
-                label="Start angle"
-                unit="°"
-                info={or(shape.start_angle)}
-                commit={set('start_angle')} />
-            <ExprInput
-                label="End angle"
-                unit="°"
-                info={or(shape.end_angle)}
-                commit={set('end_angle')} />
-            {#each ['x', 'y', 'z'] as const as axis (axis)}
-                <ExprInput
-                    label="Origin {axis}"
-                    {unit}
-                    info={shape.origin?.[axis] ?? zero}
-                    commit={(expression) => setOrigin(axis, expression)} />
-            {/each}
-        </div>
-    {:else if shape.type === 'extrusion'}
-        <div class="grid grid-cols-3 gap-3">
-            <div class="flex flex-col gap-1">
-                <span class="label">Along</span>
-                <span>{shape.axis}</span>
-            </div>
-            <ExprInput label="From" {unit} info={shape.from} commit={set('from')} />
-            <ExprInput label="To" {unit} info={shape.to} commit={set('to')} />
-            <ExprInput label="Taper" unit="°" info={or(shape.taper)} commit={set('taper')}>
-                {#snippet help()}
-                    <p>
-                        A taper leans the sides in by its angle from the start towards the end; a
-                        negative one leans them out.
-                    </p>
-                {/snippet}
-            </ExprInput>
         </div>
     {/if}
 </div>

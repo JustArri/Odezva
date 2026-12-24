@@ -601,7 +601,7 @@ fn cells_beside_a_strip_follow_its_width() {
                 NodeKind::Sheet {
                     axis: Axis::Z,
                     at: "50".into(),
-                    material: PEC,
+                    material: Some(PEC),
                     profile: Shape::Box {
                         min: Point::new(Some("19.5".into()), Some("10".into()), None),
                         max: Point::new(Some("20.5".into()), Some("30".into()), None),
@@ -698,7 +698,7 @@ fn sheets_reflect_and_pass_as_their_conductance_says() {
                 NodeKind::Sheet {
                     axis: Axis::Z,
                     at: "50".into(),
-                    material,
+                    material: Some(material),
                     profile: Shape::Box {
                         min: Point::new(Some("0".into()), Some("0".into()), None),
                         max: Point::new(Some("2".into()), Some("2".into()), None),
@@ -989,7 +989,7 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
                     NodeKind::Sheet {
                         axis: Axis::Z,
                         at: "18".into(),
-                        material: PEC,
+                        material: Some(PEC),
                         profile: Shape::Box {
                             min: Point::new(Some("8".into()), Some("8".into()), None),
                             max: Point::new(Some("16".into()), Some("16".into()), None),
@@ -5015,7 +5015,7 @@ fn plate_current(thickness: &str) {
                 NodeKind::Sheet {
                     axis: Axis::Z,
                     at: "50".into(),
-                    material: PEC,
+                    material: Some(PEC),
                     profile: Shape::Box {
                         min: Point::new(Some("0".into()), Some("0".into()), None),
                         max: Point::new(Some("2".into()), Some("2".into()), None),
@@ -6856,7 +6856,7 @@ fn a_polygons_sides_along_the_axes_lie_on_mesh_lines() {
             NodeKind::Sheet {
                 axis: Axis::Z,
                 at: "20".into(),
-                material: PEC,
+                material: Some(PEC),
                 profile: Shape::Polygon {
                     points: vec![
                         vertex("10", "10", None),
@@ -6923,7 +6923,7 @@ fn microstrip_port_warnings(half: f64) -> Vec<String> {
             NodeKind::Sheet {
                 axis: Axis::Z,
                 at: "1".into(),
-                material: PEC,
+                material: Some(PEC),
                 profile: Shape::Box {
                     min: Point::new(Some("0".into()), Some("9".into()), None),
                     max: Point::new(Some("30".into()), Some("11".into()), None),
