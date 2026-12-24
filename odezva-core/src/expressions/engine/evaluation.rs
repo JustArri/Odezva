@@ -212,7 +212,15 @@ impl Engine {
                         let right = self.eval_node(right, references, state, call_depth + 1)?;
                         checked_function(*kind, &[left, right])
                     }
-                    _ => unreachable!("parser produced an invalid function argument count"),
+                    arguments => {
+                        let values = arguments
+                            .iter()
+                            .map(|argument| {
+                                self.eval_node(argument, references, state, call_depth + 1)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        checked_function(*kind, &values)
+                    }
                 };
 
                 Ok(result?)

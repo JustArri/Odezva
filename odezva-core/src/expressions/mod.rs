@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub mod ast;
 pub mod engine;
 pub mod lexer;
+pub mod lines;
 pub mod numeric;
 pub mod parser;
 pub mod runtime;

@@ -134,6 +134,8 @@ pub enum Instruction {
 
     /// The program's lookup table at the index, at the register's value.
     Lookup(u16, Register),
+    /// A board line function of the first `count` registers.
+    Line(crate::expressions::lines::LineFunction, [Register; 5], u8),
 }
 
 impl Instruction {
@@ -176,6 +178,7 @@ impl Instruction {
             Self::Min(_, _) => NumericalError::Function(MathFunction::Min),
             Self::Max(_, _) => NumericalError::Function(MathFunction::Max),
             Self::Log(_, _) => NumericalError::Function(MathFunction::Log),
+            Self::Line(line, _, _) => NumericalError::Function(MathFunction::Line(line)),
             Self::Constant(_)
             | Self::LoadEntry(_)
             | Self::LoadTime

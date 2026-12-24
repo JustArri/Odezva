@@ -365,14 +365,17 @@ fn parse_function(
         }
     }
 
-    let expected = kind.argument_count();
-    if arguments.len() != expected {
+    if !kind.takes(arguments.len()) {
+        let expected = match kind.argument_counts() {
+            (fewest, most) if fewest == most => format!("{fewest}"),
+            (fewest, most) => format!("{fewest} or {most}"),
+        };
         return Err(token_err(
             name_token.span,
             input.source,
             format!(
                 "function `{name}` expects {expected} argument{}, found {}",
-                if expected == 1 { "" } else { "s" },
+                if expected == "1" { "" } else { "s" },
                 arguments.len()
             ),
         ));
@@ -668,6 +671,14 @@ mod tests {
 
         let error = parse_source("max(1)").unwrap_err();
         assert_eq!(error.message, "function `max` expects 2 arguments, found 1");
+
+        let error = parse_source("microstrip_z(1, 2)").unwrap_err();
+        assert_eq!(
+            error.message,
+            "function `microstrip_z` expects 3 or 4 arguments, found 2"
+        );
+        assert!(parse_source("microstrip_z(1, 2, 3)").is_ok());
+        assert!(parse_source("microstrip_z(1, 2, 3, 0.1)").is_ok());
     }
 
     #[test]
