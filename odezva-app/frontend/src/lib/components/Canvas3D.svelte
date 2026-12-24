@@ -491,18 +491,33 @@
         }
     }
 
-    /** Boards' dielectric layers: the outline extruded through each, see-through. */
+    /** Boards' dielectric layers, the outline extruded through each, see-through, with
+     * their plated holes; and the holes' copper barrels. */
     function addBoards(inGeometry: boolean, accent: THREE.Color) {
         for (const node of details.geometry.filter(isBoard)) {
             const view = boardView(details, node);
             if (!view || !view.outline.length || !node.enabled || hidden(node.id)) continue;
             const left = new Set(node.leave_out?.layers ?? []);
             const toVectors = (loop: number[][]) => loop.map(([x, y]) => new THREE.Vector2(x, y));
-            const outline = new THREE.Shape(toVectors(view.outline[0]));
-            outline.holes = view.outline.slice(1).map((loop) => new THREE.Path(toVectors(loop)));
+            const leftNets = new Set(node.leave_out?.nets ?? []);
+            const barrels = view.barrels.filter(
+                (barrel) => barrel.top > barrel.bottom && !leftNets.has(barrel.net ?? '')
+            );
             const isSelected = inGeometry && chosen(node.id);
             for (const layer of view.layers) {
                 if (layer.copper || left.has(layer.name) || layer.top <= layer.bottom) continue;
+                const outline = new THREE.Shape(toVectors(view.outline[0]));
+                outline.holes = view.outline
+                    .slice(1)
+                    .map((loop) => new THREE.Path(toVectors(loop)));
+                // Barrels through this layer drill it; the model fills them with copper.
+                for (const barrel of barrels) {
+                    if (barrel.bottom > layer.bottom + 1e-9 || barrel.top < layer.top - 1e-9)
+                        continue;
+                    const hole = new THREE.Path();
+                    hole.absarc(barrel.at[0], barrel.at[1], barrel.radius, 0, 2 * Math.PI, true);
+                    outline.holes.push(hole);
+                }
                 const id = node.dielectrics?.[layer.name];
                 const material = details.materials.find((m) => m.id === id);
                 const { r, g, b } = material?.rgba ?? { r: 60, g: 140, b: 80 };
@@ -535,6 +550,45 @@
                     slab.userData.kind = node.kind;
                     pickable.push(slab);
                     content.add(slab);
+                }
+            }
+            const copper = details.materials.find((m) => m.id === node.copper);
+            const { r, g, b } = copper?.rgba ?? { r: 200, g: 120, b: 60 };
+            const barrelMaterial = new THREE.MeshStandardMaterial({
+                color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
+                emissive: isSelected ? accent : new THREE.Color(0),
+                emissiveIntensity: isSelected ? 0.8 : 0,
+                roughness: 0.6,
+                metalness: 0.2
+            });
+            const shapes = new Map<string, THREE.CylinderGeometry>();
+            for (const barrel of barrels) {
+                const height = barrel.top - barrel.bottom;
+                const key = `${barrel.radius}:${height}`;
+                let geometry = shapes.get(key);
+                if (!geometry) {
+                    geometry = new THREE.CylinderGeometry(barrel.radius, barrel.radius, height, 16);
+                    // Upright along z, from its bottom.
+                    geometry.rotateX(Math.PI / 2);
+                    geometry.translate(0, 0, height / 2);
+                    shapes.set(key, geometry);
+                }
+                for (const map of nodeMaps(details, node)) {
+                    const rod = new THREE.Mesh(geometry, barrelMaterial);
+                    rod.matrixAutoUpdate = false;
+                    rod.matrix
+                        .copy(matrixOf(map))
+                        .multiply(
+                            new THREE.Matrix4().makeTranslation(
+                                barrel.at[0],
+                                barrel.at[1],
+                                barrel.bottom
+                            )
+                        );
+                    rod.userData.id = node.id;
+                    rod.userData.kind = node.kind;
+                    pickable.push(rod);
+                    content.add(rod);
                 }
             }
         }
