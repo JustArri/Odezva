@@ -40,7 +40,8 @@ anchors that become frames.
 
 ### Foundations (unlock the rest)
 
-1. **Signed distance per node, internal.** Exact for primitives and
+1. **Signed distance per node, internal** ([proposal](shell-offset.md)).
+   Exact for primitives and
    profiles (taper already computes it in 2D), a bound through
    booleans. Gives offset, shell, thicken and rim bevels, and better
    conformal fill fractions and normals in the 3D solver. No model
@@ -69,7 +70,7 @@ anchors that become frames.
 
 ### Operation nodes
 
-5. **Shell and offset.** `shell { thickness, side, open: [faces] }` over
+5. **Shell and offset** ([proposal](shell-offset.md)). `shell { thickness, side, open: [faces] }` over
    one child, `offset { distance }` for a solid or a profile. Exact
    cases only: erosion through intersect and subtract, dilation through
    union; the rest refused with an issue, never the SDF approximation.
