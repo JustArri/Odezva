@@ -40,7 +40,8 @@
         regionAroundMiddle,
         regionText
     } from '$lib/points';
-    import { formatNumber, lengthUnits, unitOf } from '$lib/units';
+    import { formatNumber, frequencyScale, frequencyUnits, lengthUnits, unitOf } from '$lib/units';
+    import TouchstoneFields from './TouchstoneFields.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { freshName } from '$lib/materials';
@@ -73,6 +74,12 @@
     const inductance = $derived(unitOf(details.units, 'inductance'));
     const capacitance = $derived(unitOf(details.units, 'capacitance'));
     let error = $state<string | null>(null);
+    const frequency = $derived({
+        scale: frequencyScale[details.units.frequency],
+        unit: frequencyUnits[details.units.frequency]
+    });
+    /** The port whose load becomes a Touchstone block once a file is loaded. */
+    let pendingBlock = $state<number | null>(null);
 
     const typeLabels: Record<ExcitationKindString['type'], string> = {
         waveguide_port: 'Waveguide port',
@@ -854,17 +861,29 @@
                                         waves, zero at the conjugate match, which for a linear
                                         structure is what driving through the load would give.
                                     </p>
-                                    <p>A Touchstone block as a load is set through the API.</p>
+                                    <p>
+                                        A Touchstone block is the device's measured or simulated
+                                        one-port, fitted as an element's is.
+                                    </p>
                                 </Help>
                                 <select
                                     class="control w-52"
                                     aria-label="Load of {target.name}"
-                                    value={load?.type === 'rlc'
-                                        ? load.topology
-                                        : (load?.type ?? 'none')}
-                                    disabled={load != null && load.type !== 'rlc'}
+                                    value={pendingBlock === target.id
+                                        ? 'touchstone'
+                                        : load?.type === 'rlc'
+                                          ? load.topology
+                                          : (load?.type ?? 'none')}
+                                    disabled={load != null &&
+                                        load.type !== 'rlc' &&
+                                        load.type !== 'touchstone'}
                                     onchange={(event) => {
                                         const topology = event.currentTarget.value;
+                                        if (topology === 'touchstone') {
+                                            pendingBlock = target.id;
+                                            return;
+                                        }
+                                        pendingBlock = null;
                                         const circuit =
                                             load?.type === 'rlc'
                                                 ? toSource(load)
@@ -880,7 +899,8 @@
                                     <option value="none">None</option>
                                     <option value="series">Series R, L and C</option>
                                     <option value="parallel">Parallel R, L and C</option>
-                                    {#if load != null && load.type !== 'rlc'}
+                                    <option value="touchstone">Touchstone block</option>
+                                    {#if load != null && load.type !== 'rlc' && load.type !== 'touchstone'}
                                         <option value={load.type}>{load.type}</option>
                                     {/if}
                                 </select>
@@ -902,6 +922,16 @@
                                                 )} />
                                     {/each}
                                 </div>
+                            {:else if load?.type === 'touchstone' || pendingBlock === target.id}
+                                <TouchstoneFields
+                                    block={load?.type === 'touchstone' ? load : null}
+                                    {frequency}
+                                    waiting="The load stays as it is until a file is loaded."
+                                    commit={(circuit) =>
+                                        run(async () => {
+                                            await patchKind(target, ['load'], { circuit });
+                                            pendingBlock = null;
+                                        })} />
                             {/if}
                         </section>
                     {/if}
