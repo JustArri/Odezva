@@ -1242,7 +1242,21 @@ impl Model {
             patterned: BTreeSet::new(),
             sheets: Vec::new(),
             wires: Vec::new(),
+            placed: &placer.locals,
+            first_copy: true,
+            copy_depth: 0,
         };
+        for (&id, message) in &placer.failures {
+            flattener.issues.push(ModelIssue {
+                target: IssueTarget::Node { id },
+                field: Some("place".into()),
+                code: IssueCode::Unplaceable,
+                message: format!(
+                    "'{}' cannot be placed: {message}",
+                    definition.geometry.path(id)
+                ),
+            });
+        }
         let model_objects = flattener.top(None, Some(Affine::IDENTITY));
         let model_sheets = std::mem::take(&mut flattener.sheets);
         let model_wires = std::mem::take(&mut flattener.wires);
@@ -1809,6 +1823,14 @@ struct Flattener<'a, S> {
     patterned: BTreeSet<NodeId>,
     sheets: Vec<ModelSheet>,
     wires: Vec<ModelWire>,
+    /// The maps of placed and top-level nodes, which their transforms
+    /// alone do not give: to the parent's frame, or the world's.
+    placed: &'a BTreeMap<NodeId, Option<Affine>>,
+    /// Whether the walk is in the first copy of every copy node it is in,
+    /// where top-level nodes go.
+    first_copy: bool,
+    /// How many copy nodes the walk is in.
+    copy_depth: usize,
 }
 
 /// Drops the entries of `list` from `start` on that an earlier one repeats.
@@ -2205,16 +2227,22 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             Some(NodeKind::Array { .. })
         );
         let outer = self.binding;
+        let first = self.first_copy;
         let copies = self.copy_maps(id, map);
+        self.copy_depth += 1;
         let result = copies
             .into_iter()
-            .map(|(index, map, state)| {
+            .enumerate()
+            .map(|(n, (index, map, state))| {
                 self.binding = outer.inside(id, array, &index, state);
+                self.first_copy = first && n == 0;
                 let result = walk(self, map);
                 (index, result)
             })
             .collect();
+        self.copy_depth -= 1;
         self.binding = outer;
+        self.first_copy = first;
         result
     }
 
@@ -2268,12 +2296,70 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             if !node.enabled() || self.left_out.geometry.contains(&id) {
                 continue;
             }
+            if node.top_level() && self.copy_depth > 0 {
+                // Copy nodes leave a top-level node one, as outside them.
+                if !self.first_copy {
+                    continue;
+                }
+                let engine = &definition.expressions;
+                let mut used = crate::data::field::copy_variables(node.kind(), engine);
+                used.merge_copies(crate::data::field::copy_variables(node.transform(), engine));
+                if used.copies() {
+                    self.issues.push(ModelIssue {
+                        target: IssueTarget::Node { id },
+                        field: None,
+                        code: IssueCode::InvalidReference,
+                        message: format!(
+                            "{} '{}' is top level, so no copy node copies it: it has no copy \
+                             index to use",
+                            node.kind().name(),
+                            nodes.path(id)
+                        ),
+                    });
+                    continue;
+                }
+            }
+            if let Some(place) = node.place()
+                && self.copy_depth > 0
+            {
+                let engine = &definition.expressions;
+                let mut used = crate::data::field::copy_variables(node.transform(), engine);
+                if let crate::data::node::NodeRef::Id(target) = place.on.node
+                    && let Some(target) = nodes.get(target)
+                {
+                    used.merge_copies(crate::data::field::copy_variables(target.kind(), engine));
+                    used.merge_copies(crate::data::field::copy_variables(
+                        target.transform(),
+                        engine,
+                    ));
+                }
+                if used.copies() {
+                    self.warnings.push(ModelIssue {
+                        target: IssueTarget::Node { id },
+                        field: Some("place".into()),
+                        code: IssueCode::Unsupported,
+                        message: format!(
+                            "{} '{}' is placed with copy 0's values in every copy: its \
+                             transform or its target uses a copy index",
+                            node.kind().name(),
+                            nodes.path(id)
+                        ),
+                    });
+                }
+            }
             let values = self.values(id, node.transform());
             check_fields(IssueTarget::Node { id }, "transform.", &values, self.issues);
-            let own = constant_transform(&values).map(|t| Affine::of(&t));
-            let map = match (outer, own) {
-                (Some(outer), Some(own)) => Some(outer.then_after(&own)),
-                _ => None,
+            let own = match self.placed.get(&id) {
+                Some(local) => *local,
+                None => constant_transform(&values).map(|t| Affine::of(&t)),
+            };
+            let map = if node.top_level() {
+                own
+            } else {
+                match (outer, own) {
+                    (Some(outer), Some(own)) => Some(outer.then_after(&own)),
+                    _ => None,
+                }
             };
             result.push((id, map));
         }
@@ -2826,13 +2912,15 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                     }
                     let mut copies = copies.into_iter();
                     let (first_index, first) = copies.next().unwrap_or_default();
-                    let mut rest: Vec<_> = copies
-                        .map(|(index, objects)| (index, objects.into_iter()))
-                        .collect();
+                    let mut rest: Vec<_> = copies.collect();
                     for mut object in first {
                         let mut placed = vec![(first_index.clone(), object.body)];
+                        // The same node's object in each copy: a top-level
+                        // node is in the first alone.
                         for (index, copy) in &mut rest {
-                            placed.extend(copy.next().map(|other| (index.clone(), other.body)));
+                            if let Some(at) = copy.iter().position(|other| other.id == object.id) {
+                                placed.push((index.clone(), copy.remove(at).body));
+                            }
                         }
                         let squares = corners.map_or_else(Vec::new, |(_, width)| {
                             corner_boxes(&placed, dimension, width)

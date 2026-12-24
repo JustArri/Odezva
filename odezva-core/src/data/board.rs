@@ -307,6 +307,26 @@ fn copper_heights(board: &kicad::Board) -> BTreeMap<String, (Real, Option<Real>)
         .collect()
 }
 
+/// The box around `board`, in its frame, m: its outline across, its
+/// copper layers up.
+pub fn extent(board: &kicad::Board) -> Option<([Real; 3], [Real; 3])> {
+    let heights = copper_heights(board);
+    let (low, high) = heights.values().fold(
+        (Real::INFINITY, Real::NEG_INFINITY),
+        |(low, high), (z, _)| (low.min(*z), high.max(*z)),
+    );
+    let mut min = [Real::INFINITY, Real::INFINITY, low];
+    let mut max = [Real::NEG_INFINITY, Real::NEG_INFINITY, high];
+    for vertex in board.outline.first()? {
+        for point in std::iter::once(vertex.at).chain(vertex.through) {
+            let [x, y] = place(point);
+            min = [min[0].min(x), min[1].min(y), min[2]];
+            max = [max[0].max(x), max[1].max(y), max[2]];
+        }
+    }
+    (min.iter().zip(&max).all(|(a, b)| a <= b)).then_some((min, max))
+}
+
 /// What `board` puts in the model, less what `leave_out` names.
 pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
     let kept_layer = |name: &str| !leave_out.layers.contains(name);
@@ -484,17 +504,9 @@ pub fn pad_features(board: &kicad::Board) -> Vec<Feature> {
             {
                 continue;
             }
-            features.push(Feature {
-                name: name.clone(),
-                point: [x, y, heights[*top].0],
-                face: None,
-            });
+            features.push(Feature::at(name.clone(), [x, y, heights[*top].0]));
             for (layer, &(z, _)) in &heights {
-                features.push(Feature {
-                    name: format!("{name}@{layer}"),
-                    point: [x, y, z],
-                    face: None,
-                });
+                features.push(Feature::at(format!("{name}@{layer}"), [x, y, z]));
             }
         }
     }
