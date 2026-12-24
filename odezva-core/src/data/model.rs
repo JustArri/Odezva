@@ -850,6 +850,9 @@ pub enum IssueCode {
     /// A warning: a multiport block whose S is not reciprocal, fitted as it
     /// is.
     NonreciprocalBlock,
+    /// A warning: an element that names no state of its part model, or one
+    /// it lacks, and runs as its first.
+    PartModelState,
     /// A warning: a sweep or optimization varies a value of an element
     /// that runs as a part model, which the model doesn't use.
     ModelIgnoresValue,
@@ -5405,13 +5408,14 @@ enum Resolved {
 /// project has a model of it that can be used; warns, on the first element
 /// that names it, how it was used or why not.
 fn part_model_block(
-    number: &str,
+    (number, state, paths): (&str, Option<&str>, usize),
     known: &PartModelUse,
     (target, what): (IssueTarget, &str),
     (issues, warnings): (&mut Vec<ModelIssue>, &mut Vec<ModelIssue>),
 ) -> Option<Resolved> {
     let model = known.models.get(number)?;
-    let network = match &model.data {
+    let (file_name, data, _) = model.pick(state);
+    let network = match data {
         PartData::Network(network) => network,
         PartData::Diode(diode) => return Some(Resolved::Diode(diode.parameters.clone())),
     };
@@ -5421,8 +5425,22 @@ fn part_model_block(
         code,
         message,
     };
-    let named = format!("part model '{number}' ('{}')", model.file_name);
-    let (mut block, measured) = match network.element_block() {
+    let named = format!("part model '{number}' ('{file_name}')");
+    // An element of one path takes a one-port or a part in a two-port; one
+    // of a path per port, the whole network.
+    let found = if paths == 1 {
+        network
+            .element_block()
+            .map(|(block, measured)| (block, Some(measured)))
+    } else if paths == network.ports {
+        Ok((network.block(), None))
+    } else {
+        Err(format!(
+            "it has {} ports, and the element spans {paths} paths",
+            network.ports
+        ))
+    };
+    let (mut block, measured) = match found {
         Ok(found) => found,
         Err(problem) => {
             warnings.push(warn(
@@ -5432,8 +5450,8 @@ fn part_model_block(
             return None;
         }
     };
-    block.source = Some(model.file_name.clone());
-    if measured == Measured::Shunt {
+    block.source = Some(file_name.to_owned());
+    if measured == Some(Measured::Shunt) {
         warnings.push(warn(
             IssueCode::ShuntModel,
             format!(
@@ -5503,7 +5521,8 @@ fn build_elements(
     part_models: PartModelUse,
 ) -> Vec<ModelElement> {
     let mut model = Vec::new();
-    let mut blocks: HashMap<String, Option<Resolved>> = HashMap::new();
+    // By part number, state and paths.
+    let mut blocks: HashMap<(String, Option<String>, usize), Option<Resolved>> = HashMap::new();
     // Each board's parts that run ideal, and whether any is a diode.
     let mut ideal: BTreeMap<NodeId, (Vec<String>, bool)> = BTreeMap::new();
     for (id, element) in elements.iter() {
@@ -5513,12 +5532,40 @@ fn build_elements(
         let target = IssueTarget::Element { id };
         let what = format!("element '{}'", element.name());
         let measured = element.model().and_then(|number| {
-            if !blocks.contains_key(number) {
-                let block =
-                    part_model_block(number, &part_models, (target, &what), (issues, warnings));
-                blocks.insert(number.to_owned(), block);
+            let model = part_models.models.get(number)?;
+            let (_, _, fell_back) = model.pick(element.state());
+            if fell_back {
+                let first = model.state.clone().unwrap_or_default();
+                warnings.push(ModelIssue {
+                    target,
+                    field: Some("state".into()),
+                    code: IssueCode::PartModelState,
+                    message: match element.state() {
+                        Some(state) => format!(
+                            "part model '{number}' has no state '{state}': it runs as its \
+                             first, '{first}'"
+                        ),
+                        None => format!(
+                            "it names no state of part model '{number}': it runs as its first, \
+                             '{first}'"
+                        ),
+                    },
+                });
             }
-            blocks[number].clone()
+            let state = (!fell_back)
+                .then(|| element.state().map(str::to_owned))
+                .flatten();
+            let key = (number.to_owned(), state, element.ports().len() + 1);
+            if !blocks.contains_key(&key) {
+                let block = part_model_block(
+                    (number, key.1.as_deref(), key.2),
+                    &part_models,
+                    (target, &what),
+                    (issues, warnings),
+                );
+                blocks.insert(key.clone(), block);
+            }
+            blocks[&key].clone()
         });
         let is_diode = matches!(element.circuit(), Circuit::Diode(_));
         let measured = match measured {

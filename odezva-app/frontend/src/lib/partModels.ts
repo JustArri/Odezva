@@ -6,6 +6,8 @@ export type ModelState =
     | { kind: 'measured'; model: PartModelInfo }
     /** A diode on its maker's SPICE model. */
     | { kind: 'spice'; model: PartModelInfo }
+    /** A multipin part as its maker's network, in `state` when it has states. */
+    | { kind: 'multiport'; model: PartModelInfo; state: string | null }
     /** Its model can't be used, for `reason`. */
     | { kind: 'unusable'; model: PartModelInfo; reason: string }
     /** A diode on SPICE parameters of its own. */
@@ -41,6 +43,19 @@ export function modelState(element: ElementInfo, models: PartModelInfo[]): Model
     if (!number) return own ?? { kind: 'none' };
     const model = models.find((model) => model.part_number === number);
     if (!model) return own ?? { kind: 'missing', number };
+    const paths = (element.ports?.length ?? 0) + 1;
+    if (paths > 1) {
+        if (model.ports !== paths)
+            return {
+                kind: 'unusable',
+                model,
+                reason: `it has ${model.ports ?? 'no'} ports, and the element spans ${paths} paths`
+            };
+        const states = (model.states ?? []).map((state) => state.name);
+        const state =
+            element.state && states.includes(element.state) ? element.state : (states[0] ?? null);
+        return { kind: 'multiport', model, state };
+    }
     if (model.diode) {
         return diode
             ? { kind: 'spice', model }
@@ -79,7 +94,19 @@ export function matchFiles<F extends { name: string }>(
 }
 
 /** The Touchstone files and SPICE libraries a part model may come from. */
-export const partModelFiles = '.s1p,.s2p,.y1p,.y2p,.z1p,.z2p,.ts,.lib,.mod,.spice,.cir,.txt';
+export const partModelFiles = [
+    ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((n) => [`.s${n}p`, `.y${n}p`, `.z${n}p`]),
+    '.ts,.lib,.mod,.spice,.cir,.txt'
+].join(',');
+
+/** A pad's number from its anchor name: `FL1.3` is pad 3 of FL1. */
+export const padNumber = (anchor: string, reference: string) =>
+    anchor.startsWith(`${reference}.`) ? anchor.slice(reference.length + 1) : anchor;
+
+/** A footprint's pad numbers, each once, in order. */
+export const padNumbers = (anchors: string[], reference: string) => [
+    ...new Set(anchors.map((anchor) => padNumber(anchor, reference)))
+];
 
 /** Files the user picks, as text. */
 export function pickModelFiles(multiple: boolean): Promise<{ name: string; content: string }[]> {

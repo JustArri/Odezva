@@ -645,6 +645,10 @@ pub struct ElementInput {
     /// as, when the project has one; its circuit is the stand-in otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The named state of its part model it runs as; absent, the model's
+    /// first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     #[serde(flatten)]
     pub placing: Placing,
 }
@@ -665,6 +669,10 @@ pub struct ElementPatch {
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub model: Option<Option<String>>,
+    /// A state's name sets it, `null` removes it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub state: Option<Option<String>>,
     #[serde(flatten)]
     pub placing: PlacingPatch,
 }
@@ -683,6 +691,8 @@ pub struct ElementInfo {
     pub circuit: Circuit<ExprInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     #[serde(flatten)]
     pub placing: Placing,
 }
@@ -699,6 +709,8 @@ pub struct Element {
     circuit: Circuit<ExprField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
     #[serde(flatten)]
     placing: Placing,
 }
@@ -742,6 +754,11 @@ impl Element {
         self.model.as_deref()
     }
 
+    /// The named state of its part model it runs as, if any.
+    pub fn state(&self) -> Option<&str> {
+        self.state.as_deref()
+    }
+
     pub(crate) fn placing_mut(&mut self) -> &mut Placing {
         &mut self.placing
     }
@@ -764,6 +781,7 @@ impl Element {
             ports: field_infos(&self.ports, engine),
             circuit: field_infos(&self.circuit, engine),
             model: self.model.clone(),
+            state: self.state.clone(),
             placing: self.placing.clone(),
         }
     }
@@ -776,6 +794,17 @@ fn check_model(model: Option<String>) -> Result<Option<String>, ProjectError> {
             "model: a part number is not empty".into(),
         )),
         Some(number) => Ok(Some(number.trim().to_owned())),
+        None => Ok(None),
+    }
+}
+
+/// A state's name, trimmed; an empty one is refused.
+fn check_state(state: Option<String>) -> Result<Option<String>, ProjectError> {
+    match state {
+        Some(name) if name.trim().is_empty() => Err(ProjectError::InvalidElement(
+            "state: a state's name is not empty".into(),
+        )),
+        Some(name) => Ok(Some(name.trim().to_owned())),
         None => Ok(None),
     }
 }
@@ -844,6 +873,7 @@ impl Elements {
             ports: parts.ports,
             circuit: parts.circuit,
             model: check_model(input.model)?,
+            state: check_state(input.state)?,
             placing: input.placing,
         });
         Ok((id, changes))
@@ -912,12 +942,16 @@ impl Elements {
         }
 
         let model = patch.model.map(check_model).transpose()?;
+        let state = patch.state.map(check_state).transpose()?;
         let element = self.items.get_mut(id).expect("checked");
         if let Some(name) = name {
             element.name = name;
         }
         if let Some(model) = model {
             element.model = model;
+        }
+        if let Some(state) = state {
+            element.state = state;
         }
         element.placing = patch.placing.applied(&element.placing);
         let mut changes = ChangeSet::default();

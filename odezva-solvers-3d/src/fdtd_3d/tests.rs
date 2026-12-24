@@ -814,6 +814,7 @@ fn speed_of(solver: &dyn Solver, id: &str) {
     if let Some(circuit) = load {
         project
             .create_element(crate::data::element::ElementInput {
+                state: None,
                 ports: Vec::new(),
                 model: None,
                 placing: Default::default(),
@@ -3133,6 +3134,7 @@ fn strip_line() -> Project {
 fn across(project: &mut Project, name: &str, circuit: crate::data::element::Circuit<String>) {
     project
         .create_element(crate::data::element::ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             placing: Default::default(),
@@ -3316,6 +3318,7 @@ fn strip_with_block() -> Project {
     let frequencies: Vec<f64> = (0..61).map(|k| 0.5e9 + k as f64 * 0.05e9).collect();
     project
         .create_element(ElementInput {
+            state: None,
             name: "pair".into(),
             position: point("0", "0", "25"),
             end: Some(point("1", "0", "25")),
@@ -3896,6 +3899,7 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
     project
         .create_element(ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             placing: Default::default(),
@@ -4073,6 +4077,7 @@ fn lossy_wire_line(sigma: &str, solver: &str) -> (Results<Array>, f64) {
     dipole(&mut project, "feed", ("20", "20"), ("0", "4"));
     project
         .create_element(ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             placing: Default::default(),
@@ -6342,6 +6347,7 @@ fn elements_and_discrete_ports_run_on_the_gpu_as_on_the_cpu() {
     // every step.
     project
         .create_element(crate::data::element::ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             placing: Default::default(),
@@ -6541,6 +6547,7 @@ fn diodes_and_circuits_run_on_the_gpu_as_on_the_cpu() {
     );
     project
         .create_element(crate::data::element::ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             placing: Default::default(),

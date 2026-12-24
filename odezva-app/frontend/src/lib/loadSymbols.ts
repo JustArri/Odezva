@@ -81,15 +81,21 @@ function copyMaps(details: ProjectDetails, parent: unknown, excitation: boolean)
 
 /** Every lumped element and discrete port, voltage source and current source. */
 export function loadsOf(details: ProjectDetails): Load[] {
-    const loads: Load[] = details.elements.map((element) => ({
-        section: 'elements',
-        id: element.id,
-        name: element.name,
-        position: element.position,
-        end: element.end,
-        kind: circuitSymbol(element.circuit),
-        copies: copyMaps(details, element.parent, false)
-    }));
+    // A multiport block draws each port's path, the first at `position`.
+    const loads: Load[] = details.elements.flatMap((element) => {
+        const kind = circuitSymbol(element.circuit);
+        const copies = copyMaps(details, element.parent, false);
+        const paths = [{ position: element.position, end: element.end }, ...(element.ports ?? [])];
+        return paths.map(({ position, end }) => ({
+            section: 'elements' as const,
+            id: element.id,
+            name: element.name,
+            position,
+            end,
+            kind,
+            copies
+        }));
+    });
     for (const excitation of details.excitations) {
         const kind = excitation.kind;
         if (

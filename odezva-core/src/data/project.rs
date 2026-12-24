@@ -32,8 +32,8 @@ use crate::{
         order::Order,
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
         part_model::{
-            PartData, PartModel, PartModelInfo, PartModelInput, PartModels, read_spice_diode,
-            read_touchstone,
+            PartData, PartModel, PartModelInfo, PartModelInput, PartModelPatch, PartModels,
+            PartState, PartStateInfo, PartStateInput, read_spice_diode, read_touchstone,
         },
         placing::{AnchorPoint, End, end_of},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
@@ -395,6 +395,12 @@ fn parents(nodes: &Nodes) -> impl Fn(NodeId) -> Option<NodeId> + '_ {
 
 /// A part model as clients see it.
 fn part_model_info(number: &str, model: &PartModel, elements: &Elements) -> PartModelInfo {
+    let band = |network: &crate::data::part_model::Network| {
+        [
+            network.frequencies[0],
+            *network.frequencies.last().expect("two at least"),
+        ]
+    };
     let mut info = PartModelInfo {
         part_number: number.to_owned(),
         file_name: model.file_name.clone(),
@@ -403,6 +409,24 @@ fn part_model_info(number: &str, model: &PartModel, elements: &Elements) -> Part
         diode: None,
         measured: None,
         problem: None,
+        pads: model.pads.clone(),
+        reference: model.reference.clone(),
+        states: std::iter::once((model.state.as_deref(), &model.file_name, &model.data))
+            .chain(
+                model
+                    .states
+                    .iter()
+                    .map(|state| (Some(state.name.as_str()), &state.file_name, &state.data)),
+            )
+            .filter_map(|(name, file_name, data)| match (name, data) {
+                (Some(name), PartData::Network(network)) => Some(PartStateInfo {
+                    name: name.to_owned(),
+                    file_name: file_name.clone(),
+                    band: band(network),
+                }),
+                _ => None,
+            })
+            .collect(),
         elements: elements
             .iter()
             .filter(|(_, element)| element.model() == Some(number))
@@ -411,15 +435,20 @@ fn part_model_info(number: &str, model: &PartModel, elements: &Elements) -> Part
     };
     match &model.data {
         PartData::Network(network) => {
+            // A network of a port per pad is no two-pad part.
             match network.element_block() {
                 Ok((_, measured)) => info.measured = Some(measured),
+                Err(_) if !model.pads.is_empty() => {}
+                Err(_) if network.ports > 2 => {
+                    info.problem = Some(format!(
+                        "it has {} ports: give it the pad of each port",
+                        network.ports
+                    ));
+                }
                 Err(problem) => info.problem = Some(problem),
             }
             info.ports = Some(network.ports);
-            info.band = Some([
-                network.frequencies[0],
-                *network.frequencies.last().expect("two at least"),
-            ]);
+            info.band = Some(band(network));
         }
         PartData::Diode(diode) => info.diode = Some(diode.clone()),
     }
@@ -1156,8 +1185,17 @@ impl ProjectDefinition {
     ) -> Result<(), ProjectError> {
         let references: HashSet<String> = boards
             .iter()
-            .flat_map(|board| board::components(board).0)
-            .map(|component| component.reference)
+            .flat_map(|board| {
+                board::components(board)
+                    .0
+                    .into_iter()
+                    .map(|component| component.reference)
+                    .chain(
+                        board::multipins(board)
+                            .into_iter()
+                            .map(|part| part.reference),
+                    )
+            })
             .collect();
         let made: Vec<ElementId> = self
             .elements
@@ -1397,7 +1435,192 @@ impl ProjectDefinition {
             };
             self.place_part_element((id, part), &component, kept, circuit)?;
         }
+        let placed = self.board_multipins(id, board, &mut notes)?;
+        // A part made a multiport block needs no word on its pads.
+        notes.retain(|note| {
+            !placed
+                .iter()
+                .any(|reference| note.starts_with(&format!("{reference} ")))
+        });
         Ok(notes)
+    }
+
+    /// Gives board `id`'s parts of more than two pads whose part model has
+    /// a pad per port their multiport elements, each on its part node:
+    /// keeps the one there, its paths, part number and block now the
+    /// model's and its state kept, or makes it; removes the multiport
+    /// element of a part whose model is gone or can't place it. Answers the
+    /// parts placed; notes why a part with a network model could not be.
+    fn board_multipins(
+        &mut self,
+        id: NodeId,
+        board: &crate::data::kicad::Board,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<String>, ProjectError> {
+        use crate::data::element::{Circuit, ElementPort};
+        let mut placed = Vec::new();
+        for multipin in board::multipins(board) {
+            let Some(part) = self.board_part(id, &multipin.reference) else {
+                continue;
+            };
+            let reference = multipin.reference.clone();
+            let kept = self.part_element(id, &reference);
+            let kept_block = kept.filter(|&element| {
+                self.elements
+                    .get(element)
+                    .is_some_and(|element| !element.ports().is_empty())
+            });
+            let model = multipin
+                .part_number
+                .as_deref()
+                .and_then(|number| Some((number, self.part_models.get(number)?)));
+            let plan = match model {
+                Some((number, model)) if model.ports().is_some() => {
+                    let has = |pad: &str| multipin.pads.iter().any(|(number, _)| number == pad);
+                    let ground = multipin.reference_pad(model.reference.as_deref(), &model.pads);
+                    if model.pads.is_empty() {
+                        Err(format!(
+                            "{reference}: part model '{number}' has {} ports: give it the pad \
+                             of each port to place it",
+                            model.ports().unwrap_or_default()
+                        ))
+                    } else if let Some(pad) = model.pads.iter().find(|pad| !has(pad)) {
+                        Err(format!(
+                            "{reference} has no pad '{pad}', which part model '{number}' names: \
+                             left out"
+                        ))
+                    } else {
+                        match ground {
+                            Some(ground) if has(&ground) => {
+                                Ok((number.to_owned(), model.pads.clone(), ground))
+                            }
+                            Some(ground) => Err(format!(
+                                "{reference} has no pad '{ground}', the reference part model \
+                                 '{number}' names: left out"
+                            )),
+                            None => Err(format!(
+                                "{reference}: part model '{number}' names no reference pad, and \
+                                 none of its pads is on a GND net: left out"
+                            )),
+                        }
+                    }
+                }
+                _ => {
+                    // Connectors and ICs have no model: no word on them.
+                    if let Some(element) = kept_block {
+                        self.drop_element(element)?;
+                    }
+                    continue;
+                }
+            };
+            let (number, pads, ground) = match plan {
+                Ok(plan) => plan,
+                Err(note) => {
+                    notes.push(note);
+                    if let Some(element) = kept_block {
+                        self.drop_element(element)?;
+                    }
+                    continue;
+                }
+            };
+            if kept.is_none() && self.elements.iter().any(|(_, e)| e.name() == reference) {
+                notes.push(format!(
+                    "{reference}: an element of that name exists, so it was left out"
+                ));
+                continue;
+            }
+            let state = kept
+                .and_then(|element| self.elements.get(element))
+                .and_then(|element| element.state().map(str::to_owned));
+            let model = &self.part_models[&number];
+            let (file_name, data, _) = model.pick(state.as_deref());
+            let PartData::Network(network) = data else {
+                continue;
+            };
+            let mut block = network.block();
+            block.source = Some(file_name.to_owned());
+            let anchor = |pad: &str| Point {
+                anchor: Some(Anchor {
+                    node: NodeRef::Id(id),
+                    at: Some(multipin.anchor(pad)),
+                }),
+                x: None,
+                y: None,
+                z: None,
+            };
+            let ports: Vec<ElementPort<String>> = pads[1..]
+                .iter()
+                .map(|pad| ElementPort {
+                    position: anchor(pad),
+                    end: anchor(&ground),
+                })
+                .collect();
+            let circuit: Circuit<String> = Circuit::Touchstone(Box::new(block));
+            match kept {
+                Some(element) => {
+                    let patch = ElementPatch {
+                        position: Some(anchor(&pads[0])),
+                        end: Some(Some(anchor(&ground))),
+                        ports: Some(ports),
+                        circuit: Some(circuit),
+                        model: Some(Some(number.clone())),
+                        ..ElementPatch::default()
+                    };
+                    self.elements.update(
+                        element,
+                        patch,
+                        self.domain.dimension(),
+                        &mut self.expressions,
+                    )?;
+                }
+                None => {
+                    let input = ElementInput {
+                        name: reference.clone(),
+                        position: anchor(&pads[0]),
+                        end: Some(anchor(&ground)),
+                        ports,
+                        circuit,
+                        model: Some(number.clone()),
+                        state: None,
+                        placing: Placing {
+                            parent: Some(NodeRef::Id(part)),
+                            ..Placing::default()
+                        },
+                    };
+                    self.elements
+                        .create(input, self.domain.dimension(), &mut self.expressions)?;
+                }
+            }
+            placed.push(reference);
+        }
+        Ok(placed)
+    }
+
+    /// Places every board's multipin parts again, after their part models
+    /// changed.
+    fn refresh_multipins(&mut self) -> Result<(), ProjectError> {
+        let boards: Vec<NodeId> = self
+            .geometry
+            .ids()
+            .into_iter()
+            .filter(|&id| {
+                self.geometry
+                    .get(id)
+                    .is_some_and(|node| matches!(node.kind(), NodeKind::Board { .. }))
+            })
+            .collect();
+        for id in boards {
+            let board = self.board_of(id).map_err(ProjectError::InvalidNode)?;
+            self.board_multipins(id, &board, &mut Vec::new())?;
+        }
+        Ok(())
+    }
+
+    /// Deletes an element and forgets it in setups.
+    fn drop_element(&mut self, element: ElementId) -> Result<(), ProjectError> {
+        self.elements.delete(element, &mut self.expressions)?;
+        self.setups.forget(Switchable::Element(element));
+        Ok(())
     }
 
     /// Gives part node `part` of board `board` its element between the
@@ -1437,6 +1660,7 @@ impl ProjectDefinition {
             }
             None => {
                 let input = ElementInput {
+                    state: None,
                     ports: Vec::new(),
                     model: component.part_number.clone(),
                     name: component.reference.clone(),
@@ -1858,6 +2082,11 @@ impl ProjectDefinition {
             .0
             .into_iter()
             .map(|component| component.reference)
+            .chain(
+                board::multipins(&board)
+                    .into_iter()
+                    .map(|part| part.reference),
+            )
             .collect();
         self.drop_board_elements(id, &boards, &keep, &mut removed)?;
         if let NodeKind::Board { source: own } =
@@ -3111,25 +3340,146 @@ impl Project {
             ProjectError::InvalidPartModel(format!("'{}': {error}", input.file_name))
         })?;
         let model = PartModel {
-            file_name: input.file_name,
-            data,
+            pads: input.pads,
+            reference: input.reference,
+            ..PartModel::plain(input.file_name, data)
         };
-        let info = part_model_info(number, &model, &self.definition.elements);
+        self.store_part_model(number, model)
+    }
+
+    /// Changes part number `number`'s pads or reference pad.
+    pub fn update_part_model(
+        &mut self,
+        number: &str,
+        patch: PartModelPatch,
+    ) -> Result<PartModelInfo, ProjectError> {
+        let mut model = self
+            .definition
+            .part_models
+            .get(number)
+            .ok_or_else(|| ProjectError::PartModelNotFound(number.to_owned()))?
+            .clone();
+        if let Some(pads) = patch.pads {
+            model.pads = pads;
+        }
+        if let Some(reference) = patch.reference {
+            model.reference = reference;
+        }
+        self.store_part_model(number, model)
+    }
+
+    /// Keeps a Touchstone file as named state `name` of part number
+    /// `number`'s model: replaces the state of that name, or adds it last;
+    /// makes the model when there is none. A model of one file, without
+    /// states, is refused.
+    pub fn set_part_state(
+        &mut self,
+        (number, name): (&str, &str),
+        input: PartStateInput,
+    ) -> Result<PartModelInfo, ProjectError> {
+        let (number, name) = (number.trim(), name.trim());
+        if number.is_empty() || name.is_empty() {
+            return Err(ProjectError::InvalidPartModel(
+                "a part number and a state's name are not empty".into(),
+            ));
+        }
+        let data = read_touchstone(&input.content, &input.file_name)
+            .map(PartData::Network)
+            .map_err(|error| {
+                ProjectError::InvalidPartModel(format!("'{}': {error}", input.file_name))
+            })?;
+        let model = match self.definition.part_models.get(number) {
+            None => PartModel {
+                state: Some(name.to_owned()),
+                ..PartModel::plain(input.file_name, data)
+            },
+            Some(model) if model.state.is_none() => {
+                return Err(ProjectError::InvalidPartModel(format!(
+                    "part model '{number}' is one file, '{}', without states: delete it to \
+                     give it states",
+                    model.file_name
+                )));
+            }
+            Some(model) => {
+                let mut model = model.clone();
+                if model.state.as_deref() == Some(name) {
+                    model.file_name = input.file_name;
+                    model.data = data;
+                } else if let Some(state) = model.states.iter_mut().find(|s| s.name == name) {
+                    state.file_name = input.file_name;
+                    state.data = data;
+                } else {
+                    model.states.push(PartState {
+                        name: name.to_owned(),
+                        file_name: input.file_name,
+                        data,
+                    });
+                }
+                model
+            }
+        };
+        self.store_part_model(number, model)
+    }
+
+    /// Removes named state `name` of part number `number`'s model; its
+    /// last state removes the model.
+    pub fn delete_part_state(&mut self, number: &str, name: &str) -> Result<(), ProjectError> {
+        let mut model = self
+            .definition
+            .part_models
+            .get(number)
+            .ok_or_else(|| ProjectError::PartModelNotFound(number.to_owned()))?
+            .clone();
+        if model.state.as_deref() == Some(name) {
+            if model.states.is_empty() {
+                return self.delete_part_model(number);
+            }
+            let next = model.states.remove(0);
+            model.state = Some(next.name);
+            model.file_name = next.file_name;
+            model.data = next.data;
+        } else {
+            let before = model.states.len();
+            model.states.retain(|state| state.name != name);
+            if model.states.len() == before {
+                return Err(ProjectError::PartModelNotFound(format!(
+                    "{number}, state '{name}'"
+                )));
+            }
+        }
+        self.store_part_model(number, model).map(|_| ())
+    }
+
+    /// Checks and keeps `model` as part number `number`'s, and places the
+    /// boards' multipin parts again.
+    fn store_part_model(
+        &mut self,
+        number: &str,
+        model: PartModel,
+    ) -> Result<PartModelInfo, ProjectError> {
+        model
+            .check()
+            .map_err(|error| ProjectError::InvalidPartModel(format!("'{number}': {error}")))?;
         self.atomically(|definition| {
             definition.part_models.insert(number.to_owned(), model);
-            Ok(info)
+            definition.refresh_multipins()?;
+            Ok(part_model_info(
+                number,
+                &definition.part_models[number],
+                &definition.elements,
+            ))
         })
     }
 
     /// Removes part number `number`'s model: its elements run as their
-    /// circuits.
+    /// circuits, but multipin parts', which go.
     pub fn delete_part_model(&mut self, number: &str) -> Result<(), ProjectError> {
         if !self.definition.part_models.contains_key(number) {
             return Err(ProjectError::PartModelNotFound(number.to_owned()));
         }
         self.atomically(|definition| {
             definition.part_models.remove(number);
-            Ok(())
+            definition.refresh_multipins()
         })
     }
 
@@ -6559,6 +6909,7 @@ mod tests {
 
     fn element(name: &str, z: &str, circuit: Circuit<String>) -> ElementInput {
         ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             placing: Default::default(),
@@ -7385,6 +7736,7 @@ mod tests {
         );
         assert_eq!(
             refused(project.create_element(ElementInput {
+                state: None,
                 ports: Vec::new(),
                 model: None,
                 placing: Default::default(),
@@ -9993,6 +10345,8 @@ mod tests {
             .set_part_model(
                 "BAT15-03W",
                 PartModelInput {
+                    pads: Vec::new(),
+                    reference: None,
                     file_name: "bat15.lib".into(),
                     content: ".model BAT15-03W D(IS=5e-8 N=1.1)".into(),
                 },
@@ -10030,6 +10384,203 @@ mod tests {
             .unwrap();
         let unusable = warnings(&mut project, IssueCode::PartModelUnusable).join("\n");
         assert!(unusable.contains("it is no diode"), "{unusable}");
+    }
+
+    #[test]
+    fn multipin_parts_become_multiport_blocks_by_their_models_pads_and_states() {
+        use crate::data::{
+            board::BoardReimport,
+            element::{Circuit, ElementPatch},
+            model::IssueCode,
+            part_model::{PartModelInput, PartModelPatch, PartStateInput},
+        };
+
+        let sample = include_str!("kicad/sample.kicad_pcb");
+        let start = sample
+            .find("\t(footprint \"Capacitor_SMD:C_0402_1005Metric\"")
+            .unwrap();
+        let end = start + sample[start..].find("\n\t)\n").unwrap() + 4;
+        // A filter like C1, elsewhere, with pads 3 on the line and 4 on GND.
+        let mut filter = sample[start..end]
+            .replace("(at 120 110 90)", "(at 130 110 90)")
+            .replace("\"Reference\" \"C1\"", "\"Reference\" \"FL1\"")
+            .replace("\"Value\" \"10pF\"", "\"Value\" \"LFB18\"")
+            .replace(
+                "\t\t(attr smd)",
+                "\t\t(property \"MPN\" \"LFB18\")\n\t\t(attr smd)",
+            );
+        for (pad, net) in [("3", "2 \"/RF\""), ("4", "1 \"GND\"")] {
+            filter = filter.replace(
+                "\n\t)\n",
+                &format!(
+                    "\n\t\t(pad \"{pad}\" smd rect (at 0 {pad} 90) (size 0.3 0.3) (layers \"F.Cu\") \
+                     (net {net}))\n\t)\n"
+                ),
+            );
+        }
+        let at = sample.rfind(')').unwrap();
+        let content = format!("{}{filter}{}", &sample[..at], &sample[at..]);
+        let mut project = Project::new(
+            "multipins".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let imported = project
+            .import_board(BoardImport {
+                name: "pcb".into(),
+                file_name: "filter.kicad_pcb".into(),
+                content: content.clone(),
+                parent: None,
+                copper: None,
+                parameters: Default::default(),
+            })
+            .unwrap();
+        let find = |project: &Project| {
+            project
+                .definition
+                .elements
+                .iter()
+                .find(|(_, e)| e.name() == "FL1")
+                .map(|(id, e)| (id, e.clone()))
+        };
+        // Without a model a multipin part has no element, and no note.
+        assert!(find(&project).is_none());
+        assert!(
+            !imported.notes.join("\n").contains("FL1"),
+            "{:?}",
+            imported.notes
+        );
+        // An attenuator's two-port, S₁₁ 0.1 and S₂₁ 0.5, then one with S₂₁
+        // 0.3 for a second state.
+        let file = |s21: f64| {
+            let mut text = "# GHz S RI R 50\n".to_owned();
+            for f in [1.0, 2.0, 3.0] {
+                text += &format!("{f} 0.1 0 {s21} 0 {s21} 0 0.1 0\n");
+            }
+            text
+        };
+        let plain = |pads: Vec<String>| PartModelInput {
+            file_name: "lfb18.s2p".into(),
+            content: file(0.5),
+            pads,
+            reference: None,
+        };
+        // A two-port without pads on a part of four is not placed.
+        project.set_part_model("LFB18", plain(Vec::new())).unwrap();
+        assert!(find(&project).is_none());
+        let info = project
+            .set_part_model("LFB18", plain(vec!["1".into(), "3".into()]))
+            .unwrap();
+        assert_eq!(info.pads, ["1", "3"]);
+        // Port 1 from pad 1 and port 2 from pad 3, both to GND's pad 2.
+        let (id, element) = find(&project).unwrap();
+        let at = |point: &Point<ExprField>| point.anchor.clone().unwrap().at.unwrap();
+        assert_eq!(at(element.position()), "FL1.1");
+        assert_eq!(at(element.end().unwrap()), "FL1.2");
+        assert_eq!(element.ports().len(), 1);
+        assert_eq!(at(&element.ports()[0].position), "FL1.3");
+        assert_eq!(at(&element.ports()[0].end), "FL1.2");
+        assert!(matches!(element.circuit(), Circuit::Touchstone(block) if block.ports == 2));
+        let model = project.update_model();
+        let built = model.elements.iter().find(|e| e.name == "FL1").unwrap();
+        assert_eq!(built.block_fit.as_ref().unwrap().ports, 2);
+        assert!(
+            !model
+                .warnings
+                .iter()
+                .any(|w| w.code == IssueCode::PartModelUnusable),
+            "{:?}",
+            model.warnings
+        );
+        // Pad 4 as the reference instead.
+        project
+            .update_part_model(
+                "LFB18",
+                PartModelPatch {
+                    reference: Some(Some("4".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(at(find(&project).unwrap().1.end().unwrap()), "FL1.4");
+        // A model of one file takes no states; without a model the part
+        // has no element.
+        let state = |s21: f64| PartStateInput {
+            file_name: format!("lfb18_{s21}.s2p"),
+            content: file(s21),
+        };
+        assert!(project.set_part_state(("LFB18", "A"), state(0.5)).is_err());
+        project.delete_part_model("LFB18").unwrap();
+        assert!(find(&project).is_none());
+        // States: the element runs the first until it picks one.
+        project.set_part_state(("LFB18", "A"), state(0.5)).unwrap();
+        project.set_part_state(("LFB18", "B"), state(0.3)).unwrap();
+        let info = project
+            .update_part_model(
+                "LFB18",
+                PartModelPatch {
+                    pads: Some(vec!["1".into(), "3".into()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            info.states
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["A", "B"]
+        );
+        let (id2, _) = find(&project).unwrap();
+        assert_ne!(id, id2);
+        let states = |project: &mut Project| -> Vec<String> {
+            project
+                .update_model()
+                .warnings
+                .iter()
+                .filter(|w| w.code == IssueCode::PartModelState)
+                .map(|w| w.message.clone())
+                .collect()
+        };
+        assert!(states(&mut project)[0].contains("its first, 'A'"));
+        project
+            .update_element(
+                id2,
+                ElementPatch {
+                    state: Some(Some("B".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(states(&mut project).is_empty());
+        let model = project.update_model();
+        let built = model.elements.iter().find(|e| e.name == "FL1").unwrap();
+        let Circuit::Touchstone(block) = &built.circuit else {
+            panic!("a block");
+        };
+        assert_eq!(block.source.as_deref(), Some("lfb18_0.3.s2p"));
+        // A re-import keeps the element and its state.
+        let node = imported.node;
+        project
+            .reimport_board(
+                node,
+                BoardReimport {
+                    file_name: "filter.kicad_pcb".into(),
+                    content,
+                    parameters: None,
+                },
+            )
+            .unwrap();
+        let (id3, element) = find(&project).unwrap();
+        assert_eq!((id3, element.state()), (id2, Some("B")));
+        // Removing state A leaves B first.
+        project.delete_part_state("LFB18", "A").unwrap();
+        assert_eq!(
+            project.definition.part_models["LFB18"].state.as_deref(),
+            Some("B")
+        );
     }
 
     #[test]
@@ -10106,6 +10657,8 @@ mod tests {
             .set_part_model(
                 NUMBER,
                 PartModelInput {
+                    pads: Vec::new(),
+                    reference: None,
                     file_name: format!("{NUMBER}.s2p"),
                     content: file,
                 },
@@ -10165,6 +10718,8 @@ mod tests {
             .set_part_model(
                 NUMBER,
                 PartModelInput {
+                    pads: Vec::new(),
+                    reference: None,
                     file_name: "shunt.s2p".into(),
                     content: narrow,
                 },
@@ -10643,6 +11198,7 @@ mod tests {
         // A pad that is not there; a board in 2D.
         let error = project
             .create_element(ElementInput {
+                state: None,
                 ports: Vec::new(),
                 model: None,
                 name: "bad".into(),
@@ -10716,6 +11272,7 @@ mod tests {
         let bar = project.resolve_node(&"row/bar".into()).unwrap();
         project
             .create_element(ElementInput {
+                state: None,
                 ports: Vec::new(),
                 model: None,
                 placing: Placing {
@@ -10907,6 +11464,7 @@ mod tests {
             .unwrap();
         project
             .create_element(ElementInput {
+                state: None,
                 ports: Vec::new(),
                 model: None,
                 placing: Placing {
@@ -11064,6 +11622,7 @@ mod tests {
         let arm = project.resolve_node(&"cell/arm".into()).unwrap();
         project
             .create_element(ElementInput {
+                state: None,
                 ports: Vec::new(),
                 model: None,
                 placing: Placing {
@@ -12117,6 +12676,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str)>| {
             project
                 .create_element(ElementInput {
+                    state: None,
                     ports: Vec::new(),
                     model: None,
                     placing: Default::default(),
@@ -12150,6 +12710,7 @@ mod tests {
         assert!(
             project
                 .create_element(ElementInput {
+                    state: None,
                     ports: Vec::new(),
                     model: None,
                     placing: Default::default(),
@@ -12246,6 +12807,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str, &str)>| {
             project
                 .create_element(ElementInput {
+                    state: None,
                     ports: Vec::new(),
                     model: None,
                     placing: Default::default(),
@@ -12764,6 +13326,7 @@ mod tests {
 
     fn load(name: &str, position: Point<String>, end: Option<Point<String>>) -> ElementInput {
         ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             name: name.into(),

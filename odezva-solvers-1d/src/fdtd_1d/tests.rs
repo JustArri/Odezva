@@ -2624,6 +2624,7 @@ fn a_switched_slab_halves_the_frequency_of_what_it_lets_through() {
 fn element(project: &mut Project, name: &str, z: &str, circuit: Circuit<String>) {
     project
         .create_element(ElementInput {
+            state: None,
             ports: Vec::new(),
             model: None,
             placing: Default::default(),
@@ -2751,6 +2752,7 @@ fn loads_graded_by_their_copy_act_as_the_loads_written_out() {
             .unwrap();
         project
             .create_element(ElementInput {
+                state: None,
                 ports: Vec::new(),
                 model: None,
                 placing: Placing {

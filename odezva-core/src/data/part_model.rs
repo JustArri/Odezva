@@ -39,6 +39,143 @@ pub struct PartModel {
     pub file_name: String,
     #[serde(flatten)]
     pub data: PartData,
+    /// A network's pad for each of its ports, in the file's order, for a
+    /// part of more than two pads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<String>,
+    /// The pad every port is measured against; without, the part's pad on
+    /// a net whose name holds `GND`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The name of the state `file_name` holds, when the model has named
+    /// states: its first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Its further named states, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<PartState>,
+}
+
+/// A part model's named state: a network of the same ports as its first.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartState {
+    pub name: String,
+    pub file_name: String,
+    #[serde(flatten)]
+    pub data: PartData,
+}
+
+impl PartModel {
+    /// A model of one file, without pads or states.
+    pub fn plain(file_name: String, data: PartData) -> Self {
+        Self {
+            file_name,
+            data,
+            pads: Vec::new(),
+            reference: None,
+            state: None,
+            states: Vec::new(),
+        }
+    }
+
+    /// Its states' names, in order; none for a model of one file.
+    pub fn state_names(&self) -> Vec<&str> {
+        self.state
+            .iter()
+            .map(String::as_str)
+            .chain(self.states.iter().map(|state| state.name.as_str()))
+            .collect()
+    }
+
+    /// The file and data of state `name`, or of its first when it has no
+    /// such state, and whether it fell back so.
+    pub fn pick(&self, name: Option<&str>) -> (&str, &PartData, bool) {
+        if let Some(name) = name {
+            if self.state.as_deref() == Some(name) {
+                return (&self.file_name, &self.data, false);
+            }
+            if let Some(state) = self.states.iter().find(|state| state.name == name) {
+                return (&state.file_name, &state.data, false);
+            }
+        }
+        (&self.file_name, &self.data, self.state.is_some())
+    }
+
+    /// A network's ports; `None` for a SPICE model.
+    pub fn ports(&self) -> Option<usize> {
+        match &self.data {
+            PartData::Network(network) => Some(network.ports),
+            PartData::Diode(_) => None,
+        }
+    }
+
+    /// Why the model doesn't hold together: its states, pads and reference.
+    pub fn check(&self) -> Result<(), String> {
+        let ports = self.ports();
+        let names = self.state_names();
+        for (k, name) in names.iter().enumerate() {
+            if name.trim().is_empty() {
+                return Err("a state's name is not empty".into());
+            }
+            if names[..k].contains(name) {
+                return Err(format!("state '{name}' is named twice"));
+            }
+        }
+        for state in &self.states {
+            match &state.data {
+                PartData::Network(network) if Some(network.ports) == ports => {}
+                PartData::Network(network) => {
+                    return Err(format!(
+                        "state '{}' has {} ports, and the model's first state {}",
+                        state.name,
+                        network.ports,
+                        ports.map_or("is a SPICE model".to_owned(), |n| format!("{n}"))
+                    ));
+                }
+                PartData::Diode(_) => {
+                    return Err(format!(
+                        "state '{}' is a SPICE model; states are Touchstone files",
+                        state.name
+                    ));
+                }
+            }
+        }
+        if !self.states.is_empty() && ports.is_none() {
+            return Err("a SPICE model has no states".into());
+        }
+        if self.pads.is_empty() {
+            return match &self.reference {
+                Some(_) => Err("a reference pad goes with the pads of the ports".into()),
+                None => Ok(()),
+            };
+        }
+        let Some(ports) = ports.filter(|&ports| ports >= 2) else {
+            return Err("only a network of two ports or more takes pads".into());
+        };
+        if self.pads.len() != ports {
+            return Err(format!(
+                "it has {ports} ports, so it takes {ports} pads, not {}",
+                self.pads.len()
+            ));
+        }
+        for (k, pad) in self.pads.iter().enumerate() {
+            if pad.trim().is_empty() {
+                return Err("a pad is not empty".into());
+            }
+            if self.pads[..k].contains(pad) {
+                return Err(format!("pad '{pad}' is given twice"));
+            }
+        }
+        if let Some(reference) = &self.reference
+            && self.pads.contains(reference)
+        {
+            return Err(format!(
+                "pad '{reference}' is a port's, so it can't be the reference too"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What a part model holds.
@@ -69,12 +206,47 @@ pub struct SpiceDiode {
 /// A project's part models, by part number.
 pub type PartModels = BTreeMap<String, PartModel>;
 
-/// A part model to keep: a Touchstone file's text, which the server reads.
+/// A part model to keep: a Touchstone file's or a SPICE model's text,
+/// which the server reads, and for a part of more than two pads the pad of
+/// each port and the reference pad.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PartModelInput {
     pub file_name: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+
+/// Changes to a part model's pads; absent fields are kept.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartModelPatch {
+    pub pads: Option<Vec<String>>,
+    /// A pad sets the reference, `null` removes it.
+    #[serde(default, deserialize_with = "crate::data::node::some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub reference: Option<Option<String>>,
+}
+
+/// A named state's file: a Touchstone file's text.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartStateInput {
+    pub file_name: String,
+    pub content: String,
+}
+
+/// A named state as clients see it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartStateInfo {
+    pub name: String,
+    pub file_name: String,
+    /// Hz: its first and last frequency.
+    pub band: [f64; 2],
 }
 
 /// How a model's measurement was made.
@@ -112,6 +284,14 @@ pub struct PartModelInfo {
     pub measured: Option<Measured>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The pad of each port, for a part of more than two pads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Its named states, in order: the first is `file_name`'s.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<PartStateInfo>,
     /// The elements that name it.
     pub elements: Vec<String>,
 }

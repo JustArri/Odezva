@@ -531,6 +531,63 @@ pub struct Component {
     pub diode: Option<BTreeMap<String, Real>>,
 }
 
+/// A footprint of more than two pads that is no two-pad diode: a filter,
+/// a balun, a switch, or a connector or an IC, which a part model of its
+/// part number can make a multiport block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Multipin {
+    pub reference: String,
+    pub part_number: Option<String>,
+    /// Its pads' numbers, each once, in the file's order, with their nets.
+    pub pads: Vec<(String, String)>,
+}
+
+impl Multipin {
+    /// The anchor of its pad `number`.
+    pub fn anchor(&self, number: &str) -> String {
+        format!("{}.{number}", self.reference)
+    }
+
+    /// The pad every port is measured against: `reference`, or else its
+    /// first pad on a net whose name holds `GND` that is no port's.
+    pub fn reference_pad(&self, reference: Option<&str>, ports: &[String]) -> Option<String> {
+        match reference {
+            Some(reference) => Some(reference.to_owned()),
+            None => self
+                .pads
+                .iter()
+                .find(|(number, net)| {
+                    net.to_ascii_uppercase().contains("GND") && !ports.contains(number)
+                })
+                .map(|(number, _)| number.clone()),
+        }
+    }
+}
+
+/// The board's footprints of more than two pads, but its diodes of two.
+pub fn multipins(board: &kicad::Board) -> Vec<Multipin> {
+    let mut found = Vec::new();
+    for footprint in &board.footprints {
+        if footprint.dnp || (kicad::is_diode(footprint) && kicad::diode_pads(footprint).is_ok()) {
+            continue;
+        }
+        let mut pads: Vec<(String, String)> = Vec::new();
+        for pad in &footprint.pads {
+            if !pad.number.is_empty() && !pads.iter().any(|(number, _)| *number == pad.number) {
+                pads.push((pad.number.clone(), pad.net.clone()));
+            }
+        }
+        if pads.len() > 2 {
+            found.push(Multipin {
+                reference: footprint.reference.clone(),
+                part_number: footprint.part_number.clone(),
+                pads,
+            });
+        }
+    }
+    found
+}
+
 /// The board's two-pad R, L and C components and its diodes; the rest, with why, as
 /// notes.
 pub fn components(board: &kicad::Board) -> (Vec<Component>, Vec<String>) {
@@ -682,6 +739,9 @@ pub struct FootprintView {
     /// `R`, `L` or `C` with its value in SI, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<(char, Real)>,
+    /// Its maker's part number, when the file gives one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_number: Option<String>,
 }
 
 /// A board as the GUI shows it, in the node's frame and project units:
@@ -915,6 +975,7 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                     .map(|pad| format!("{}.{}", footprint.reference, pad.number))
                     .collect(),
                 component: kicad::component(footprint),
+                part_number: footprint.part_number.clone(),
             })
             .collect(),
         anchors: pad_features(board)
