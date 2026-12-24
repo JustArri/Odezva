@@ -353,6 +353,15 @@ pub struct NextIds {
     pub masks: usize,
 }
 
+/// What switching a tag changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagChanges {
+    pub nodes: Vec<NodeId>,
+    pub elements: Vec<ElementId>,
+    pub excitations: Vec<ExcitationId>,
+    pub outputs: Vec<OutputId>,
+}
+
 fn is_zero(count: &usize) -> bool {
     *count == 0
 }
@@ -374,6 +383,17 @@ impl ProjectDefinition {
                     .push(id);
             }
         }
+        for load in self.loads() {
+            for tag in &load.tags {
+                let info = tags.entry(tag.clone()).or_insert_with(|| TagInfo::new(tag));
+                match load.entity {
+                    Switchable::Element(id) => info.elements.push(id),
+                    Switchable::Excitation(id) => info.excitations.push(id),
+                    Switchable::Output(id) => info.outputs.push(id),
+                    Switchable::Node(_) => {}
+                }
+            }
+        }
         tags.into_values().collect()
     }
 
@@ -382,21 +402,61 @@ impl ProjectDefinition {
         self.geometry.tagged(tag)
     }
 
-    fn set_tag_enabled(&mut self, tag: &str, enabled: bool) -> Result<Vec<NodeId>, ProjectError> {
+    fn set_tag_enabled(&mut self, tag: &str, enabled: bool) -> Result<TagChanges, ProjectError> {
         check_tag(tag)?;
         let carried = self.geometry.ids().into_iter().any(|id| {
             self.geometry
                 .get(id)
                 .is_some_and(|node| node.tags().iter().any(|own| own == tag))
         });
-        if !carried {
+        let loads: Vec<_> = self
+            .loads()
+            .into_iter()
+            .filter(|load| load.tags.iter().any(|own| own == tag))
+            .collect();
+        if !carried && loads.is_empty() {
             return Err(ProjectError::InvalidNode(format!(
-                "no node has the tag '{tag}'"
+                "nothing has the tag '{tag}'"
             )));
         }
-        let mut changed = self.geometry.set_enabled(tag, enabled);
-        changed.sort();
-        Ok(changed)
+        let mut changes = TagChanges {
+            nodes: self.geometry.set_enabled(tag, enabled),
+            ..TagChanges::default()
+        };
+        changes.nodes.sort();
+        for load in loads.into_iter().filter(|load| load.enabled != enabled) {
+            match load.entity {
+                Switchable::Element(id) => {
+                    self.elements
+                        .items
+                        .get_mut(id)
+                        .expect("listed")
+                        .placing_mut()
+                        .enabled = enabled;
+                    changes.elements.push(id);
+                }
+                Switchable::Excitation(id) => {
+                    self.excitations
+                        .items
+                        .get_mut(id)
+                        .expect("listed")
+                        .placing_mut()
+                        .enabled = enabled;
+                    changes.excitations.push(id);
+                }
+                Switchable::Output(id) => {
+                    self.outputs
+                        .items
+                        .get_mut(id)
+                        .expect("listed")
+                        .placing_mut()
+                        .enabled = enabled;
+                    changes.outputs.push(id);
+                }
+                Switchable::Node(_) => {}
+            }
+        }
+        Ok(changes)
     }
 
     /// The collections' counters as they stand.
@@ -1048,9 +1108,11 @@ impl ProjectDefinition {
                 let on = match element.placing().parent {
                     Some(NodeRef::Id(parent)) => {
                         parent == id
-                            || self.geometry.parent(parent).and_then(|parts| {
-                                self.geometry.parent(parts)
-                            }) == Some(id)
+                            || self
+                                .geometry
+                                .parent(parent)
+                                .and_then(|parts| self.geometry.parent(parts))
+                                == Some(id)
                     }
                     _ => false,
                 };
@@ -1130,7 +1192,7 @@ impl ProjectDefinition {
                 },
                 placing: Placing {
                     parent: Some(NodeRef::Id(part)),
-                    gap: false,
+                    ..Placing::default()
                 },
             };
             self.elements
@@ -1141,7 +1203,10 @@ impl ProjectDefinition {
 
     /// Board `id`'s layers' settings, by layer name: the dielectrics'
     /// materials, every layer's thickness as its expression.
-    fn board_settings(&self, id: NodeId) -> (BTreeMap<String, MaterialId>, BTreeMap<String, String>) {
+    fn board_settings(
+        &self,
+        id: NodeId,
+    ) -> (BTreeMap<String, MaterialId>, BTreeMap<String, String>) {
         let mut materials = BTreeMap::new();
         let mut thicknesses = BTreeMap::new();
         for child in self.children(Some(id)) {
@@ -1178,8 +1243,9 @@ impl ProjectDefinition {
     ) -> Result<(), ProjectError> {
         let mut wanted = Vec::new();
         for (layer, is_copper) in board::layer_names(board) {
-            let existing =
-                self.board_child(id, &layer, |kind| matches!(kind, NodeKind::BoardLayer { .. }));
+            let existing = self.board_child(id, &layer, |kind| {
+                matches!(kind, NodeKind::BoardLayer { .. })
+            });
             let material = if is_copper {
                 existing
                     .and_then(|child| self.geometry.get(child)?.kind().material())
@@ -1223,9 +1289,9 @@ impl ProjectDefinition {
         }
         let nets = board::via_nets(board);
         if !nets.is_empty() {
-            let vias = match self.board_child(id, board::VIAS, |kind| {
-                matches!(kind, NodeKind::BoardVias)
-            }) {
+            let vias = match self
+                .board_child(id, board::VIAS, |kind| matches!(kind, NodeKind::BoardVias))
+            {
                 Some(vias) => vias,
                 None => self.board_node(id, board::VIAS, NodeKind::BoardVias, None)?,
             };
@@ -1243,9 +1309,9 @@ impl ProjectDefinition {
             wanted.push(parts);
             let mut kept = Vec::new();
             for reference in &references {
-                let part = match self.board_child(parts, reference, |kind| {
-                    matches!(kind, NodeKind::BoardPart)
-                }) {
+                let part = match self
+                    .board_child(parts, reference, |kind| matches!(kind, NodeKind::BoardPart))
+                {
                     Some(part) => part,
                     None => self.board_node(parts, reference, NodeKind::BoardPart, None)?,
                 };
@@ -1283,12 +1349,7 @@ impl ProjectDefinition {
                         name = format!("{base} {number}");
                     }
                     let tag = (!net.is_empty()).then(|| format!("{}{net}", board::NET_TAG));
-                    self.board_node(
-                        parent,
-                        &name,
-                        NodeKind::BoardNet { net: net.clone() },
-                        tag,
-                    )?
+                    self.board_node(parent, &name, NodeKind::BoardNet { net: net.clone() }, tag)?
                 }
             };
             kept.push(child);
@@ -1306,7 +1367,10 @@ impl ProjectDefinition {
         tag: Option<String>,
     ) -> Result<NodeId, ProjectError> {
         let mut input = NodeInput::new(name, kind);
-        input.tags = tag.into_iter().filter(|tag| check_tag(tag).is_ok()).collect();
+        input.tags = tag
+            .into_iter()
+            .filter(|tag| check_tag(tag).is_ok())
+            .collect();
         let (child, _) = self.geometry.create(
             input,
             Some(parent),
@@ -1362,7 +1426,10 @@ impl ProjectDefinition {
         if let Some(node) = node.and_then(|id| self.geometry.get(id).map(|n| (id, n)))
             && node.1.kind().of_board()
         {
-            return refuse(format!("'{}' cannot be changed so", self.geometry.path(node.0)));
+            return refuse(format!(
+                "'{}' cannot be changed so",
+                self.geometry.path(node.0)
+            ));
         }
         if let Some(parent) = parent.and_then(|id| self.geometry.get(id).map(|n| (id, n)))
             && (parent.1.kind().of_board() || matches!(parent.1.kind(), NodeKind::Board { .. }))
@@ -1407,12 +1474,9 @@ impl ProjectDefinition {
         let parent = self.geometry.check_parent(None, node.parent.as_ref())?;
         self.check_board_edit(None, None, parent)?;
         let index = node.index;
-        let (id, _) = self.geometry.create(
-            node,
-            parent,
-            self.domain.dimension(),
-            &mut self.expressions,
-        )?;
+        let (id, _) =
+            self.geometry
+                .create(node, parent, self.domain.dimension(), &mut self.expressions)?;
         self.place(id, parent, index);
         self.board_children(id, &board, &dielectrics, copper, &stackup, &mut notes)?;
         notes.extend(self.board_elements(id, &board)?);
@@ -1536,7 +1600,14 @@ impl ProjectDefinition {
         let dielectrics =
             self.dielectric_materials(&board, &BTreeMap::new(), None, &mut notes, &mut removed)?;
         let copper = self.pec()?;
-        self.board_children(id, &board, &dielectrics, copper, &BTreeMap::new(), &mut notes)?;
+        self.board_children(
+            id,
+            &board,
+            &dielectrics,
+            copper,
+            &BTreeMap::new(),
+            &mut notes,
+        )?;
         self.board_elements(id, &board)?;
         Ok(())
     }
@@ -1581,7 +1652,10 @@ impl ProjectDefinition {
         }
         self.check_board_edit(Some(id), None, None)?;
         // A board goes with its children: they are its file's.
-        let board = matches!(self.geometry.get(id).map(|node| node.kind()), Some(NodeKind::Board { .. }));
+        let board = matches!(
+            self.geometry.get(id).map(|node| node.kind()),
+            Some(NodeKind::Board { .. })
+        );
         self.remove_node(id, with_contents || board)
     }
 
@@ -2536,14 +2610,14 @@ impl Project {
             .collect()
     }
 
-    /// Enables or disables the nodes that carry `tag`, and leaves out or
-    /// keeps again the layer or net it names on boards; the nodes it
-    /// changed. What is in a node follows it, as ever.
+    /// Enables or disables the nodes, elements, excitations and outputs
+    /// that carry `tag`; what it changed. What is in a node follows it, as
+    /// ever.
     pub fn set_tag_enabled(
         &mut self,
         tag: &str,
         enabled: bool,
-    ) -> Result<Vec<NodeId>, ProjectError> {
+    ) -> Result<TagChanges, ProjectError> {
         self.atomically(|definition| definition.set_tag_enabled(tag, enabled))
     }
 
@@ -2969,6 +3043,9 @@ impl Project {
         if patch.placing.parent.is_some() {
             patch.placing.parent = Some(placing.parent);
         }
+        if patch.placing.tags.is_some() {
+            patch.placing.tags = Some(placing.tags);
+        }
         let changes = definition.elements.update(
             id,
             patch,
@@ -3147,6 +3224,9 @@ impl Project {
         if patch.placing.parent.is_some() {
             patch.placing.parent = Some(placing.parent);
         }
+        if patch.placing.tags.is_some() {
+            patch.placing.tags = Some(placing.tags);
+        }
         let changes = definition.excitations.update(
             id,
             patch,
@@ -3244,6 +3324,9 @@ impl Project {
         definition.check_placing(&mut placing, ends)?;
         if patch.placing.parent.is_some() {
             patch.placing.parent = Some(placing.parent);
+        }
+        if patch.placing.tags.is_some() {
+            patch.placing.tags = Some(placing.tags);
         }
         let changes = definition.outputs.update(
             id,
@@ -5893,6 +5976,7 @@ mod tests {
         let inside = Placing {
             parent: Some(row.into()),
             gap: false,
+            ..Placing::default()
         };
         let feed = project
             .create_excitation(ExcitationInput {
@@ -8276,13 +8360,18 @@ mod tests {
         // None asked for: the file's values, no parameters.
         assert!(project.parameters().is_empty());
         let geometry = &project.definition.geometry;
-        let paths = |ids: &[NodeId]| -> Vec<String> {
-            ids.iter().map(|&id| geometry.path(id)).collect()
-        };
+        let paths =
+            |ids: &[NodeId]| -> Vec<String> { ids.iter().map(|&id| geometry.path(id)).collect() };
         let children = |id| paths(&project.definition.children(Some(id)));
         assert_eq!(
             children(board),
-            ["pcb/F.Cu", "pcb/dielectric 1", "pcb/B.Cu", "pcb/vias", "pcb/parts"]
+            [
+                "pcb/F.Cu",
+                "pcb/dielectric 1",
+                "pcb/B.Cu",
+                "pcb/vias",
+                "pcb/parts"
+            ]
         );
         let at = |path: &str| {
             geometry
@@ -8296,11 +8385,22 @@ mod tests {
             geometry.get(at("pcb/F.Cu/RF")).unwrap().kind(),
             NodeKind::BoardNet { net } if net == "/RF"
         ));
-        assert_eq!(children(at("pcb/parts")), ["pcb/parts/AE1", "pcb/parts/C1", "pcb/parts/J1", "pcb/parts/R1"]);
+        assert_eq!(
+            children(at("pcb/parts")),
+            [
+                "pcb/parts/AE1",
+                "pcb/parts/C1",
+                "pcb/parts/J1",
+                "pcb/parts/R1"
+            ]
+        );
         let tags = project.geometry_tags();
         let tagged = |tag: &str| paths(&tags.iter().find(|info| info.tag == tag).expect(tag).nodes);
         assert_eq!(tagged("layer:B.Cu"), ["pcb/B.Cu"]);
-        assert_eq!(tagged("net:/RF"), ["pcb/F.Cu/RF", "pcb/B.Cu/RF", "pcb/vias/RF"]);
+        assert_eq!(
+            tagged("net:/RF"),
+            ["pcb/F.Cu/RF", "pcb/B.Cu/RF", "pcb/vias/RF"]
+        );
         let ground = tagged("net:GND");
         assert!(ground.contains(&"pcb/B.Cu/GND".to_owned()));
         assert!(ground.contains(&"pcb/vias/GND".to_owned()));
@@ -8333,7 +8433,11 @@ mod tests {
 
         // Disabling the tag disables the net's nodes.
         assert_eq!(
-            project.set_tag_enabled("net:GND", false).unwrap().len(),
+            project
+                .set_tag_enabled("net:GND", false)
+                .unwrap()
+                .nodes
+                .len(),
             ground.len()
         );
         assert!(!gnd(&project.update_model().clone()));
@@ -8373,9 +8477,7 @@ mod tests {
 
     #[test]
     fn boards_import_model_anchor_and_reimport() {
-        use crate::data::{
-            board::{BoardImport, BoardReimport},
-        };
+        use crate::data::board::{BoardImport, BoardReimport};
 
         const SAMPLE: &str = include_str!("kicad/sample.kicad_pcb");
         let mut project = Project::new(
@@ -8637,9 +8739,11 @@ mod tests {
         // The ground net's nodes stay disabled.
         let ground = project.definition.geometry.tagged("net:GND");
         assert!(!ground.is_empty());
-        assert!(ground.iter().all(|&id| {
-            !project.definition.geometry.get(id).unwrap().enabled()
-        }));
+        assert!(
+            ground
+                .iter()
+                .all(|&id| { !project.definition.geometry.get(id).unwrap().enabled() })
+        );
         let model = project.update_model().clone();
         let c9 = model.elements.iter().find(|e| e.name == "C9").unwrap();
         let z = c9
@@ -8726,7 +8830,7 @@ mod tests {
             .create_element(ElementInput {
                 placing: Placing {
                     parent: Some(row.into()),
-                    gap: false,
+                    ..Placing::default()
                 },
                 name: "load".into(),
                 position: xz("0.5", "0.5"),
@@ -8915,7 +9019,7 @@ mod tests {
             .create_element(ElementInput {
                 placing: Placing {
                     parent: Some(grid.into()),
-                    gap: false,
+                    ..Placing::default()
                 },
                 name: "load".into(),
                 position: xz("0.5", "0.1"),
@@ -9070,7 +9174,7 @@ mod tests {
             .create_element(ElementInput {
                 placing: Placing {
                     parent: Some(cell.into()),
-                    gap: false,
+                    ..Placing::default()
                 },
                 name: "load".into(),
                 position: xz("7", "5.2"),
@@ -10098,7 +10202,7 @@ mod tests {
         let names: Vec<&str> = tags.iter().map(|info| info.tag.as_str()).collect();
         assert_eq!(names, ["end", "shell"]);
         assert_eq!(tags[1].nodes, [group, last]);
-                let ids = |nodes: Vec<NodeInfo>| -> Vec<NodeId> {
+        let ids = |nodes: Vec<NodeInfo>| -> Vec<NodeId> {
             nodes.into_iter().map(|node| node.id).collect()
         };
         // A group's tag covers what is in it.
@@ -10133,18 +10237,24 @@ mod tests {
 
         // The nodes that carry it switch; what is in them follows.
         assert_eq!(
-            project.set_tag_enabled("shell", false).unwrap(),
+            project.set_tag_enabled("shell", false).unwrap().nodes,
             [group, last]
         );
         assert!(!project.node(group).unwrap().enabled);
         assert!(project.node(inside).unwrap().enabled);
-        assert!(project.set_tag_enabled("shell", false).unwrap().is_empty());
+        assert!(
+            project
+                .set_tag_enabled("shell", false)
+                .unwrap()
+                .nodes
+                .is_empty()
+        );
         let model = project.update_model().clone();
         let objects: Vec<NodeId> = model.geometry.iter().map(|object| object.id).collect();
         assert_eq!(objects, [first]);
         assert!(project.set_tag_enabled("nothing", true).is_err());
         assert_eq!(
-            project.set_tag_enabled("shell", true).unwrap(),
+            project.set_tag_enabled("shell", true).unwrap().nodes,
             [group, last]
         );
     }
@@ -10846,6 +10956,83 @@ mod tests {
             },
         );
         assert_eq!(resolved.elements, [held]);
+
+        // A disabled load is out of the model on its own, and back when
+        // enabled; the flag is kept only while it is off.
+        let switch = |project: &mut Project, enabled| {
+            project
+                .update_element(
+                    anchored,
+                    ElementPatch {
+                        placing: crate::data::anchors::PlacingPatch {
+                            enabled: Some(enabled),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        switch(&mut project, false);
+        let ids: Vec<_> = project
+            .update_model()
+            .elements
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, [held]);
+        let json =
+            serde_json::to_value(project.definition.elements.get(anchored).unwrap()).unwrap();
+        assert_eq!(json["enabled"], false);
+        switch(&mut project, true);
+        assert_eq!(project.update_model().elements.len(), 2);
+        let json =
+            serde_json::to_value(project.definition.elements.get(anchored).unwrap()).unwrap();
+        assert!(json.get("enabled").is_none());
+
+        // A load's own tags list it, switch it, and leave it out of a setup.
+        let tag = |project: &mut Project, tags: Vec<String>| {
+            project.update_element(
+                anchored,
+                ElementPatch {
+                    placing: crate::data::anchors::PlacingPatch {
+                        tags: Some(tags),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+        };
+        tag(&mut project, vec!["probe".into(), "probe".into()]).unwrap();
+        assert_eq!(
+            project
+                .definition
+                .elements
+                .get(anchored)
+                .unwrap()
+                .placing()
+                .tags,
+            ["probe"]
+        );
+        let probe = project
+            .geometry_tags()
+            .into_iter()
+            .find(|info| info.tag == "probe")
+            .unwrap();
+        assert_eq!((probe.nodes.len(), probe.elements), (0, vec![anchored]));
+        let changed = project.set_tag_enabled("probe", false).unwrap();
+        assert_eq!((changed.nodes.len(), changed.elements), (0, vec![anchored]));
+        assert_eq!(project.update_model().elements.len(), 1);
+        project.set_tag_enabled("probe", true).unwrap();
+        let resolved = crate::data::model::resolve_disabled(
+            &project.definition,
+            &Disabled {
+                tags: vec!["probe".into()],
+                ..Disabled::default()
+            },
+        );
+        assert_eq!(resolved.elements, [anchored]);
+        assert!(tag(&mut project, vec![" padded".into()]).is_err());
 
         // Deleting a node: its loads only with its contents, and never one
         // anything else anchors to.

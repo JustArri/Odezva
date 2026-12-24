@@ -7,6 +7,7 @@
 import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
 import type {
+    NodeRef,
     CreateParameter,
     RescaleUnitsSettingQuantities,
     DomainPatch,
@@ -405,11 +406,16 @@ export async function setTagEnabled(target: Target, tag: string, enabled: boolea
     const project = target.id;
     const before = new Map((target.details?.geometry ?? []).map((info) => [info.id, info]));
     const changed = ok(await api.setTagEnabled(project, { tag, enabled })).data;
-    const was = changed.flatMap((info) => {
+    const was = changed.nodes.flatMap((info) => {
         const old = before.get(info.id);
         return old ? [old] : [];
     });
-    if (!was.length) return;
+    const loads = [
+        ...changed.elements.map((id) => ['elements', id] as const),
+        ...changed.excitations.map((id) => ['excitations', id] as const),
+        ...changed.outputs.map((id) => ['outputs', id] as const)
+    ];
+    if (!was.length && !loads.length) return;
     record(project, {
         label: `${enabled ? 'enable' : 'disable'} tag ‘${tag}’`,
         undo: async () => {
@@ -417,10 +423,34 @@ export async function setTagEnabled(target: Target, tag: string, enabled: boolea
                 const patch: NodePatch = { enabled: info.enabled };
                 await api.updateNode(project, resolve(project, 'nodes', info.id), patch);
             }
+            // Only those that changed are listed: each was the other way.
+            for (const [section, id] of loads) {
+                const now = resolve(project, section, id);
+                const patch = { enabled: !enabled };
+                if (section === 'elements') await api.updateElement(project, now, patch);
+                else if (section === 'excitations') await api.updateExcitation(project, now, patch);
+                else await api.updateOutput(project, now, patch);
+            }
         },
         redo: () => api.setTagEnabled(project, { tag, enabled })
     });
 }
+
+/**
+ * Where an element, excitation or output sits, in full, so undo puts it
+ * back in its node, enabled as it was.
+ */
+const placingState = (info: {
+    parent?: NodeRef | null;
+    gap?: boolean;
+    enabled?: boolean;
+    tags?: string[];
+}) => ({
+    parent: info.parent ?? null,
+    gap: info.gap ?? false,
+    enabled: info.enabled ?? true,
+    tags: info.tags ?? []
+});
 
 export const elements = collection<ProjectDetails['elements'][number], ElementInput, ElementPatch>(
     'elements',
@@ -430,7 +460,9 @@ export const elements = collection<ProjectDetails['elements'][number], ElementIn
         state: (info) => ({
             name: info.name,
             position: toSource(info.position) as PointString,
-            circuit: toSource(info.circuit) as CircuitString
+            end: info.end ? (toSource(info.end) as PointString) : null,
+            circuit: toSource(info.circuit) as CircuitString,
+            ...placingState(info)
         }),
         create: async (project, input) => ok(await api.createElement(project, input)).data.id,
         update: (project, id, patch) => api.updateElement(project, id, patch),
@@ -481,7 +513,8 @@ export const excitations = collection<
     state: (info) => ({
         name: info.name,
         signal: info.signal,
-        kind: toSource(info.kind) as ExcitationKindString
+        kind: toSource(info.kind) as ExcitationKindString,
+        ...placingState(info)
     }),
     create: async (project, input) => ok(await api.createExcitation(project, input)).data.id,
     update: (project, id, patch) => api.updateExcitation(project, id, patch),
@@ -493,7 +526,11 @@ export const outputs = collection<ProjectDetails['outputs'][number], OutputInput
     {
         noun: 'output',
         list: (details) => details.outputs,
-        state: (info) => ({ name: info.name, kind: toSource(info.kind) as OutputKindString }),
+        state: (info) => ({
+            name: info.name,
+            kind: toSource(info.kind) as OutputKindString,
+            ...placingState(info)
+        }),
         create: async (project, input) => ok(await api.createOutput(project, input)).data.id,
         update: (project, id, patch) => api.updateOutput(project, id, patch),
         remove: (project, id) => api.deleteOutput(project, id)

@@ -10,12 +10,9 @@
 │ Materials    ├───────────────────────────────────────────────────────┤
 │ Domain       │  geometry view: the z axis with objects, padding,      │
 │ Geometry     │  boundaries, elements, ports, plane waves and probes   │
-│ Elements     ├───────────────────────────────────────────────────────┤
-│ Signals      │                                                        │
-│ Excitations  │  editor of the selected section: a list of entities    │
-│ Outputs      │  and a form for the selected one                       │
-│ Setups       │                                                        │
-│ Sweeps       │                                                        │
+│ Signals      ├───────────────────────────────────────────────────────┤
+│ Setups       │  editor of the selected section: a list of entities    │
+│ Sweeps       │  and a form for the selected one                       │
 │ Optimizations│                                                        │
 │ Jobs         │                                                        │
 │ Results      │                                                        │
@@ -171,9 +168,9 @@ and blue z, each lettered at its tip.
   each cell's material, as the solver samples it at the cell's center
   (the background left clear), so curved and slanted surfaces show the
   steps the solver sees.
-- In the excitations section the selected plane wave shows as an arrow
+- A selected plane wave shows as an arrow
   along its travel with a red one along its E, a waveguide port as its
-  face; in the outputs section a probe shows as a dot, a monitor as its
+  face; a selected probe shows as a dot, a monitor as its
   region's box, a voltage as its path, a dot at its start and an arrow at
   its end, and a current as its loop with an arrow the way it runs. Paths
   and loops are drawn as given; the solver takes a path's ends to the
@@ -242,14 +239,14 @@ package it might come in, in any section:
 
 2D projects edit on a canvas instead of the strip: the section's list
 on the left, the x–z plane in the middle (x to the right, z up, equal
-scales), the selected entry's form on the right. Geometry, materials,
-domain, elements, excitations and outputs all show it. Drag the border
+scales), the selected entry's form on the right. Geometry, materials
+and domain all show it. Drag the border
 of the list or the form to resize it (double-click it for the default
 width); the widths are remembered, and 3D projects share them. The canvas draws
 the domain with its padding, the objects' bounding box (dashed), the
 objects in their material colors in the list's order (the last in front),
-each face's boundary, ports on their faces and plane waves as arrows. In
-the outputs section it draws the selected output as the 3D view does: a
+each face's boundary, ports on their faces and plane waves as arrows. It draws the selected
+output as the 3D view does: a
 probe's point, a monitor's region, a voltage's path or a current's loop.
 
 - **The list's order is the drawing order**: the last entry is in front
@@ -266,7 +263,30 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   or enables, or deletes them all; a row's eye or power button does the
   same to all of them when the row is picked. Disabling and deleting are
   one step to undo. **Escape**, or a click on the empty space below the
-  rows, clears the picked nodes and the selection.
+  rows, clears the picked nodes and the selection. The selected row is
+  tinted with the accent and barred on its leading edge; the others
+  picked with it are tinted lighter.
+- **Elements, excitations and outputs** are edited in the geometry tree
+  too: those in a node (`placing.parent`) are listed under it, after its
+  nodes, the others at the bottom of the tree, each with its kind's icon
+  (a bolt, a tower, a scan line). A click on one shows its form on the
+  right and marks it in the views; a click on its symbol in a view does
+  the same. Its row's eye hides it in the views (and in results' views),
+  its pointer lets clicks pass through it, and its power button disables
+  it (struck through, left out of the model and the views). Picking with
+  Ctrl and Shift reaches loads too, so the bar above the tree hides,
+  disables or deletes nodes and loads together. **Delete** deletes the
+  selected one. The buttons beside the filters add an element, an
+  excitation of a kind, or an output of a kind; with a node selected, one
+  with points goes in that node, starting at its origin (in its frame),
+  a region as a 1 mm box around it. **Drag** one onto a node
+  to put it in that node, or onto the empty space below the rows to take
+  it out of any; its points stay as written, now in the new node's frame
+  (as the form's *In node* does).
+- **Filters** above the tree (geometry, elements, excitations, outputs)
+  choose what it lists. With the geometry left out, the nodes that hold a
+  listed element, excitation or output stay, opened, so each keeps its
+  place.
 - A solid's or shape's form, and a group's or boolean's, has a
   **Bounding box** section below Transform, folded until opened (its
   header then gives the size): a table of each axis's min, max and size

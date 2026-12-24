@@ -63,7 +63,7 @@
     import { isWithin } from '$lib/tree';
     import { ancestors } from '$lib/transform';
     import { formatNumber, lengthUnits } from '$lib/units';
-    import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
+    import { select, selectGroup, selectedGroup, selectedId, viewedLoad } from '$lib/selection';
     import { isSweep } from '$lib/swept';
     import { meshView3d } from '$lib/meshView';
     import { currentLoop, voltagePath, type MeshLines } from '$lib/integrals';
@@ -86,10 +86,12 @@
     let { store }: { store: ProjectStore } = $props();
 
     // Loads where the geometry puts them, less those the views leave out.
-    const details = $derived(shownDevices(withPlacedLoads(store.details!)));
+    const details = $derived(shownDevices(withPlacedLoads(store.details!), true));
     const unit = $derived(lengthUnits[details.units.length]);
     const section = $derived(page.params.section);
     const selected = $derived(selectedId());
+    /** The load shown as selected: its section's, or the one picked in the geometry tree. */
+    const shownLoad = $derived(viewedLoad(section));
     const extent = $derived(extent3d(details));
     const bodies = $derived(placedBodies(details));
     const ghosts = $derived(placedBodies(details, undefined, true));
@@ -414,9 +416,9 @@
 
         buildMesh();
         addLoads(accent);
-        if (section === 'excitations') addExcitation(accent);
-        if (section === 'elements') addElement(accent);
-        if (section === 'outputs') addOutput(accent);
+        if (shownLoad.section === 'excitations') addExcitation(accent);
+        if (shownLoad.section === 'elements') addElement(accent);
+        if (shownLoad.section === 'outputs') addOutput(accent);
         render();
     }
 
@@ -864,7 +866,7 @@
             const start = pointOf(load.position);
             const last = load.end ? pointOf(load.end) : null;
             if (!start || !last) continue;
-            const chosen = section === load.section && selected === load.id;
+            const chosen = shownLoad.section === load.section && shownLoad.id === load.id;
             for (const map of load.copies) {
                 const [a, b] = [start, last].map(
                     (point) => new THREE.Vector3(...apply3(map, point.toArray() as Vec3))
@@ -901,7 +903,7 @@
 
     /** The selected excitation: a plane wave's travel and E, or a port's place. */
     function addExcitation(accent: THREE.Color) {
-        const excitation = details.excitations.find((e) => e.id === selected);
+        const excitation = details.excitations.find((e) => e.id === shownLoad.id);
         if (!excitation || !extent) return;
         const kind = excitation.kind;
         const outer = extent.outer;
@@ -935,7 +937,7 @@
 
     /** The selected element's path. */
     function addElement(accent: THREE.Color) {
-        const element = details.elements.find((e) => e.id === selected);
+        const element = details.elements.find((e) => e.id === shownLoad.id);
         if (!element || !extent) return;
         const outer = extent.outer;
         const span = Math.max(...[0, 1, 2].map((i) => outer.max[i] - outer.min[i]));
@@ -1035,7 +1037,7 @@
     /** The selected output: a probe's point, a monitor's region, a voltage's path with its
      * direction or a current's loop with the way it runs, on the mesh where it is shown. */
     function addOutput(accent: THREE.Color) {
-        const output = details.outputs.find((o) => o.id === selected);
+        const output = details.outputs.find((o) => o.id === shownLoad.id);
         if (!output || !extent) return;
         const kind = output.kind;
         const outer = extent.outer;
@@ -1328,7 +1330,11 @@
         );
         const ray = new THREE.Raycaster();
         ray.setFromCamera(pointer, camera);
-        const hit = ray.intersectObjects(loadPickable, true)[0];
+        const through = ui.clickThroughDevices(store.id);
+        const hit = ray.intersectObjects(loadPickable, true).find((hit) => {
+            const load = hit.object.userData.load as { section: string; id: number } | undefined;
+            return !load || !through.includes(`${load.section}/${load.id}`);
+        });
         return (
             (hit?.object.userData.load as { section: 'elements' | 'excitations'; id: number }) ??
             null

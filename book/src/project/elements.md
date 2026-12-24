@@ -6,7 +6,7 @@ from a Touchstone file, or a netlist of many components (`elements` in
 projects and models). Elements hold no material and fill no volume.
 
 ```
-Element { name, position, end?, parent?, gap?, circuit }
+Element { name, position, end?, parent?, gap?, enabled?, tags?, circuit }
 
 position: Point                 { z } in 1D, { x, z } in 2D, { x, y, z } in 3D
 end: Point                      2D: the other end of an edge in the plane;
@@ -48,7 +48,8 @@ circuit
   place are an `overlap`.
 - **On the geometry**: a point may anchor at a node's feature and an
   element may sit in a node (`parent`), moving with it; `"gap": true`
-  spans it between two flat faces. See
+  spans it between two flat faces; `"enabled": false` leaves it out of
+  the model. See
   [anchors](geometry.md#anchors).
 - Solvers need the `lumped_elements` capability; others report the project
   as `unsupported`.
@@ -305,5 +306,5 @@ what its sources and time variation give in `modulation`.
 ## Editing
 
 `/api/projects/{id}/elements` creates, lists, updates and deletes them, as
-for the other collections. In the GUI, the **Elements** section edits
+for the other collections. In the GUI, the geometry tree lists and edits
 them, and the geometry view draws each as a marker at its z.

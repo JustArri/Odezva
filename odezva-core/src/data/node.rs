@@ -991,6 +991,13 @@ pub struct TagInfo {
     pub tag: String,
     /// The nodes that carry it themselves; what is in them has it too.
     pub nodes: Vec<NodeId>,
+    /// The elements, excitations and outputs that carry it themselves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<crate::data::element::ElementId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excitations: Vec<crate::data::excitation::ExcitationId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<crate::data::output::OutputId>,
 }
 
 impl TagInfo {
@@ -998,6 +1005,9 @@ impl TagInfo {
         Self {
             tag: tag.to_owned(),
             nodes: Vec::new(),
+            elements: Vec::new(),
+            excitations: Vec::new(),
+            outputs: Vec::new(),
         }
     }
 }
@@ -1844,7 +1854,11 @@ impl Nodes {
             (patch.end_angle.is_some(), "end_angle", &["revolve"]),
             (patch.at.is_some(), "at", &["sheet"]),
             (patch.profile.is_some(), "profile", &["sheet"]),
-            (patch.thickness.is_some(), "thickness", &["sheet", "board_layer"]),
+            (
+                patch.thickness.is_some(),
+                "thickness",
+                &["sheet", "board_layer"],
+            ),
             (patch.path.is_some(), "path", &["wire"]),
             (patch.radius.is_some(), "radius", &["wire"]),
             (patch.scale.is_some(), "scale", &["mesh"]),
@@ -1875,14 +1889,19 @@ impl Nodes {
         if conductor && !sheet && patch.material == Some(None) {
             return refuse("empty material: it is a conductor");
         }
-        if matches!(node.kind, NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. })
-            && patch.material == Some(None)
+        if matches!(
+            node.kind,
+            NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+        ) && patch.material == Some(None)
         {
             return refuse("empty material: it fills one");
         }
         let copying = (node.kind.copies()
             || conductor
-            || matches!(node.kind, NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. })
+            || matches!(
+                node.kind,
+                NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+            )
             || node.kind.sweeps()
             || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {

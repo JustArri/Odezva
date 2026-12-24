@@ -3,10 +3,7 @@ import settings from '@iconify-icons/lucide/settings';
 import palette from '@iconify-icons/lucide/palette';
 import ruler from '@iconify-icons/lucide/ruler-dimension-line';
 import boxes from '@iconify-icons/lucide/boxes';
-import elements from '@iconify-icons/lucide/zap';
 import activity from '@iconify-icons/lucide/activity';
-import radio from '@iconify-icons/lucide/radio-tower';
-import scan from '@iconify-icons/lucide/scan-line';
 import sliders from '@iconify-icons/lucide/sliders-horizontal';
 import repeat from '@iconify-icons/lucide/repeat';
 import target from '@iconify-icons/lucide/target';
@@ -23,10 +20,7 @@ export const sections = [
     { id: 'materials', geometry: true, label: 'Materials', icon: palette },
     { id: 'domain', geometry: true, label: 'Domain', icon: ruler },
     { id: 'geometry', geometry: true, label: 'Geometry', icon: boxes },
-    { id: 'elements', geometry: true, label: 'Elements', icon: elements },
     { id: 'signals', label: 'Signals', icon: activity },
-    { id: 'excitations', geometry: true, label: 'Excitations', icon: radio },
-    { id: 'outputs', geometry: true, label: 'Outputs', icon: scan },
     { id: 'setups', label: 'Setups', icon: sliders },
     { id: 'sweeps', label: 'Sweeps', icon: repeat },
     { id: 'optimizations', label: 'Optimizations', icon: target },

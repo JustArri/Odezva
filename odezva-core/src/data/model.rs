@@ -1212,12 +1212,13 @@ impl Model {
         let band = check_frequencies_of_interest(&frequencies_of_interest, &mut issues);
 
         let dimension = domain.dimension();
-        // What sits in a node out of the model goes with it.
+        // A disabled load is out of the model, and what sits in a node out
+        // of the model goes with it.
         let placer = Placer::new(definition, &si);
         let gone = Placer::gone(definition, &left_out.geometry);
         let mut excluded = left_out.clone();
         for load in definition.loads() {
-            if load.parent.is_none_or(|parent| !gone.contains(&parent)) {
+            if load.enabled && load.parent.is_none_or(|parent| !gone.contains(&parent)) {
                 continue;
             }
             match load.entity {
@@ -3125,11 +3126,15 @@ pub(crate) fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabl
             })
             .collect(),
     );
-    // What sits in a left-out node goes with it.
+    // What sits in a left-out node goes with it, and a load goes with a
+    // tag of its own.
     let inside: Vec<Switchable> = definition
         .loads()
         .into_iter()
-        .filter(|load| load.parent.is_some_and(|parent| geometry.contains(&parent)))
+        .filter(|load| {
+            load.parent.is_some_and(|parent| geometry.contains(&parent))
+                || load.tags.iter().any(|tag| disabled.tags.contains(tag))
+        })
         .map(|load| load.entity)
         .collect();
     fn with<T: Copy>(

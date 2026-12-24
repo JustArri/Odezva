@@ -17,6 +17,14 @@ import {
  */
 type BottomTab = 'issues' | 'jobs' | 'parameters' | 'masks';
 
+/** The categories the geometry tree can list or leave out. */
+export type TreeFilters = {
+    geometry: boolean;
+    elements: boolean;
+    excitations: boolean;
+    outputs: boolean;
+};
+
 interface Layout {
     bottomTab: BottomTab;
     bottomOpen: boolean;
@@ -49,6 +57,10 @@ interface Layout {
     hidden: Record<string, number[]>;
     /** Per project, the elements and excitations the views leave out, as `elements/3`. */
     hiddenDevices: Record<string, string[]>;
+    /** What the geometry tree lists: nodes, elements, excitations, outputs. */
+    treeFilters: TreeFilters;
+    /** Per project, the elements and excitations the views' clicks pass through. */
+    clickThroughDevices: Record<string, string[]>;
     /** Side cards folded closed, by name. */
     foldedCards: Record<string, boolean>;
     /** Whether a field view shows its panel of controls. */
@@ -151,6 +163,8 @@ const defaults: Layout = {
     clickThrough: {},
     hidden: {},
     hiddenDevices: {},
+    clickThroughDevices: {},
+    treeFilters: { geometry: true, elements: true, excitations: true, outputs: true },
     foldedCards: {},
     viewPanel: true,
     menuCollapsed: false,
@@ -181,6 +195,12 @@ function stored(): Layout {
         }
         if (!layout.hiddenDevices || typeof layout.hiddenDevices !== 'object') {
             layout.hiddenDevices = {};
+        }
+        if (!layout.treeFilters || typeof layout.treeFilters !== 'object') {
+            layout.treeFilters = { ...defaults.treeFilters };
+        }
+        if (!layout.clickThroughDevices || typeof layout.clickThroughDevices !== 'object') {
+            layout.clickThroughDevices = {};
         }
         if (!layout.foldedCards || typeof layout.foldedCards !== 'object') {
             layout.foldedCards = {};
@@ -504,9 +524,35 @@ export const ui = {
         else delete state.hidden[projectId];
         remember();
     },
+    /** The elements and excitations a project's views do not pick, as `elements/3`. */
+    clickThroughDevices(projectId: string): string[] {
+        return state.clickThroughDevices[projectId] ?? [];
+    },
+    toggleClickThroughDevice(projectId: string, key: string) {
+        const keys = state.clickThroughDevices[projectId] ?? [];
+        const next = keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key];
+        if (next.length) state.clickThroughDevices[projectId] = next;
+        else delete state.clickThroughDevices[projectId];
+        remember();
+    },
     /** The elements and excitations a project's views leave out, as `elements/3`. */
     hiddenDevices(projectId: string): string[] {
         return state.hiddenDevices[projectId] ?? [];
+    },
+    /** Whether the geometry tree lists a category. */
+    treeShows(filter: keyof TreeFilters): boolean {
+        return state.treeFilters[filter] !== false;
+    },
+    toggleTreeFilter(filter: keyof TreeFilters) {
+        state.treeFilters = { ...state.treeFilters, [filter]: !this.treeShows(filter) };
+        remember();
+    },
+    setHiddenDevices(projectId: string, keys: string[], hidden: boolean) {
+        const rest = (state.hiddenDevices[projectId] ?? []).filter((key) => !keys.includes(key));
+        const next = hidden ? [...rest, ...keys] : rest;
+        if (next.length) state.hiddenDevices[projectId] = next;
+        else delete state.hiddenDevices[projectId];
+        remember();
     },
     toggleHiddenDevice(projectId: string, key: string) {
         const keys = state.hiddenDevices[projectId] ?? [];

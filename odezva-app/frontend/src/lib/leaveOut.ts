@@ -61,6 +61,33 @@ export const leftOutByTag = (
     id: number
 ): string | null => tagOver(details, id, disabled?.tags ?? []);
 
+/**
+ * Why a setup leaves a load out without listing it: a tag of its own, or
+ * the node it sits in.
+ */
+export function loadLeftOutBy(
+    details: ProjectDetails,
+    disabled: Disabled | undefined,
+    load: { parent?: unknown; tags?: string[]; enabled?: boolean }
+): string | null {
+    const own = (load.tags ?? []).find((tag) => disabled?.tags?.includes(tag));
+    if (own) return `with ${own}`;
+    if (typeof load.parent === 'number') {
+        const node = load.parent;
+        if (
+            (disabled?.geometry ?? []).includes(node) ||
+            leftOutByGroup(
+                details,
+                disabled,
+                details.geometry.find((n) => n.id === node)?.parent
+            ) ||
+            leftOutByTag(details, disabled, node) != null
+        )
+            return 'with its node';
+    }
+    return load.enabled === false ? 'disabled in the project' : null;
+}
+
 /** Whether a node is left out with a group or boolean the setup lists. */
 export function leftOutByGroup(
     details: ProjectDetails,

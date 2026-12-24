@@ -89,12 +89,18 @@ export const middlePoint = (details: ProjectDetails): PointString =>
  * middle, so that a new element, port or source has an edge to sit on.
  * Elsewhere none.
  */
-export function pathEnd(details: ProjectDetails): PointString | undefined {
+export function pathEnd(
+    details: ProjectDetails,
+    from: PointString = middlePoint(details)
+): PointString | undefined {
     if (details.domain.dimension !== 'three') return undefined;
-    const middle = middlePoint(details);
     const step = 1e-3 / lengthScale[details.units.length];
-    return { ...middle, z: format(Number(middle.z) + step) };
+    return { ...from, z: format(Number(from.z) + step) };
 }
+
+/** A node's origin, in its own frame: where something new put in it starts. */
+export const originPoint = (details: ProjectDetails): PointString =>
+    Object.fromEntries(axesOf(details.domain.dimension).map((axis) => [axis, '0']));
 
 /** The objects' bounding box, to start a region from; 0 to 1 without objects. */
 export function boxRegion(details: ProjectDetails): RegionString {
@@ -133,8 +139,11 @@ export function pointText(point: PointExprInfo, dimension: Dimension): string {
 }
 
 /** A region `half` either side of the objects' middle along each axis. */
-export function regionAroundMiddle(details: ProjectDetails, half: number): RegionString {
-    const middle = middlePoint(details);
+export function regionAroundMiddle(
+    details: ProjectDetails,
+    half: number,
+    middle: PointString = middlePoint(details)
+): RegionString {
     const shift = (sign: number) =>
         Object.fromEntries(
             Object.entries(middle).map(([axis, value]) => [

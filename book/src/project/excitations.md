@@ -41,7 +41,8 @@ does by default.
 Any point of an excitation may [anchor](geometry.md#anchors) at a
 node's feature, and an excitation may sit in a node (`parent`), so a
 port moves with its line. A discrete port or a source may span the
-`gap` between two flat faces.
+`gap` between two flat faces. `"enabled": false` leaves an excitation
+out of the model.
 
 ## Plane wave
 

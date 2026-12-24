@@ -32,7 +32,7 @@ struct ExcitationPath {
     excitation_id: ExcitationId,
 }
 
-fn publish(
+pub(super) fn publish(
     state: &AppState,
     project_id: ProjectId,
     project: &Project,

@@ -674,6 +674,10 @@ impl Output {
         &self.placing
     }
 
+    pub(crate) fn placing_mut(&mut self) -> &mut Placing {
+        &mut self.placing
+    }
+
     fn info(&self, id: OutputId, engine: &Engine) -> OutputInfo {
         OutputInfo {
             id,

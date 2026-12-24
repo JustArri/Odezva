@@ -39,19 +39,20 @@
     import MeshPicker from './MeshPicker.svelte';
     import { loadMap, type MapFrames } from '$lib/materialMap';
     import Playback from './Playback.svelte';
-    import { select, selectedId } from '$lib/selection';
+    import { select, selectedId, viewedLoad } from '$lib/selection';
 
     let { store }: { store: ProjectStore } = $props();
 
     // Loads where the geometry puts them, less those the views leave out.
-    const details = $derived(shownDevices(withPlacedLoads(store.details!)));
+    const details = $derived(shownDevices(withPlacedLoads(store.details!), true));
     const unit = $derived(lengthUnits[details.units.length]);
     const saved = $derived(objectSpans(details));
     const section = $derived(page.params.section);
     const selected = $derived(section === 'geometry' ? selectedId() : null);
-    const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
-    const selectedOutput = $derived(section === 'outputs' ? selectedId() : null);
-    const selectedElement = $derived(section === 'elements' ? selectedId() : null);
+    const shownLoad = $derived(viewedLoad(section));
+    const selectedExcitation = $derived(shownLoad.section === 'excitations' ? shownLoad.id : null);
+    const selectedOutput = $derived(shownLoad.section === 'outputs' ? shownLoad.id : null);
+    const selectedElement = $derived(shownLoad.section === 'elements' ? shownLoad.id : null);
     const background = $derived(details.materials.find((m) => m.id === details.domain.background));
 
     let width = $state(800);

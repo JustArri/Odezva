@@ -29,6 +29,9 @@
     import layerIcon from '@iconify-icons/lucide/layers';
     import trashIcon from '@iconify-icons/lucide/trash-2';
     import closeIcon from '@iconify-icons/lucide/x';
+    import elementIcon from '@iconify-icons/lucide/zap';
+    import excitationIcon from '@iconify-icons/lucide/radio-tower';
+    import outputIcon from '@iconify-icons/lucide/scan-line';
     import netIcon from '@iconify-icons/lucide/spline';
     import viasIcon from '@iconify-icons/lucide/circle-dot';
     import partsIcon from '@iconify-icons/lucide/component';
@@ -71,8 +74,22 @@
     } from '$lib/nodes';
     import { interval, objectSpans, zRange } from '$lib/geometry';
     import type { ProjectStore } from '$lib/state/project.svelte';
-    import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
-    import { loadsIn } from '$lib/anchors';
+    import {
+        select,
+        selectGroup,
+        selectLoad,
+        selectedGroup,
+        selectedId,
+        selectedLoad,
+        type LoadSection
+    } from '$lib/selection';
+    import ElementsEditor from './ElementsEditor.svelte';
+    import ExcitationsEditor from './ExcitationsEditor.svelte';
+    import OutputsEditor from './OutputsEditor.svelte';
+    import { ancestors } from '$lib/transform';
+    import { grouped } from '$lib/state/history.svelte';
+    import type { TreeFilters } from '$lib/state/ui.svelte';
+    import { loadsIn, type Load } from '$lib/anchors';
     import { cssColor } from '$lib/materials';
     import { shapeSource, shapeSummary } from '$lib/shapes';
     import {
@@ -99,7 +116,7 @@
     import TextCell from './TextCell.svelte';
     import { setupsLeavingOut } from '$lib/leaveOut';
     import { tagsOf } from '$lib/tags.svelte';
-    import { isOfTag, parseTags } from '$lib/tags';
+    import { isLoadOfTag, isOfTag, parseTags } from '$lib/tags';
     import {
         conductorMaterial,
         conductorSummary,
@@ -341,7 +358,123 @@
     }
 
     let collapsed = $state(new Set<number>());
-    const rows = $derived(treeRows(details, collapsed));
+    /** The element, excitation or output picked in the tree, whose form shows. */
+    const load = $derived(selectedLoad());
+    /** The loads the tree's filters let through, in a node or at the top. */
+    const shownLoadsIn = (node: number) =>
+        loadsIn(details, node).filter((entry) => ui.treeShows(entry.section));
+    const topLoads = $derived(
+        (
+            [
+                ['elements', details.elements],
+                ['excitations', details.excitations],
+                ['outputs', details.outputs]
+            ] as const
+        )
+            .filter(([section]) => ui.treeShows(section))
+            .flatMap(([section, list]) =>
+                list
+                    .filter((entry) => entry.parent == null)
+                    .map(
+                        (entry): Load => ({
+                            section,
+                            id: entry.id,
+                            name: entry.name,
+                            tags: entry.tags ?? [],
+                            parent: null
+                        })
+                    )
+            )
+    );
+    /** The nodes that hold a load the filters let through, and what holds them. */
+    const holding = $derived.by(() => {
+        const found = new Set<number>();
+        const lists = [
+            ['elements', details.elements],
+            ['excitations', details.excitations],
+            ['outputs', details.outputs]
+        ] as const;
+        for (const [section, list] of lists) {
+            if (!ui.treeShows(section)) continue;
+            for (const entry of list) {
+                if (typeof entry.parent !== 'number') continue;
+                found.add(entry.parent);
+                for (const holder of ancestors(details, entry.parent)) found.add(holder.id);
+            }
+        }
+        return found;
+    });
+    /**
+     * Which nodes are folded: as the user left them, or with the geometry
+     * filtered out, none that holds a shown load.
+     */
+    const folded = $derived.by(() => {
+        if (ui.treeShows('geometry')) return collapsed;
+        const open = new Set(collapsed);
+        for (const node of details.geometry) {
+            if (!holding.has(node.id)) continue;
+            if (isCollapsed(open, node)) {
+                if (open.has(node.id)) open.delete(node.id);
+                else open.add(node.id);
+            }
+        }
+        return open;
+    });
+    /**
+     * The tree's rows: every node, or with the geometry filtered out, only
+     * those that hold a shown load, so the loads keep their place.
+     */
+    const rows = $derived.by(() => {
+        const all = treeRows(details, folded);
+        return ui.treeShows('geometry') ? all : all.filter((row) => holding.has(row.item.id));
+    });
+    /**
+     * The loads listed after each row: a node's after its last row inside
+     * it, so they follow its child nodes, the innermost node's first.
+     */
+    const loadsAfter = $derived.by(() => {
+        const after = new Map<number, (Load & { depth: number })[]>();
+        const ends: { end: number; depth: number; loads: Load[] }[] = [];
+        rows.forEach((row, index) => {
+            const open =
+                row.kind === 'object' || isBoardLeaf(row.item) || !isCollapsed(folded, row.item);
+            const loads = open ? shownLoadsIn(row.item.id) : [];
+            if (!loads.length) return;
+            let end = index;
+            while (end + 1 < rows.length && rows[end + 1].depth > row.depth) end++;
+            ends.push({ end, depth: row.depth, loads });
+        });
+        ends.sort((a, b) => a.end - b.end || b.depth - a.depth);
+        for (const { end, depth, loads } of ends) {
+            const list = after.get(end) ?? [];
+            list.push(...loads.map((entry) => ({ ...entry, depth: depth + 1 })));
+            after.set(end, list);
+        }
+        return after;
+    });
+    const loadIcons = {
+        elements: elementIcon,
+        excitations: excitationIcon,
+        outputs: outputIcon
+    };
+    const filters: { key: keyof TreeFilters; label: string; icon: typeof elementIcon }[] = [
+        { key: 'geometry', label: 'Geometry', icon: shapes },
+        { key: 'elements', label: 'Elements', icon: elementIcon },
+        { key: 'excitations', label: 'Excitations', icon: excitationIcon },
+        { key: 'outputs', label: 'Outputs', icon: outputIcon }
+    ];
+    const loadLists = $derived({
+        elements: details.elements,
+        excitations: details.excitations,
+        outputs: details.outputs
+    });
+
+    /** Deletes the selected load, as its own section did. */
+    const removeLoad = (target: { section: LoadSection; id: number }) =>
+        attempt(async () => {
+            await edits[target.section].remove(store, target.id);
+            await select(store.id, 'geometry', null);
+        });
     const loadLabels = { elements: 'element', excitations: 'excitation', outputs: 'output' };
     let error = $state<string | null>(null);
 
@@ -386,7 +519,7 @@
     const combineInto = (operation: Operation) =>
         attempt(async () => {
             const id = await combine(store, details, combining, operation);
-            picked = [];
+            clearPicks();
             if (id != null) await selectGroup(store.id, id);
         });
 
@@ -402,7 +535,7 @@
     const copyInto = (kind: CopyKind) =>
         attempt(async () => {
             const id = await wrapInCopies(store, details, combining, kind);
-            picked = [];
+            clearPicks();
             if (id != null) await selectGroup(store.id, id);
         });
 
@@ -429,15 +562,18 @@
             );
         if (editing) return;
         if (event.key === 'Escape') {
-            if (picked.length || object || conductor || meshNode || group) {
+            if (picked.length || object || conductor || meshNode || group || load) {
                 event.preventDefault();
-                picked = [];
+                clearPicks();
                 select(store.id, 'geometry', null);
             }
             return;
         }
         const target = object ?? conductor ?? meshNode;
-        if (target) {
+        if (load) {
+            event.preventDefault();
+            removeLoad(load);
+        } else if (target) {
             event.preventDefault();
             removeObject(target);
         } else if (group) {
@@ -520,45 +656,94 @@
     const holds = (row: Row) => row.kind !== 'object' && row.kind !== 'leaf';
 
     /** The row a Shift-click picks from: the last one clicked without Shift. */
-    let anchor = $state<number | null>(null);
+    let anchor = $state<string | null>(null);
+    /** Elements, excitations and outputs picked besides the selection, as `elements/3`. */
+    let pickedLoads = $state<string[]>([]);
+    const nodeKey = (id: number) => `node/${id}`;
+    const loadKey = (entry: { section: LoadSection; id: number }) => `${entry.section}/${entry.id}`;
+    const selectedKey = $derived(
+        selectedNodeId != null ? nodeKey(selectedNodeId) : load ? loadKey(load) : null
+    );
+    /** The selected load and those picked with it. */
+    const loadPicks = $derived(
+        load ? [loadKey(load), ...pickedLoads.filter((key) => key !== loadKey(load))] : pickedLoads
+    );
+    const selectionCount = $derived(combining.length + loadPicks.length);
+    /** Every row of the tree, nodes and loads, in the order they show. */
+    const order = $derived([
+        ...rows.flatMap((row, index) => [
+            nodeKey(row.item.id),
+            ...(loadsAfter.get(index) ?? []).map(loadKey)
+        ]),
+        ...topLoads.map(loadKey)
+    ]);
 
-    /**
-     * A click on a row: selects it; with Ctrl it picks it too, or drops it;
-     * with Shift it picks every row from the last clicked to it.
-     */
-    function choose(event: MouseEvent, row: Row) {
-        const id = row.item.id;
-        if (event.shiftKey) {
-            const from = rows.findIndex((entry) => entry.item.id === (anchor ?? selectedNodeId));
-            const to = rows.indexOf(row);
-            if (from >= 0 && to >= 0) {
-                const range = rows
-                    .slice(Math.min(from, to), Math.max(from, to) + 1)
-                    .map((entry) => entry.item.id);
-                picked = range.filter((entry) => entry !== selectedNodeId);
-                return;
-            }
-        }
-        anchor = id;
-        if (event.ctrlKey || event.metaKey || event.shiftKey) {
-            if (selectedNodeId == null) {
-                if (!holds(row)) select(store.id, 'geometry', id);
-                else selectGroup(store.id, id);
-                return;
-            }
-            picked = picked.includes(id) ? picked.filter((entry) => entry !== id) : [...picked, id];
-            return;
-        }
+    function clearPicks() {
         picked = [];
-        if (!holds(row)) select(store.id, 'geometry', id);
-        else selectGroup(store.id, id);
+        pickedLoads = [];
     }
 
+    /** Picks rows by key, besides the selection. */
+    function setPicks(keys: string[]) {
+        const rest = keys.filter((key) => key !== selectedKey);
+        picked = rest.filter((key) => key.startsWith('node/')).map((key) => Number(key.slice(5)));
+        pickedLoads = rest.filter((key) => !key.startsWith('node/'));
+    }
+
+    /**
+     * A click on a row: selects it (`open`); with Ctrl it picks it too, or
+     * drops it; with Shift it picks every row from the last clicked to it.
+     */
+    function pick(event: MouseEvent, key: string, open: () => void) {
+        if (event.shiftKey) {
+            const from = order.indexOf(anchor ?? selectedKey ?? '');
+            const to = order.indexOf(key);
+            if (from >= 0 && to >= 0) {
+                setPicks(order.slice(Math.min(from, to), Math.max(from, to) + 1));
+                return;
+            }
+        }
+        anchor = key;
+        if (event.ctrlKey || event.metaKey || event.shiftKey) {
+            if (selectedKey == null) return open();
+            const keys = [...picked.map(nodeKey), ...pickedLoads];
+            setPicks(keys.includes(key) ? keys.filter((entry) => entry !== key) : [...keys, key]);
+            return;
+        }
+        clearPicks();
+        open();
+    }
+
+    function choose(event: MouseEvent, row: Row) {
+        const id = row.item.id;
+        pick(event, nodeKey(id), () =>
+            holds(row) ? selectGroup(store.id, id) : select(store.id, 'geometry', id)
+        );
+    }
+
+    /** The picked loads as entries. */
+    const pickedEntries = () =>
+        loadPicks.map((key) => {
+            const [section, id] = key.split('/');
+            return { section: section as LoadSection, id: Number(id) };
+        });
+    const loadEnabled = (entry: { section: LoadSection; id: number }) =>
+        loadLists[entry.section].find((item) => item.id === entry.id)?.enabled !== false;
+
     /** Hides or shows the selection in the views. */
-    const hideSelection = (hidden: boolean) => ui.setHidden(store.id, combining, hidden);
+    function hideSelection(hidden: boolean) {
+        ui.setHidden(store.id, combining, hidden);
+        ui.setHiddenDevices(store.id, loadPicks, hidden);
+    }
     /** Enables or disables the selection, as one step to undo. */
     const enableSelection = (enabled: boolean) =>
-        attempt(() => setNodesEnabled(store, combining, enabled));
+        attempt(() =>
+            grouped(store.id, `${enabled ? 'enable' : 'disable'} ${selectionCount}`, async () => {
+                if (combining.length) await setNodesEnabled(store, combining, enabled);
+                for (const entry of pickedEntries())
+                    await edits[entry.section].update(store, entry.id, { enabled });
+            })
+        );
     /** Deletes the selection and what it holds, as one step to undo. */
     const deleteSelection = () =>
         attempt(async () => {
@@ -566,10 +751,20 @@
                 const node = nodeOf(details, id);
                 return node != null && !isOfBoard(node);
             });
-            if (!removable.length) return;
-            if (!confirm(`Delete ${removable.length} nodes and what they hold?`)) return;
-            await removeNodes(store, removable);
-            picked = [];
+            const entries = pickedEntries();
+            const count = removable.length + entries.length;
+            if (!count) return;
+            if (!confirm(`Delete ${count} entries and what they hold?`)) return;
+            await grouped(store.id, `delete ${count}`, async () => {
+                if (removable.length) await removeNodes(store, removable);
+                // Those in a deleted node went with it.
+                for (const entry of entries) {
+                    const lists = store.details!;
+                    if (lists[entry.section].some((item) => item.id === entry.id))
+                        await edits[entry.section].remove(store, entry.id);
+                }
+            });
+            clearPicks();
             await select(store.id, 'geometry', null);
         });
 
@@ -611,8 +806,19 @@
 
     // Raw: a deep proxy of the row would never equal the row itself.
     let drop = $state.raw<Drop | null>(null);
+    /** An element, excitation or output being dragged onto the node it goes in. */
+    let draggedLoad = $state<Load | null>(null);
+
+    /** Puts a load in a node, or in none: its points stay as written, now in the node's frame. */
+    const moveLoad = (entry: Load, parent: number | null) =>
+        attempt(() => edits[entry.section].update(store, entry.id, { parent }));
 
     function dragOver(event: DragEvent, row: Row) {
+        if (draggedLoad) {
+            event.preventDefault();
+            drop = { row, place: 'into' };
+            return;
+        }
         if (dragged == null || row.item.id === dragged) return;
         // Nothing goes into itself or a node inside it: no row inside it takes it.
         const beside = row.item.parent ?? null;
@@ -626,9 +832,14 @@
 
     /** Below the last row: the entry goes last at the top. */
     function listDragOver(event: DragEvent & { currentTarget: HTMLElement }) {
-        if (dragged == null || event.target !== event.currentTarget) return;
+        if ((dragged == null && !draggedLoad) || event.target !== event.currentTarget) return;
         const last = event.currentTarget.lastElementChild;
         const row = rows.at(-1);
+        if (draggedLoad && last && event.clientY >= last.getBoundingClientRect().bottom) {
+            event.preventDefault();
+            if (row) drop = { row, place: 'end' };
+            return;
+        }
         if (!row || !last || event.clientY < last.getBoundingClientRect().bottom) return;
         event.preventDefault();
         drop = { row, place: 'end' };
@@ -636,6 +847,14 @@
 
     function dropOn(event: DragEvent) {
         event.preventDefault();
+        if (draggedLoad) {
+            const [entry, target] = [draggedLoad, drop];
+            draggedLoad = null;
+            drop = null;
+            if (target?.place === 'into') return moveLoad(entry, target.row.item.id);
+            if (target?.place === 'end' || !target) return moveLoad(entry, null);
+            return;
+        }
         const [id, target] = [dragged, drop];
         dragged = null;
         drop = null;
@@ -1038,6 +1257,105 @@
     {/if}
 {/snippet}
 
+{#snippet loadRow(entry: Load, depth: number)}
+    {@const key = loadKey(entry)}
+    {@const chosen = load?.section === entry.section && load.id === entry.id}
+    {@const isPicked = pickedLoads.includes(key)}
+    {@const inSelection = selectionCount > 1 && loadPicks.includes(key)}
+    {@const through = ui.clickThroughDevices(store.id).includes(key)}
+    {@const hidden = ui.hiddenDevices(store.id).includes(key)}
+    {@const enabled = loadEnabled(entry)}
+    <li
+        role="option"
+        aria-selected={chosen || isPicked}
+        draggable="true"
+        ondragstart={() => (draggedLoad = entry)}
+        ondragend={() => ((draggedLoad = null), (drop = null))}
+        class={[
+            'group mx-2 flex cursor-pointer items-center gap-2 rounded-md py-1 pr-2.5 transition-colors',
+            chosen ? 'tree-selected' : isPicked ? 'tree-picked' : 'hover:bg-row',
+            ((draggedLoad?.section === entry.section && draggedLoad.id === entry.id) ||
+                (shown != null &&
+                    !isLoadOfTag(details, shown, entry.section, {
+                        id: entry.id,
+                        parent: entry.parent
+                    }))) &&
+                'opacity-40'
+        ]}
+        style:padding-left="{0.625 + depth + (depth ? 0.5 : 0)}rem"
+        title="{loadLabels[entry.section]} {entry.name}"
+        onclick={(event) => pick(event, key, () => selectLoad(store.id, entry.section, entry.id))}
+        onkeydown={() => {}}>
+        <Icon icon={loadIcons[entry.section]} class="text-muted size-3.5 shrink-0" />
+        <span class={['min-w-0 truncate', !enabled && 'text-muted line-through']}>
+            {entry.name}
+        </span>
+        {@render tagChips(entry.tags)}
+        <span class="ml-auto flex shrink-0 items-center">
+            <button
+                type="button"
+                class={[
+                    'hover:text-fg rounded p-0.5',
+                    hidden
+                        ? 'text-accent'
+                        : 'text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                ]}
+                title={hidden
+                    ? 'Hidden in the views, still in the model: click to show it'
+                    : 'Hide in the views; it stays in the model'}
+                aria-label="Hidden in the views"
+                aria-pressed={hidden}
+                onclick={(event) => {
+                    event.stopPropagation();
+                    if (inSelection) hideSelection(!hidden);
+                    else ui.toggleHiddenDevice(store.id, key);
+                }}>
+                <Icon icon={hidden ? eyeOff : eye} class="size-3.5" />
+            </button>
+            <button
+                type="button"
+                class={[
+                    'hover:text-fg rounded p-0.5',
+                    through
+                        ? 'text-accent'
+                        : 'text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                ]}
+                title={through
+                    ? 'Ignores clicks in the views: click to make it pickable again'
+                    : 'Ignore clicks in the views, to pick what lies behind it'}
+                aria-label="Ignores clicks in the views"
+                aria-pressed={through}
+                onclick={(event) => {
+                    event.stopPropagation();
+                    ui.toggleClickThroughDevice(store.id, key);
+                }}>
+                <Icon icon={through ? pointerBan : pointer} class="size-3.5" />
+            </button>
+            <button
+                type="button"
+                class={[
+                    'hover:text-fg rounded p-0.5',
+                    enabled
+                        ? 'text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                        : 'text-accent'
+                ]}
+                title={enabled ? 'Disable: leave it out of the model' : 'Enable'}
+                aria-label="Enabled"
+                aria-pressed={enabled}
+                onclick={(event) => {
+                    event.stopPropagation();
+                    if (inSelection) enableSelection(!enabled);
+                    else
+                        attempt(() =>
+                            edits[entry.section].update(store, entry.id, { enabled: !enabled })
+                        );
+                }}>
+                <Icon icon={enabled ? power : powerOff} class="size-3.5" />
+            </button>
+        </span>
+    </li>
+{/snippet}
+
 {#snippet rowToggles(id: number, enabled: boolean, placed: boolean)}
     {@const through = ui.clickThrough(store.id).includes(id)}
     {@const hidden = ui.hidden(store.id).includes(id)}
@@ -1057,7 +1375,7 @@
             aria-pressed={hidden}
             onclick={(event) => {
                 event.stopPropagation();
-                if (combining.length > 1 && combining.includes(id)) hideSelection(!hidden);
+                if (selectionCount > 1 && combining.includes(id)) hideSelection(!hidden);
                 else ui.toggleHidden(store.id, id);
             }}>
             <Icon icon={hidden ? eyeOff : eye} class="size-3.5" />
@@ -1094,7 +1412,7 @@
             aria-pressed={enabled}
             onclick={(event) => {
                 event.stopPropagation();
-                if (combining.length > 1 && combining.includes(id)) enableSelection(!enabled);
+                if (selectionCount > 1 && combining.includes(id)) enableSelection(!enabled);
                 else attempt(() => patch(id, { enabled: !enabled }));
             }}>
             <Icon icon={enabled ? power : powerOff} class="size-3.5" />
@@ -1411,15 +1729,42 @@
                 {/if}
             </div>
         {/if}
-        {#if combining.length > 1}
-            {@const anyShown = combining.some((id) => !ui.hidden(store.id).includes(id))}
-            {@const anyEnabled = combining.some((id) => nodeOf(details, id)?.enabled)}
+        <div class="border-line flex h-9 shrink-0 items-center gap-0.5 border-b px-2">
+            {#each filters as filter (filter.key)}
+                {@const on = ui.treeShows(filter.key)}
+                <button
+                    type="button"
+                    class={[
+                        'flex size-7 items-center justify-center rounded-md transition-colors',
+                        on ? 'text-accent bg-accent-soft' : 'text-muted hover:text-fg hover:bg-row'
+                    ]}
+                    title={on
+                        ? `${filter.label} listed: click to hide them in the tree`
+                        : `List ${filter.label.toLowerCase()} in the tree`}
+                    aria-label="List {filter.label.toLowerCase()}"
+                    aria-pressed={on}
+                    onclick={() => ui.toggleTreeFilter(filter.key)}>
+                    <Icon icon={filter.icon} class="size-3.5" />
+                </button>
+            {/each}
+            <span class="bg-line mx-1 h-4 w-px"></span>
+            <ElementsEditor {store} part="add" inside={selectedNodeId} />
+            <ExcitationsEditor {store} part="add" inside={selectedNodeId} />
+            <OutputsEditor {store} part="add" inside={selectedNodeId} />
+        </div>
+        {#if selectionCount > 1}
+            {@const anyShown =
+                combining.some((id) => !ui.hidden(store.id).includes(id)) ||
+                loadPicks.some((key) => !ui.hiddenDevices(store.id).includes(key))}
+            {@const anyEnabled =
+                combining.some((id) => nodeOf(details, id)?.enabled) ||
+                pickedEntries().some(loadEnabled)}
             <div
                 class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
                 <span
                     class="mr-auto min-w-0 truncate"
                     title="Shift-click picks a range, Ctrl-click one more">
-                    {combining.length} selected
+                    {selectionCount} selected
                 </span>
                 <button
                     type="button"
@@ -1451,7 +1796,7 @@
                     title="Clear the selection"
                     aria-label="Clear the selection"
                     onclick={() => {
-                        picked = [];
+                        clearPicks();
                         select(store.id, 'geometry', null);
                     }}>
                     <Icon icon={closeIcon} class="size-4" />
@@ -1522,7 +1867,7 @@
             onclick={(event) => {
                 // The empty space below the rows clears the selection and the picked nodes.
                 if (event.target !== event.currentTarget) return;
-                picked = [];
+                clearPicks();
                 select(store.id, 'geometry', null);
             }}
             ondragover={listDragOver}
@@ -1531,7 +1876,7 @@
                 const into = event.relatedTarget as Element | null;
                 if (!into || !event.currentTarget.contains(into)) drop = null;
             }}>
-            {#each rows as row (row.item.id)}
+            {#each rows as row, index (row.item.id)}
                 {@const isPicked = picked.includes(row.item.id)}
                 {#if row.kind === 'leaf'}
                     {@const entry = row.item}
@@ -1541,7 +1886,7 @@
                     {@const chosen = entry.id === (conductor ?? meshNode)?.id}
                     <li
                         role="option"
-                        aria-selected={chosen}
+                        aria-selected={chosen || isPicked}
                         draggable="true"
                         ondragstart={() => (dragged = entry.id)}
                         ondragend={() => ((dragged = null), (drop = null))}
@@ -1549,7 +1894,8 @@
                         ondrop={dropOn}
                         class={[
                             'group relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
-                            chosen ? 'selected-row' : 'hover:bg-row',
+                            chosen ? 'tree-selected' : isPicked ? 'tree-picked' : 'hover:bg-row',
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
                             (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
@@ -1614,8 +1960,11 @@
                         ondrop={dropOn}
                         class={[
                             'group relative mx-2 flex cursor-pointer items-center gap-1 rounded-md py-1.5 pr-2.5 transition-colors',
-                            entry.id === group?.id ? 'selected-row' : 'hover:bg-row',
-                            isPicked && 'ring-accent ring-dashed ring-1',
+                            entry.id === group?.id
+                                ? 'tree-selected'
+                                : isPicked
+                                  ? 'tree-picked'
+                                  : 'hover:bg-row',
                             drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
                             (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
@@ -1628,7 +1977,7 @@
                             <button
                                 type="button"
                                 class="text-muted hover:text-fg size-5 shrink-0"
-                                aria-label={isCollapsed(collapsed, entry) ? 'Expand' : 'Collapse'}
+                                aria-label={isCollapsed(folded, entry) ? 'Expand' : 'Collapse'}
                                 onclick={(event) => {
                                     event.stopPropagation();
                                     toggle(entry.id);
@@ -1637,7 +1986,7 @@
                                     icon={chevron}
                                     class={[
                                         'size-3.5 transition-transform',
-                                        !isCollapsed(collapsed, entry) && 'rotate-90'
+                                        !isCollapsed(folded, entry) && 'rotate-90'
                                     ]} />
                             </button>
                         {/if}
@@ -1682,8 +2031,12 @@
                         ondrop={dropOn}
                         class={[
                             'group relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
-                            entry.id === object?.id ? 'selected-row' : 'hover:bg-row',
-                            isPicked && 'ring-accent ring-dashed ring-1',
+                            entry.id === object?.id
+                                ? 'tree-selected'
+                                : isPicked
+                                  ? 'tree-picked'
+                                  : 'hover:bg-row',
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
                             (isDragged(row) || dimmed(row.item.id)) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
@@ -1713,22 +2066,16 @@
                         {@render dropLine(row)}
                     </li>
                 {/if}
-                {#if row.kind === 'object' || isBoardLeaf(row.item) || !isCollapsed(collapsed, row.item)}
-                    {#each loadsIn(details, row.item.id) as load (`${load.section}-${load.id}`)}
-                        <li
-                            role="option"
-                            aria-selected="false"
-                            class="hover:bg-row text-muted mx-2 flex cursor-pointer items-center gap-2 rounded-md py-1 pr-2.5 text-xs"
-                            style:padding-left="{1.5 + row.depth + 1}rem"
-                            onclick={() => select(store.id, load.section, load.id)}
-                            onkeydown={() => {}}>
-                            <span class="truncate">{load.name}</span>
-                            <span class="ml-auto">{loadLabels[load.section]}</span>
-                        </li>
-                    {/each}
-                {/if}
+                {#each loadsAfter.get(index) ?? [] as entry (`${entry.section}-${entry.id}`)}
+                    {@render loadRow(entry, entry.depth)}
+                {/each}
             {:else}
-                <li class="text-muted px-3 py-2">No {noun}s: the domain has no size yet.</li>
+                {#if ui.treeShows('geometry')}
+                    <li class="text-muted px-3 py-2">No {noun}s: the domain has no size yet.</li>
+                {/if}
+            {/each}
+            {#each topLoads as entry (`${entry.section}-${entry.id}`)}
+                {@render loadRow(entry, 0)}
             {/each}
         </ul>
     </div>
@@ -1741,7 +2088,42 @@
     {/if}
 
     <div class={formPane(canvas())} style:width={formWidth(canvas())}>
-        {#if object}
+        {#if load && loadLists[load.section].some((entry) => entry.id === load.id)}
+            {@const target = load}
+            {#key `${target.section}/${target.id}`}
+                {#if target.section === 'elements'}
+                    <ElementsEditor {store} part="form" id={target.id} />
+                {:else if target.section === 'excitations'}
+                    <ExcitationsEditor {store} part="form" id={target.id} />
+                {:else}
+                    <OutputsEditor {store} part="form" id={target.id} />
+                {/if}
+            {/key}
+            {@const info = loadLists[target.section].find((entry) => entry.id === target.id)!}
+            <div class="grid max-w-2xl gap-1 px-5 pb-5">
+                <span class="label flex items-center gap-1">
+                    Tags
+                    <Help title="Tags">
+                        <p>
+                            Tags group nodes, elements, excitations and outputs across the tree; a
+                            node's tags cover what sits in it.
+                        </p>
+                        <p>Separate them with commas.</p>
+                    </Help>
+                </span>
+                <TextCell
+                    boxed
+                    label="Tags"
+                    placeholder="none"
+                    value={(info.tags ?? []).join(', ')}
+                    commit={(text) =>
+                        attempt(() =>
+                            edits[target.section].update(store, target.id, {
+                                tags: parseTags(text)
+                            })
+                        )} />
+            </div>
+        {:else if object}
             {@const target = object}
             {@const local = shapeBounds(target)}
             <div class="grid max-w-2xl gap-5 p-5">

@@ -1,7 +1,7 @@
 <script lang="ts">
-    import WorkspaceCanvas from './WorkspaceCanvas.svelte';
-    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
-    import PaneResizer from './PaneResizer.svelte';
+    import Icon from '@iconify/svelte';
+    import zap from '@iconify-icons/lucide/zap';
+    import plus from '@iconify-icons/lucide/plus';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
@@ -13,10 +13,10 @@
         ElementPatch,
         Topology
     } from '$lib/generated/editor/models';
-    import { middlePoint, pathEnd, pointText } from '$lib/points';
+    import { middlePoint, originPoint, pathEnd } from '$lib/points';
     import { freshName } from '$lib/materials';
     import type { ProjectStore } from '$lib/state/project.svelte';
-    import { select, selectedId } from '$lib/selection';
+    import { select } from '$lib/selection';
     import { toSource } from '$lib/source';
     import {
         capacitanceUnits,
@@ -31,8 +31,6 @@
     } from '$lib/units';
     import CircuitEditor from './CircuitEditor.svelte';
     import TouchstoneFields from './TouchstoneFields.svelte';
-    import EntityList from './EntityList.svelte';
-    import HideToggle from './HideToggle.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
     import Placement from './Placement.svelte';
@@ -40,14 +38,27 @@
     import TextCell from './TextCell.svelte';
     import Help from './Help.svelte';
 
-    let { store }: { store: ProjectStore } = $props();
-
-    const canvas = workspaceCanvas();
+    /**
+     * A part of the elements' editing, shown in the geometry page: the form of
+     * element `id`, or the control that adds one.
+     */
+    let {
+        store,
+        part,
+        id = null,
+        inside = null
+    }: {
+        store: ProjectStore;
+        part: 'form' | 'add';
+        id?: number | null;
+        /** The node a new one goes in, if any. */
+        inside?: number | null;
+    } = $props();
 
     const details = $derived(store.details!);
     const dimension = $derived(details.domain.dimension);
     const elements = $derived(details.elements);
-    const element = $derived(elements.find((entry) => entry.id === selectedId()) ?? null);
+    const element = $derived(elements.find((entry) => entry.id === id) ?? null);
     const units = $derived({
         length: lengthUnits[details.units.length],
         inductance: inductanceUnits[details.units.inductance ?? 'nH'],
@@ -73,13 +84,17 @@
         }
     }
 
+    /** Where a new one starts: in the node it goes in, at its origin; else the objects' middle. */
+    const start = () => (inside != null ? originPoint(details) : middlePoint(details));
+
     function add() {
         return attempt(async () => {
             const id = await edits.elements.create(store, {
                 name: freshName('element', elements),
-                position: middlePoint(details),
-                end: pathEnd(details),
-                circuit: { type: 'rlc', topology: 'parallel', resistance: '50' }
+                position: start(),
+                end: pathEnd(details, start()),
+                circuit: { type: 'rlc', topology: 'parallel', resistance: '50' },
+                parent: inside
             });
             await select(store.id, 'elements', id);
         });
@@ -278,42 +293,6 @@
     }
 
     const symbols: Record<Part, string> = { resistance: 'R', inductance: 'L', capacitance: 'C' };
-
-    function summary(target: ElementInfo): string {
-        const place = (point: typeof target.position) => pointText(point, dimension);
-        const z = target.end
-            ? `${place(target.position)} to ${place(target.end)} ${units.length}`
-            : `${place(target.position)} ${units.length}`;
-        if (target.circuit.type === 'touchstone') {
-            const block = target.circuit;
-            return `Touchstone ${block.source ?? block.parameter.toUpperCase()}, ${block.frequencies.length} points · ${z}`;
-        }
-        if (target.circuit.type === 'netlist') {
-            const count = target.circuit.components.length;
-            return `Circuit of ${count} ${count === 1 ? 'component' : 'components'} · ${z}`;
-        }
-        if (target.circuit.type === 'diode') {
-            const circuit = target.circuit;
-            const bias = circuit.bias
-                ? 'current' in circuit.bias
-                    ? `, bias ${circuit.bias.current.expression} ${units.current}`
-                    : `, bias ${circuit.bias.voltage.expression} ${units.voltage}`
-                : '';
-            return `Diode at ${circuit.angle.expression}°, pitch ${circuit.pitch.expression} ${units.length}${bias} · ${z}`;
-        }
-        const circuit = target.circuit;
-        const unitOf: Record<Part, string> = {
-            resistance: units.resistance,
-            inductance: units.inductance,
-            capacitance: units.capacitance
-        };
-        const values = parts.flatMap((part) => {
-            const field = circuit[part];
-            return field ? [`${symbols[part]} ${field.expression} ${unitOf[part]}`] : [];
-        });
-        const joint = circuit.topology === 'series' ? ' – ' : ' ∥ ';
-        return `${values.join(joint)} · ${z}`;
-    }
 </script>
 
 {#snippet kindHelp(kind: Kind)}
@@ -363,302 +342,285 @@
     {/if}
 {/snippet}
 
-<div class="flex h-full min-h-0">
-    <EntityList
-        title="Elements"
-        items={elements}
-        selected={element?.id ?? null}
-        select={(id) => select(store.id, 'elements', id)}
-        {remove}
-        {add}
-        addLabel="New"
-        empty="No lumped elements.">
-        {#snippet row(entry)}
-            <div class="group">
-                <div class="flex items-center gap-2">
-                    <span class="truncate">{entry.name}</span>
-                    <span class="ml-auto flex shrink-0">
-                        <HideToggle projectId={store.id} entry="elements/{entry.id}" />
-                    </span>
+{#snippet form()}
+    {#if element}
+        {@const target = element}
+        <div class="grid max-w-2xl gap-5 p-5">
+            <div class="flex flex-wrap items-end gap-3">
+                <div class="flex min-w-48 flex-1 flex-col gap-1">
+                    <span class="label">Name</span>
+                    <TextCell
+                        boxed
+                        label="Element name"
+                        value={target.name}
+                        commit={(name) => patch(target.id, { name: name.trim() })} />
                 </div>
-                <div class="text-muted truncate text-xs tabular-nums">{summary(entry)}</div>
-            </div>
-        {/snippet}
-    </EntityList>
-
-    <WorkspaceCanvas />
-
-    {#if canvas()}
-        <PaneResizer pane="form" />
-    {/if}
-
-    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
-        {#if element}
-            {@const target = element}
-            <div class="grid max-w-2xl gap-5 p-5">
-                <div class="flex flex-wrap items-end gap-3">
-                    <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">Name</span>
-                        <TextCell
-                            boxed
-                            label="Element name"
-                            value={target.name}
-                            commit={(name) => patch(target.id, { name: name.trim() })} />
-                    </div>
-                    <label class="flex flex-col gap-1">
-                        <span class="label flex items-center gap-1">
-                            Kind
-                            {#if shownKind(target) !== 'diode'}
-                                <Help title={kindLabels[shownKind(target)]}>
-                                    {@render kindHelp(shownKind(target))}
-                                </Help>
-                            {/if}
-                        </span>
-                        <select
-                            class="control"
-                            value={kindOf(target)}
-                            onchange={(event) => {
-                                const kind = event.currentTarget.value as Kind;
-                                if (kind === 'touchstone') {
-                                    pending = target.id;
-                                    return;
-                                }
-                                pending = null;
-                                attempt(() => patch(target.id, { circuit: asKind(target, kind) }));
-                            }}>
-                            <option value="parallel">Parallel RLC</option>
-                            <option value="series">Series RLC</option>
-                            <option value="diode">Diode</option>
-                            <option value="touchstone">Touchstone block</option>
-                            <option value="netlist">Circuit</option>
-                        </select>
-                    </label>
-                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
-                        Delete
-                    </button>
-                </div>
-                {#if error}
-                    <p class="text-danger text-xs">{error}</p>
-                {/if}
-                <section class="grid gap-2">
-                    <div class="flex items-center gap-1.5">
-                        <h3 class="font-semibold">Position</h3>
-                        {#if dimension === 'one'}
-                            <Help title="Position">
-                                <p>Constant, and strictly inside the domain.</p>
-                                <p>
-                                    In 1D an element is a sheet across the domain at z: RLC values
-                                    or a one-port's admittance per square, or an array of diodes or
-                                    circuits.
-                                </p>
+                <label class="flex flex-col gap-1">
+                    <span class="label flex items-center gap-1">
+                        Kind
+                        {#if shownKind(target) !== 'diode'}
+                            <Help title={kindLabels[shownKind(target)]}>
+                                {@render kindHelp(shownKind(target))}
                             </Help>
                         {/if}
-                    </div>
-                    <Placement
-                        {dimension}
-                        unit={units.length}
-                        position={target.position}
-                        end={target.end}
-                        commitPosition={(position) => patch(target.id, { position })}
-                        commitEnd={(end) => patch(target.id, { end })}
-                        parent={target.parent}
-                        gap={target.gap}
-                        commitPlacing={(placing) => patch(target.id, placing)} />
-                </section>
-                {#if pending === target.id || target.circuit.type === 'touchstone'}
-                    {@const block = target.circuit.type === 'touchstone' ? target.circuit : null}
-                    {@const fit = store.model?.elements.find(
-                        (entry) => entry.id === target.id
-                    )?.block_fit}
-                    <TouchstoneFields
-                        {block}
-                        {frequency}
-                        fit={store.dirty ? null : fit}
-                        fitNote="The fit shows once the model is updated."
-                        waiting="The element stays as it is until a file is loaded."
-                        commit={(circuit) =>
-                            attempt(async () => {
-                                await patch(target.id, { circuit });
-                                pending = null;
-                            })} />
-                {:else if target.circuit.type === 'netlist'}
-                    <CircuitEditor
-                        circuit={target.circuit}
-                        {units}
-                        diodeParameters={diodeParameters.map(([key, label, , unit, , initial]) => [
-                            key,
-                            label,
-                            unit,
-                            initial
-                        ])}
-                        commit={(circuit) =>
-                            attempt(() =>
-                                patch(target.id, { circuit: { type: 'netlist', ...circuit } })
-                            )} />
-                {:else if target.circuit.type === 'diode'}
-                    {@const circuit = target.circuit}
-                    {@const bias = circuit.bias}
-                    <section class="grid gap-2">
-                        <div class="flex items-center gap-1.5">
-                            <h3 class="font-semibold">Diode</h3>
-                            <Help title="Diode">
-                                <p>
-                                    Forward current flows along the direction, from +x towards +y.
-                                </p>
-                                <p>
-                                    In 1D the sheet is a square array of diodes, one per pitch²:
-                                    each sees E·pitch and carries J·pitch.
-                                </p>
-                                <p>
-                                    A run polarized along the direction drives them; across it they
-                                    are not there; at another angle the run fails.
-                                </p>
-                            </Help>
-                        </div>
-                        <div class="grid grid-cols-2 gap-3">
-                            <ExprInput
-                                label="Direction"
-                                unit="°"
-                                info={circuit.angle}
-                                commit={(angle) =>
-                                    patch(target.id, { circuit: diodeWith(target, { angle }) })} />
-                            <ExprInput
-                                label="Pitch"
-                                unit={units.length}
-                                info={circuit.pitch}
-                                commit={(pitch) =>
-                                    patch(target.id, { circuit: diodeWith(target, { pitch }) })} />
-                        </div>
-                    </section>
-                    <section class="grid gap-2">
-                        <div class="flex items-center gap-1.5">
-                            <h3 class="font-semibold">Model parameters</h3>
-                            <Help title="Model parameters">
-                                <p>
-                                    The SPICE level-1 junction diode; a parameter without a value
-                                    takes SPICE's default.
-                                </p>
-                                <ul>
-                                    <li>
-                                        T sets the thermal voltage kT/q, <UnitSymbol
-                                            base="G"
-                                            sub="S" /> lies across the junction and <UnitSymbol
-                                            base="C"
-                                            sub="P" /> across the whole diode.
-                                    </li>
-                                    <li>
-                                        With N = 1 and <UnitSymbol base="C" sub="J0" /> = 0 this is CST's
-                                        diode: I0 is <UnitSymbol base="I" sub="S" />, R is <UnitSymbol
-                                            base="R"
-                                            sub="S" />, C is <UnitSymbol base="C" sub="P" />.
-                                    </li>
-                                    <li>
-                                        Parameters may vary in time with $t; M and <UnitSymbol
-                                            base="F"
-                                            sub="C" /> stay at least 0 and below 1.
-                                    </li>
-                                </ul>
-                            </Help>
-                        </div>
-                        <div class="grid grid-cols-2 gap-3">
-                            {#each diodeParameters as [key, label, symbol, unit, fallback, initial] (key)}
-                                <OptionalExpr
-                                    {label}
-                                    {symbol}
-                                    {unit}
-                                    info={circuit[key]}
-                                    {fallback}
-                                    {initial}
-                                    commit={(value) =>
-                                        patch(target.id, {
-                                            circuit: diodeWith(target, { [key]: value })
-                                        })} />
-                            {/each}
-                        </div>
-                    </section>
-                    <section class="grid gap-2">
-                        <div class="flex items-center gap-1.5">
-                            <h3 class="font-semibold">Bias</h3>
-                            <Help title="Bias">
-                                <p>
-                                    The DC current through each diode, or the voltage across it with <UnitSymbol
-                                        base="R"
-                                        sub="S" /> included, both forward positive, as an ideal bias
-                                    tee holds them.
-                                </p>
-                                <p>
-                                    Runs solve the waves around that operating point, so
-                                    S-parameters are small-signal there.
-                                </p>
-                                <p>Constant; the diode's parameters must then be constant too.</p>
-                            </Help>
-                        </div>
-                        <div class="grid grid-cols-2 gap-3">
-                            <label class="flex flex-col gap-1">
-                                <span class="label">Operating point</span>
-                                <select
-                                    class="control"
-                                    value={biasKindOf(bias)}
-                                    onchange={(event) =>
-                                        attempt(() =>
-                                            patch(target.id, {
-                                                circuit: diodeWith(target, {
-                                                    bias: biasAs(
-                                                        event.currentTarget.value as BiasKind
-                                                    )
-                                                })
-                                            })
-                                        )}>
-                                    <option value="none">At rest</option>
-                                    <option value="current">Current</option>
-                                    <option value="voltage">Voltage</option>
-                                </select>
-                            </label>
-                            {#if bias && 'current' in bias}
-                                <ExprInput
-                                    label="Current"
-                                    unit={units.current}
-                                    info={bias.current}
-                                    commit={(current) =>
-                                        patch(target.id, {
-                                            circuit: diodeWith(target, { bias: { current } })
-                                        })} />
-                            {:else if bias && 'voltage' in bias}
-                                <ExprInput
-                                    label="Voltage"
-                                    unit={units.voltage}
-                                    info={bias.voltage}
-                                    commit={(voltage) =>
-                                        patch(target.id, {
-                                            circuit: diodeWith(target, { bias: { voltage } })
-                                        })} />
-                            {/if}
-                        </div>
-                    </section>
-                {:else}
-                    {@const circuit = target.circuit}
-                    <section class="grid gap-2">
-                        <h3 class="font-semibold">Circuit</h3>
-                        <div class="grid grid-cols-3 gap-3">
-                            {#each [['resistance', 'Resistance', units.resistance, formatNumber(50 / scale('resistance'))], ['inductance', 'Inductance', units.inductance, '1'], ['capacitance', 'Capacitance', units.capacitance, '1']] as const as [part, label, unit, initial] (part)}
-                                <OptionalExpr
-                                    {label}
-                                    {unit}
-                                    info={circuit[part]}
-                                    fallback={circuit.topology === 'series' ? 'Short' : 'Open'}
-                                    {initial}
-                                    clearLabel="Remove"
-                                    commit={(value) =>
-                                        patch(target.id, {
-                                            circuit: circuitWith(target, { [part]: value })
-                                        })} />
-                            {/each}
-                        </div>
-                    </section>
-                {/if}
+                    </span>
+                    <select
+                        class="control"
+                        value={kindOf(target)}
+                        onchange={(event) => {
+                            const kind = event.currentTarget.value as Kind;
+                            if (kind === 'touchstone') {
+                                pending = target.id;
+                                return;
+                            }
+                            pending = null;
+                            attempt(() => patch(target.id, { circuit: asKind(target, kind) }));
+                        }}>
+                        <option value="parallel">Parallel RLC</option>
+                        <option value="series">Series RLC</option>
+                        <option value="diode">Diode</option>
+                        <option value="touchstone">Touchstone block</option>
+                        <option value="netlist">Circuit</option>
+                    </select>
+                </label>
+                <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
+                    Delete
+                </button>
             </div>
-        {:else}
-            <p class="text-muted p-5">Select an element, or create one.</p>
-        {/if}
-    </div>
-</div>
+            {#if error}
+                <p class="text-danger text-xs">{error}</p>
+            {/if}
+            <section class="grid gap-2">
+                <div class="flex items-center gap-1.5">
+                    <h3 class="font-semibold">Position</h3>
+                    {#if dimension === 'one'}
+                        <Help title="Position">
+                            <p>Constant, and strictly inside the domain.</p>
+                            <p>
+                                In 1D an element is a sheet across the domain at z: RLC values or a
+                                one-port's admittance per square, or an array of diodes or circuits.
+                            </p>
+                        </Help>
+                    {/if}
+                </div>
+                <Placement
+                    {dimension}
+                    unit={units.length}
+                    position={target.position}
+                    end={target.end}
+                    commitPosition={(position) => patch(target.id, { position })}
+                    commitEnd={(end) => patch(target.id, { end })}
+                    parent={target.parent}
+                    gap={target.gap}
+                    commitPlacing={(placing) => patch(target.id, placing)} />
+            </section>
+            {#if pending === target.id || target.circuit.type === 'touchstone'}
+                {@const block = target.circuit.type === 'touchstone' ? target.circuit : null}
+                {@const fit = store.model?.elements.find(
+                    (entry) => entry.id === target.id
+                )?.block_fit}
+                <TouchstoneFields
+                    {block}
+                    {frequency}
+                    fit={store.dirty ? null : fit}
+                    fitNote="The fit shows once the model is updated."
+                    waiting="The element stays as it is until a file is loaded."
+                    commit={(circuit) =>
+                        attempt(async () => {
+                            await patch(target.id, { circuit });
+                            pending = null;
+                        })} />
+            {:else if target.circuit.type === 'netlist'}
+                <CircuitEditor
+                    circuit={target.circuit}
+                    {units}
+                    diodeParameters={diodeParameters.map(([key, label, , unit, , initial]) => [
+                        key,
+                        label,
+                        unit,
+                        initial
+                    ])}
+                    commit={(circuit) =>
+                        attempt(() =>
+                            patch(target.id, { circuit: { type: 'netlist', ...circuit } })
+                        )} />
+            {:else if target.circuit.type === 'diode'}
+                {@const circuit = target.circuit}
+                {@const bias = circuit.bias}
+                <section class="grid gap-2">
+                    <div class="flex items-center gap-1.5">
+                        <h3 class="font-semibold">Diode</h3>
+                        <Help title="Diode">
+                            <p>Forward current flows along the direction, from +x towards +y.</p>
+                            <p>
+                                In 1D the sheet is a square array of diodes, one per pitch²: each
+                                sees E·pitch and carries J·pitch.
+                            </p>
+                            <p>
+                                A run polarized along the direction drives them; across it they are
+                                not there; at another angle the run fails.
+                            </p>
+                        </Help>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <ExprInput
+                            label="Direction"
+                            unit="°"
+                            info={circuit.angle}
+                            commit={(angle) =>
+                                patch(target.id, { circuit: diodeWith(target, { angle }) })} />
+                        <ExprInput
+                            label="Pitch"
+                            unit={units.length}
+                            info={circuit.pitch}
+                            commit={(pitch) =>
+                                patch(target.id, { circuit: diodeWith(target, { pitch }) })} />
+                    </div>
+                </section>
+                <section class="grid gap-2">
+                    <div class="flex items-center gap-1.5">
+                        <h3 class="font-semibold">Model parameters</h3>
+                        <Help title="Model parameters">
+                            <p>
+                                The SPICE level-1 junction diode; a parameter without a value takes
+                                SPICE's default.
+                            </p>
+                            <ul>
+                                <li>
+                                    T sets the thermal voltage kT/q, <UnitSymbol base="G" sub="S" />
+                                    lies across the junction and <UnitSymbol base="C" sub="P" /> across
+                                    the whole diode.
+                                </li>
+                                <li>
+                                    With N = 1 and <UnitSymbol base="C" sub="J0" /> = 0 this is CST's
+                                    diode: I0 is <UnitSymbol base="I" sub="S" />, R is <UnitSymbol
+                                        base="R"
+                                        sub="S" />, C is <UnitSymbol base="C" sub="P" />.
+                                </li>
+                                <li>
+                                    Parameters may vary in time with $t; M and <UnitSymbol
+                                        base="F"
+                                        sub="C" /> stay at least 0 and below 1.
+                                </li>
+                            </ul>
+                        </Help>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        {#each diodeParameters as [key, label, symbol, unit, fallback, initial] (key)}
+                            <OptionalExpr
+                                {label}
+                                {symbol}
+                                {unit}
+                                info={circuit[key]}
+                                {fallback}
+                                {initial}
+                                commit={(value) =>
+                                    patch(target.id, {
+                                        circuit: diodeWith(target, { [key]: value })
+                                    })} />
+                        {/each}
+                    </div>
+                </section>
+                <section class="grid gap-2">
+                    <div class="flex items-center gap-1.5">
+                        <h3 class="font-semibold">Bias</h3>
+                        <Help title="Bias">
+                            <p>
+                                The DC current through each diode, or the voltage across it with <UnitSymbol
+                                    base="R"
+                                    sub="S" /> included, both forward positive, as an ideal bias tee
+                                holds them.
+                            </p>
+                            <p>
+                                Runs solve the waves around that operating point, so S-parameters
+                                are small-signal there.
+                            </p>
+                            <p>Constant; the diode's parameters must then be constant too.</p>
+                        </Help>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Operating point</span>
+                            <select
+                                class="control"
+                                value={biasKindOf(bias)}
+                                onchange={(event) =>
+                                    attempt(() =>
+                                        patch(target.id, {
+                                            circuit: diodeWith(target, {
+                                                bias: biasAs(event.currentTarget.value as BiasKind)
+                                            })
+                                        })
+                                    )}>
+                                <option value="none">At rest</option>
+                                <option value="current">Current</option>
+                                <option value="voltage">Voltage</option>
+                            </select>
+                        </label>
+                        {#if bias && 'current' in bias}
+                            <ExprInput
+                                label="Current"
+                                unit={units.current}
+                                info={bias.current}
+                                commit={(current) =>
+                                    patch(target.id, {
+                                        circuit: diodeWith(target, { bias: { current } })
+                                    })} />
+                        {:else if bias && 'voltage' in bias}
+                            <ExprInput
+                                label="Voltage"
+                                unit={units.voltage}
+                                info={bias.voltage}
+                                commit={(voltage) =>
+                                    patch(target.id, {
+                                        circuit: diodeWith(target, { bias: { voltage } })
+                                    })} />
+                        {/if}
+                    </div>
+                </section>
+            {:else}
+                {@const circuit = target.circuit}
+                <section class="grid gap-2">
+                    <h3 class="font-semibold">Circuit</h3>
+                    <div class="grid grid-cols-3 gap-3">
+                        {#each [['resistance', 'Resistance', units.resistance, formatNumber(50 / scale('resistance'))], ['inductance', 'Inductance', units.inductance, '1'], ['capacitance', 'Capacitance', units.capacitance, '1']] as const as [part, label, unit, initial] (part)}
+                            <OptionalExpr
+                                {label}
+                                {unit}
+                                info={circuit[part]}
+                                fallback={circuit.topology === 'series' ? 'Short' : 'Open'}
+                                {initial}
+                                clearLabel="Remove"
+                                commit={(value) =>
+                                    patch(target.id, {
+                                        circuit: circuitWith(target, { [part]: value })
+                                    })} />
+                        {/each}
+                    </div>
+                </section>
+            {/if}
+        </div>
+    {:else}
+        <p class="text-muted p-5">Select an element, or create one.</p>
+    {/if}
+{/snippet}
+
+{#if part === 'form'}
+    {@render form()}
+{:else}
+    <button
+        type="button"
+        class="btn btn-ghost btn-sm text-accent size-7 px-0"
+        title={inside != null
+            ? 'Add a lumped element in the selected node'
+            : 'Add a lumped element'}
+        aria-label="Add an element"
+        onclick={add}>
+        <span class="relative">
+            <Icon icon={zap} class="size-3.5" />
+            <Icon
+                icon={plus}
+                class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+        </span>
+    </button>
+{/if}

@@ -1407,6 +1407,10 @@ impl Excitation {
         &self.placing
     }
 
+    pub(crate) fn placing_mut(&mut self) -> &mut Placing {
+        &mut self.placing
+    }
+
     fn info(&self, id: ExcitationId, engine: &Engine) -> ExcitationInfo {
         ExcitationInfo {
             id,

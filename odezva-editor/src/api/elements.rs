@@ -32,7 +32,7 @@ struct ElementPath {
     element_id: ElementId,
 }
 
-fn publish(
+pub(super) fn publish(
     state: &AppState,
     project_id: ProjectId,
     project: &Project,

@@ -476,7 +476,7 @@ async fn an_agent_builds_runs_and_reads_a_project() {
         json!({ "project_id": project, "body": { "tag": "dielectric", "enabled": false } }),
     )
     .await;
-    assert_eq!(changed[0]["enabled"], false, "{changed}");
+    assert_eq!(changed["nodes"][0]["enabled"], false, "{changed}");
 
     // The service's own message, with its status.
     let missing = client

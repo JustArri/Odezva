@@ -218,17 +218,26 @@ struct TagEnabled {
     enabled: bool,
 }
 
+/// What switching a tag changed, each in id order.
+#[derive(Serialize, ToSchema)]
+struct TagSwitched {
+    nodes: Vec<NodeInfo>,
+    elements: Vec<ElementId>,
+    excitations: Vec<ExcitationId>,
+    outputs: Vec<OutputId>,
+}
+
 #[utoipa::path(
     post,
     path = "/{project_id}/geometry/tags/enabled",
     params(ProjectPath),
     request_body = TagEnabled,
-    description = "Enables or disables the nodes that carry `tag`; what is in them follows, as it does any node. \
+    description = "Enables or disables the nodes, elements, excitations and outputs that carry `tag`; what is in a node follows it, as ever. \
         A board's layer nodes carry `layer:<name>` and its net nodes `net:<net>`, so one tag reaches a net on every layer. \
         To leave a tag out of one setup alone, list it in the setup's `disabled.tags` instead.",
     responses(
-        (status = OK, body = Vec<NodeInfo>, description = "The nodes it changed, in id order"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "No node has the tag"),
+        (status = OK, body = TagSwitched, description = "What it changed"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Nothing has the tag"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
@@ -236,21 +245,49 @@ async fn set_tag_enabled(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
     Json(TagEnabled { tag, enabled }): Json<TagEnabled>,
-) -> ApiResult<Json<Vec<NodeInfo>>> {
+) -> ApiResult<Json<TagSwitched>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     let changed = project
         .set_tag_enabled(&tag, enabled)
         .map_err(project_error)?;
-    if !changed.is_empty() {
+    if !changed.nodes.is_empty() {
         publish_geometry(&state, project_id, &project, Vec::new());
     }
-    Ok(Json(
-        changed
+    let elements: Vec<_> = changed
+        .elements
+        .iter()
+        .filter_map(|&id| project.element(id))
+        .collect();
+    if !elements.is_empty() {
+        super::elements::publish(&state, project_id, &project, elements, Vec::new());
+    }
+    let excitations: Vec<_> = changed
+        .excitations
+        .iter()
+        .filter_map(|&id| project.excitation(id))
+        .collect();
+    if !excitations.is_empty() {
+        super::excitations::publish(&state, project_id, &project, excitations, Vec::new());
+    }
+    let outputs: Vec<_> = changed
+        .outputs
+        .iter()
+        .filter_map(|&id| project.output(id))
+        .collect();
+    if !outputs.is_empty() {
+        super::outputs::publish(&state, project_id, &project, outputs, Vec::new());
+    }
+    Ok(Json(TagSwitched {
+        nodes: changed
+            .nodes
             .into_iter()
             .filter_map(|id| project.node(id))
             .collect(),
-    ))
+        elements: changed.elements,
+        excitations: changed.excitations,
+        outputs: changed.outputs,
+    }))
 }
 
 //--------------------------------------------------------------------------------------------------

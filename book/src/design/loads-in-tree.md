@@ -1,6 +1,6 @@
 # Elements, excitations and outputs in the geometry tree
 
-*Proposal, 2026-12-24.* A KiCad board's parts now hold their lumped
+*Proposal, 2026-12-24; option B chosen, all five phases built.* A KiCad board's parts now hold their lumped
 elements, and the question is how far to take that: should elements,
 excitations and outputs ("loads") become nodes of the geometry tree?
 
@@ -90,12 +90,23 @@ The API changes little: `placing.parent` and its patch already exist;
 phases 3 and 4 add `enabled` and `tags` to loads' inputs and patches,
 and `GET …/geometry?tag=` lists the loads of a tag as well.
 
-## Open questions
+## Decided
 
-- Should a load's points follow its node on re-parenting by default
-  (kept in place), or stay as written (move with the new node)?
-- Do outputs belong in the tree at all? A monitor box often belongs to
-  no node; keeping them top-level, or out of the tree, is the
-  alternative.
-- Order: loads after a node's children, grouped by kind, or in one
-  order the user sets?
+- Outputs are in the tree like elements and excitations; those in no
+  node sit at the bottom.
+- The tree is the one place: the Elements, Excitations and Outputs
+  sections are gone from the menu, and their links open the geometry
+  with the load selected (`?load=elements/3`).
+- Filters above the tree list or leave out the geometry, elements,
+  excitations and outputs; with the geometry left out, the nodes that
+  hold a listed load stay, opened.
+- A node's loads come after its child nodes, grouped by kind.
+
+- Dragging a load into another node keeps its points as written, now in
+  the new node's frame, as the form's *In node* does: anchored points
+  name their anchors, which a rewrite in another frame could not keep.
+- A node's loads keep their collections' order; there is no Alt+↑/↓
+  among them.
+- *Add here* puts a new load with points in the selected node at the
+  node's origin, rather than on an anchor: which feature suits depends
+  on the kind of node and load, and the form anchors it in one step.
