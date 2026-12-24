@@ -14,6 +14,7 @@ import {
     type SolidTree,
     type Vec3
 } from '$lib/solids';
+import { add, cross, dot, scale, sub, tubeStations, unit, type TubeLine } from '$lib/tube';
 
 /** An affine map as a three.js matrix. */
 export const matrixOf = (map: Affine3): THREE.Matrix4 => {
@@ -182,6 +183,8 @@ export function geometryOf(shape: Solid): THREE.BufferGeometry {
                 caps
             );
         }
+        case 'tube':
+            return tubeGeometry(shape.line, shape.radius, shape.flat);
         case 'extrusion': {
             const depth = Math.max(shape.to - shape.from, 1e-9);
             const geometry = shape.taper
@@ -205,6 +208,56 @@ export function geometryOf(shape: Solid): THREE.BufferGeometry {
             return geometry;
         }
     }
+}
+
+/**
+ * A tube as rings along its line, their frames carried along so that they
+ * don't twist, closed by disks at flat ends; round ends and sharp corners
+ * come as rings from `tubeStations`.
+ */
+function tubeGeometry(line: TubeLine, radius: number, flat: boolean): THREE.BufferGeometry {
+    const around = 32;
+    const stations = tubeStations(line, radius, flat);
+    const positions: number[] = [];
+    const indices: number[] = [];
+    let normal: Vec3 | null = null;
+    for (const station of stations) {
+        const along = station.along;
+        const carried: Vec3 | null = normal && unit(sub(normal, scale(along, dot(normal, along))));
+        const frame: Vec3 = carried ?? perpendicular(new THREE.Vector3(...along))[0];
+        normal = frame;
+        const side = cross(along, frame);
+        for (let j = 0; j < around; j++) {
+            const t = (2 * Math.PI * j) / around;
+            const out = add(scale(frame, Math.cos(t)), scale(side, Math.sin(t)));
+            positions.push(...add(station.center, scale(out, station.radius)));
+        }
+    }
+    for (let i = 0; i + 1 < stations.length; i++) {
+        for (let j = 0; j < around; j++) {
+            const [a, a1] = [i * around + j, i * around + ((j + 1) % around)];
+            const [b, b1] = [a + around, a1 + around];
+            indices.push(a, a1, b, a1, b1, b);
+        }
+    }
+    if (flat) {
+        for (const [i, inward] of [
+            [0, true],
+            [stations.length - 1, false]
+        ] as const) {
+            const center = positions.length / 3;
+            positions.push(...stations[i].center);
+            for (let j = 0; j < around; j++) {
+                const [a, a1] = [i * around + j, i * around + ((j + 1) % around)];
+                indices.push(...(inward ? [center, a1, a] : [center, a, a1]));
+            }
+        }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    return geometry;
 }
 
 /**

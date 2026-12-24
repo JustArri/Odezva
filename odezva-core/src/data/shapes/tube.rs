@@ -256,6 +256,11 @@ pub fn tube_line(points: &[Vertex<Real>]) -> Result<Line, String> {
         let (before, after) = match (k, closed) {
             (0, true) => (edges.len() - 1, 0),
             (k, _) if k > 0 && k < n - 1 => (k - 1, k),
+            _ if closed => {
+                return Err(format!(
+                    "points[{k}].fillet: a ring's closing corner takes its fillet on its first point"
+                ));
+            }
             _ => {
                 return Err(format!(
                     "points[{k}].fillet: an end of the line has no corner to round"

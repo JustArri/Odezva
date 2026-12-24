@@ -26,6 +26,7 @@ import {
     type Vec3
 } from '$lib/solids';
 import { ancestors } from '$lib/transform';
+import { lineEnds, lineMiddle } from '$lib/tube';
 
 /** Joins the faces meeting at an edge or corner: `x_max·z_max`. */
 export const MEET = '·';
@@ -264,6 +265,19 @@ export function features(shape: ShapeExprInfo, dimension: Dimension): Feature[] 
             return [
                 center(middle(min, max)),
                 { name: 'origin', point: origin as Vec3, face: null }
+            ];
+        }
+        case 'tube': {
+            const form = solid(shape);
+            if (form?.kind !== 'tube') return null;
+            const points = shape.points.map((v) => vec(v as PointExprInfo)) as Vec3[];
+            const [[start, out], [end, on]] = lineEnds(form.line);
+            const [half, along] = lineMiddle(form.line);
+            return [
+                center(boundsMiddle(points)),
+                { name: 'start', point: start, face: null, normal: out },
+                { name: 'end', point: end, face: null, normal: on },
+                { name: 'middle', point: half, face: null, normal: along }
             ];
         }
         case 'cylinder':

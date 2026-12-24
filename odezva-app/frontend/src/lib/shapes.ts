@@ -45,7 +45,8 @@ export const shapeLabels: Record<ShapeType, string> = {
     extrusion: 'Extrusion',
     cone: 'Cone',
     torus: 'Torus',
-    revolve: 'Revolve'
+    revolve: 'Revolve',
+    tube: 'Tube'
 };
 
 /** Whether a shape is a 3D solid, which the plane views do not draw. */
@@ -151,6 +152,13 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
                 start: point(shape.start),
                 end: point(shape.end),
                 radius: shape.radius.expression
+            };
+        case 'tube':
+            return {
+                type: 'tube',
+                points: shape.points.map(vertexSource),
+                radius: shape.radius.expression,
+                ...(shape.ends && shape.ends !== 'round' ? { ends: shape.ends } : {})
             };
         case 'extrusion':
             return {
@@ -416,6 +424,7 @@ export function outline(shape: ShapeExprInfo): Outline | null {
         case 'cone':
         case 'torus':
         case 'revolve':
+        case 'tube':
             return null;
     }
 }
@@ -746,7 +755,8 @@ export const solidTypes = [
     'ellipsoid',
     'cylinder',
     'cone',
-    'torus'
+    'torus',
+    'tube'
 ] as const satisfies ShapeType[];
 export type SolidType = (typeof solidTypes)[number];
 
@@ -776,6 +786,13 @@ export function solidIn(
                 end: at(cx, cy, z1),
                 radius: fmt(across),
                 end_radius: fmt(across / 2)
+            };
+        case 'tube':
+            return {
+                type,
+                points: [at(cx, cy, z0), at(cx, cy, z1)],
+                radius: fmt(across),
+                ends: 'flat'
             };
         case 'torus': {
             const tube = Math.min(across / 3, hz);

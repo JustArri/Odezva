@@ -24,6 +24,8 @@ export function openFaces(details: ProjectDetails, shell: NodeInfo): string[] {
         case 'cylinder':
         case 'cone':
             return ['start', 'end'];
+        case 'tube':
+            return child.shape.ends === 'flat' ? ['start', 'end'] : [];
         default:
             return [];
     }
