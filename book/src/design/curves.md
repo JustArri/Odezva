@@ -77,7 +77,8 @@ copy indices set. Nothing else changes for solvers: they see points.
    with *Stretch in $u* in its menu; the canvas and 3D view draw the
    samples, which the editor sends as a node's `sampled` shape, since
    only it evaluates expressions.
-3. Tables as parameters, `interp` and `spline`.
+3. Tables as parameters, `interp` and `spline`: a
+   [proposal of its own](tables.md).
 
 ## Decided
 
