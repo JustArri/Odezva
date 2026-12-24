@@ -831,42 +831,51 @@ impl Outline {
         })
     }
 
-    /// Whether an offset or a shell holds no point, by samples whose
-    /// spacing bounds what they can miss.
+    /// Whether an offset shrinks its child to nothing.
     pub fn is_empty_offset(&self) -> bool {
-        let reach = match self {
-            Outline::Offset { distance, .. } if *distance < 0.0 => -distance,
-            _ => return false,
-        };
-        let Outline::Offset { inner, .. } = self else {
-            return false;
-        };
-        let bounds = inner.bounds();
+        match self {
+            Outline::Offset { inner, distance } if *distance < 0.0 => {
+                !inner.reaches_deeper(-distance)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a shell's wall reaches inward through all of its child,
+    /// so that it fills the child whole.
+    pub fn is_solid_shell(&self) -> bool {
+        match self {
+            Outline::Shell { inner, into, .. } if *into > 0.0 => !inner.reaches_deeper(*into),
+            _ => false,
+        }
+    }
+
+    /// Whether some point inside lies deeper than `reach`, by samples
+    /// whose spacing bounds what they can miss: true when unsure.
+    fn reaches_deeper(&self, reach: Real) -> bool {
+        let bounds = self.bounds();
         let low = [bounds.min.x, bounds.min.y, bounds.min.z];
         let high = [bounds.max.x, bounds.max.y, bounds.max.z];
         let axes: Vec<usize> = (0..3).filter(|&i| low[i].is_some()).collect();
         const N: usize = 24;
-        let step: Vec<Real> = axes
+        let half: Vec<Real> = axes
             .iter()
-            .map(|&i| (high[i].unwrap_or(0.0) - low[i].unwrap_or(0.0)) / N as Real)
+            .map(|&i| (high[i].unwrap_or(0.0) - low[i].unwrap_or(0.0)) / N as Real / 2.0)
             .collect();
-        // A point between samples is within this of one, and the depth
-        // changes no faster than the point moves.
-        let slack = 0.5 * norm_slice(&step);
         let mut index = vec![0usize; axes.len()];
         loop {
-            let mut at = [None; 3];
-            for (k, &i) in axes.iter().enumerate() {
-                at[i] = Some(low[i].unwrap_or(0.0) + step[k] * (index[k] as Real + 0.5));
-            }
-            let point = Point::new(at[0], at[1], at[2]);
-            if -inner.signed_distance(&point) + slack >= reach {
-                return false;
+            let center: Vec<Real> = axes
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| low[i].unwrap_or(0.0) + half[k] * (2 * index[k] + 1) as Real)
+                .collect();
+            if self.cell_reaches(&axes, &center, &half, reach, 0) {
+                return true;
             }
             let mut k = 0;
             loop {
                 if k == index.len() {
-                    return true;
+                    return false;
                 }
                 index[k] += 1;
                 if index[k] < N {
@@ -876,6 +885,48 @@ impl Outline {
                 k += 1;
             }
         }
+    }
+
+    /// Whether a point of the cell about `center` may lie deeper than
+    /// `reach`: the depth changes no faster than the point moves, so
+    /// its center's depth bounds the cell's, and cells that can't tell
+    /// are split, a few times at most.
+    fn cell_reaches(
+        &self,
+        axes: &[usize],
+        center: &[Real],
+        half: &[Real],
+        reach: Real,
+        level: usize,
+    ) -> bool {
+        let mut at = [None; 3];
+        for (k, &i) in axes.iter().enumerate() {
+            at[i] = Some(center[k]);
+        }
+        let depth = -self.signed_distance(&Point::new(at[0], at[1], at[2]));
+        if depth >= reach {
+            return true;
+        }
+        if depth + norm_slice(half) < reach {
+            return false;
+        }
+        if level == 6 {
+            return true;
+        }
+        let half: Vec<Real> = half.iter().map(|h| h / 2.0).collect();
+        (0..1usize << axes.len()).any(|corner| {
+            let center: Vec<Real> = (0..axes.len())
+                .map(|k| {
+                    center[k]
+                        + if corner >> k & 1 == 1 {
+                            half[k]
+                        } else {
+                            -half[k]
+                        }
+                })
+                .collect();
+            self.cell_reaches(axes, &center, &half, reach, level + 1)
+        })
     }
 }
 

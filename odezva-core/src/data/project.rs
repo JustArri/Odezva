@@ -8475,6 +8475,16 @@ mod tests {
                 p("61", "1", "1"),
             )]))
             .unwrap();
+        // 0.8 thick, so a wall of 0.5 inward meets itself in the middle.
+        let packed = project
+            .create_node(
+                shell("packed", ShellSide::In, &[]).with_children(vec![cuboid(
+                    "slab",
+                    p("70", "0", "0"),
+                    p("74", "4", "0.8"),
+                )]),
+            )
+            .unwrap();
         let codes = issue_codes(&mut project);
         assert!(codes.contains(&(IssueTarget::Node { id: meet }, IssueCode::Unsupported)));
         assert!(codes.contains(&(IssueTarget::Node { id: pair }, IssueCode::InvalidShape)));
@@ -8487,6 +8497,13 @@ mod tests {
                 .any(|warning| warning.target == IssueTarget::Node { id: gone }
                     && warning.code == IssueCode::EmptyBoolean)
         );
+        let thick: Vec<_> = model
+            .warnings
+            .iter()
+            .filter(|warning| warning.code == IssueCode::ThickWall)
+            .map(|warning| warning.target)
+            .collect();
+        assert_eq!(thick, vec![IssueTarget::Node { id: packed }]);
         let _ = Axis::Z;
     }
 

@@ -823,6 +823,9 @@ pub enum IssueCode {
     /// A warning: a boolean with nothing to combine, or nothing left to
     /// subtract from, which fills nothing.
     EmptyBoolean,
+    /// A warning: a shell whose wall is as thick as its child, which it
+    /// fills whole.
+    ThickWall,
     /// A point that cannot be placed: its anchor names a feature the shape
     /// does not have, a transform turns a box or a port's face off the
     /// axes, or a gap's faces do not face each other.
@@ -3171,6 +3174,16 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                         ),
                     });
                     return None;
+                }
+                if outline.is_solid_shell() {
+                    self.warnings.push(ModelIssue {
+                        target: IssueTarget::Node { id },
+                        field: Some("thickness".into()),
+                        code: IssueCode::ThickWall,
+                        message: format!(
+                            "shell '{path}' has a wall as thick as its child and fills it whole"
+                        ),
+                    });
                 }
             }
         }
