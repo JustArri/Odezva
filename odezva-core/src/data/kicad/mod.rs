@@ -109,11 +109,14 @@ pub const PART_NUMBER_FIELDS: [&str; 4] = [
 pub struct Footprint {
     pub reference: String,
     pub value: String,
-    /// Its `Sim.Device` and `Sim.Params` fields, when it has them.
+    /// Its `Sim.Device`, `Sim.Params` and `Sim.Pins` fields, when it has
+    /// them.
     pub sim_device: Option<String>,
     pub sim_params: Option<String>,
+    pub sim_pins: Option<String>,
     /// Its maker's part number: its first field of [`PART_NUMBER_FIELDS`]
-    /// that isn't empty.
+    /// that isn't empty, else its `Sim.Name`, the model it names in a
+    /// SPICE library.
     pub part_number: Option<String>,
     /// Do not place.
     pub dnp: bool,
@@ -832,11 +835,15 @@ fn read_footprint(
         value: property("Value").unwrap_or_default(),
         sim_device: property("Sim.Device"),
         sim_params: property("Sim.Params"),
-        part_number: PART_NUMBER_FIELDS.iter().find_map(|name| {
-            property(name)
-                .map(|number| number.trim().to_owned())
-                .filter(|number| !number.is_empty() && number != "~")
-        }),
+        sim_pins: property("Sim.Pins"),
+        part_number: PART_NUMBER_FIELDS
+            .iter()
+            .chain(&["Sim.Name"])
+            .find_map(|name| {
+                property(name)
+                    .map(|number| number.trim().to_owned())
+                    .filter(|number| !number.is_empty() && number != "~")
+            }),
         dnp,
         pads,
     });
@@ -1030,6 +1037,77 @@ pub fn component(footprint: &Footprint) -> Option<(char, f64)> {
     let (by_device, by_reference) = kinds(footprint);
     let kind = by_device.or(by_unit).or(by_reference)?;
     Some((kind, number))
+}
+
+/// Whether a part is a diode: by its `Sim.Device` `D`, or without one, by
+/// a reference starting with `D` alone (`D1`, not `DS1`).
+pub fn is_diode(footprint: &Footprint) -> bool {
+    match footprint.sim_device.as_deref().map(str::trim) {
+        Some(device) => device.eq_ignore_ascii_case("d"),
+        None => {
+            let letters: String = footprint
+                .reference
+                .chars()
+                .take_while(char::is_ascii_alphabetic)
+                .collect();
+            letters == "D"
+        }
+    }
+}
+
+/// A diode part's anode and cathode pad numbers: by `Sim.Pins` (`1=K
+/// 2=A`), else pads named `A` and `K`, else pads 1 (cathode) and 2
+/// (anode) of a two-pad part; why not, when none of these finds them.
+pub fn diode_pads(footprint: &Footprint) -> Result<[String; 2], String> {
+    let mut numbers: Vec<&str> = footprint
+        .pads
+        .iter()
+        .map(|pad| pad.number.as_str())
+        .filter(|number| !number.is_empty())
+        .collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let find = |name: &str| {
+        numbers
+            .iter()
+            .find(|number| number.eq_ignore_ascii_case(name))
+            .map(|number| (*number).to_owned())
+    };
+    if let Some(pins) = &footprint.sim_pins {
+        let mut anode = None;
+        let mut cathode = None;
+        for pair in pins.split_whitespace() {
+            let Some((pad, pin)) = pair.split_once('=') else {
+                continue;
+            };
+            if !numbers.contains(&pad) {
+                return Err(format!(
+                    "its Sim.Pins name pad {pad}, which it doesn't have"
+                ));
+            }
+            match pin.to_ascii_uppercase().as_str() {
+                "A" | "+" => anode = Some(pad.to_owned()),
+                "K" | "C" | "-" => cathode = Some(pad.to_owned()),
+                _ => {}
+            }
+        }
+        return match (anode, cathode) {
+            (Some(anode), Some(cathode)) => Ok([anode, cathode]),
+            _ => Err(format!(
+                "its Sim.Pins '{pins}' don't name an anode (A) and a cathode (K)"
+            )),
+        };
+    }
+    if let (Some(anode), Some(cathode)) = (find("A"), find("K")) {
+        return Ok([anode, cathode]);
+    }
+    if numbers == ["1", "2"] {
+        return Ok(["2".into(), "1".into()]);
+    }
+    Err(format!(
+        "it has {} pads, and no Sim.Pins say which are its anode and cathode",
+        numbers.len()
+    ))
 }
 
 /// A part that is a resistor, inductor or capacitor by its `Sim.Device`

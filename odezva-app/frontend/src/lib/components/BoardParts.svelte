@@ -8,7 +8,7 @@
     import type { BoardInfo } from '$lib/boards';
     import * as api from '$lib/generated/editor/api';
     import { ok } from '$lib/api/fetch';
-    import { matchFiles, modelState, pickModelFiles } from '$lib/partModels';
+    import { isIdeal, matchFiles, modelState, pickModelFiles } from '$lib/partModels';
     import Help from './Help.svelte';
     import TextCell from './TextCell.svelte';
 
@@ -49,9 +49,7 @@
     const numbers = $derived([
         ...new Set(rows.map((row) => row.element.model).filter((n): n is string => !!n))
     ]);
-    const ideal = $derived(
-        rows.filter((row) => modelState(row.element, models).kind !== 'measured').length
-    );
+    const ideal = $derived(rows.filter((row) => isIdeal(modelState(row.element, models))).length);
 
     async function attempt(action: () => Promise<unknown>) {
         error = null;
@@ -93,7 +91,9 @@
         attempt(async () => ok(await api.deletePartModel(projectId, number)));
 
     const band = (model: PartModelInfo) =>
-        `${+(model.band[0] / 1e9).toPrecision(3)}–${+(model.band[1] / 1e9).toPrecision(3)} GHz`;
+        model.band
+            ? `${+(model.band[0] / 1e9).toPrecision(3)}–${+(model.band[1] / 1e9).toPrecision(3)} GHz`
+            : '';
 </script>
 
 {#if rows.length}
@@ -108,9 +108,18 @@
                         file, one-port or two-port, measured with the part in series or in shunt.
                     </p>
                     <p>
-                        The part number comes from the footprint's MPN field, or is typed here. One
-                        model serves every part of that number. A part without a model runs on its
-                        ideal value, and the model's warnings list it.
+                        A diode takes its parameters from its maker's SPICE model, a
+                        <code>.model … D(…)</code>
+                        line, else from its
+                        <code>Sim.Params</code>
+                        .
+                    </p>
+                    <p>
+                        The part number comes from the footprint's MPN field, else its
+                        <code>Sim.Name</code>
+                        , or is typed here. One model serves every part of that number. A part without
+                        a model runs on its ideal value, a diode on SPICE's default parameters, and the
+                        model's warnings list it.
                     </p>
                     <p>
                         Picking several files matches each to the part number its name is, as
@@ -120,14 +129,14 @@
                 </Help>
             </span>
             <span class="text-muted text-xs">
-                {ideal ? `${ideal} of ${rows.length} ideal` : 'all measured'}
+                {ideal ? `${ideal} of ${rows.length} ideal` : 'none ideal'}
             </span>
             <button
                 type="button"
                 class="btn btn-sm text-accent hover:bg-hover ml-auto"
                 disabled={!numbers.length}
                 title={numbers.length
-                    ? 'Pick S-parameter files named by their part numbers'
+                    ? 'Pick S-parameter files or SPICE models named by their part numbers'
                     : 'No part has a part number yet'}
                 onclick={pickMany}>
                 Load models…
@@ -139,7 +148,11 @@
                 <li class="grid gap-1">
                     <div class="flex items-center gap-2">
                         <span class="w-8 shrink-0 font-medium">{row.part.name}</span>
-                        <span class="text-muted w-12 shrink-0 tabular-nums">{row.value}</span>
+                        <span
+                            class="text-muted w-12 shrink-0 truncate tabular-nums"
+                            title={row.value}>
+                            {row.value}
+                        </span>
                         <div class="min-w-0 flex-1">
                             <TextCell
                                 mono
@@ -157,9 +170,20 @@
                                     .measured}, {band(state.model)}">
                                 measured · {state.model.file_name}
                             </span>
+                        {:else if state.kind === 'spice'}
+                            <span
+                                class="min-w-0 truncate"
+                                title="{state.model.file_name}: SPICE model {state.model.diode
+                                    ?.name}">
+                                SPICE · {state.model.file_name}
+                            </span>
                         {:else if state.kind === 'unusable'}
-                            <span class="text-warning min-w-0 truncate" title={state.model.problem}>
+                            <span class="text-warning min-w-0 truncate" title={state.reason}>
                                 ideal · {state.model.file_name} not usable
+                            </span>
+                        {:else if state.kind === 'own'}
+                            <span class="text-muted" title="The SPICE parameters on its element">
+                                its own parameters
                             </span>
                         {:else}
                             <span class="text-muted">ideal</span>
@@ -169,11 +193,11 @@
                             <button
                                 type="button"
                                 class="btn btn-sm text-accent hover:bg-hover"
-                                title="Pick the S-parameter file of {number}"
+                                title="Pick the S-parameter file or SPICE model of {number}"
                                 onclick={() => pickFor(number)}>
                                 File…
                             </button>
-                            {#if state.kind === 'measured' || state.kind === 'unusable'}
+                            {#if state.kind === 'measured' || state.kind === 'spice' || state.kind === 'unusable'}
                                 <button
                                     type="button"
                                     class="btn btn-sm hover:bg-hover"

@@ -284,7 +284,70 @@ pub static DIODE_PARAMETERS: [&FieldSpec; 13] = [
     &PARALLEL_CAPACITANCE,
 ];
 
+impl Diode<crate::expressions::engine::ExpressionValue> {
+    /// Sets the parameters a SPICE model gives, by their field names, in
+    /// SI; the others stay.
+    pub fn set_parameters(&mut self, parameters: &std::collections::BTreeMap<String, f64>) {
+        let fields = [
+            ("saturation_current", &mut self.saturation_current),
+            ("emission_coefficient", &mut self.emission_coefficient),
+            ("series_resistance", &mut self.series_resistance),
+            ("junction_capacitance", &mut self.junction_capacitance),
+            ("junction_potential", &mut self.junction_potential),
+            ("grading_coefficient", &mut self.grading_coefficient),
+            ("depletion_coefficient", &mut self.depletion_coefficient),
+            ("transit_time", &mut self.transit_time),
+            ("breakdown_voltage", &mut self.breakdown_voltage),
+            ("breakdown_current", &mut self.breakdown_current),
+        ];
+        for (name, field) in fields {
+            if let Some(&value) = parameters.get(name) {
+                *field = Some(crate::expressions::engine::ExpressionValue::Value { value });
+            }
+        }
+    }
+}
+
 impl<F> Diode<F> {
+    /// A diode along `angle` of SPICE's defaults, at rest.
+    pub fn at_rest(angle: F, pitch: F) -> Self {
+        Diode {
+            angle,
+            pitch,
+            saturation_current: None,
+            emission_coefficient: None,
+            series_resistance: None,
+            junction_capacitance: None,
+            junction_potential: None,
+            grading_coefficient: None,
+            depletion_coefficient: None,
+            transit_time: None,
+            breakdown_voltage: None,
+            breakdown_current: None,
+            temperature: None,
+            shunt_conductance: None,
+            parallel_capacitance: None,
+            bias: None,
+        }
+    }
+
+    /// Its parameters a SPICE model gives, with their specs, mutable.
+    pub fn spice_parameters_mut(&mut self) -> [(&'static FieldSpec, &mut Option<F>); 10] {
+        let [a, b, c, d, e, f, g, h, i, j, ..] = DIODE_PARAMETERS;
+        [
+            (a, &mut self.saturation_current),
+            (b, &mut self.emission_coefficient),
+            (c, &mut self.series_resistance),
+            (d, &mut self.junction_capacitance),
+            (e, &mut self.junction_potential),
+            (f, &mut self.grading_coefficient),
+            (g, &mut self.depletion_coefficient),
+            (h, &mut self.transit_time),
+            (i, &mut self.breakdown_voltage),
+            (j, &mut self.breakdown_current),
+        ]
+    }
+
     /// Its optional parameters with their specs, in [`DIODE_PARAMETERS`]'
     /// order.
     pub fn parameters(&self) -> [(&'static FieldSpec, &Option<F>); 13] {
