@@ -27,6 +27,8 @@
     import extrudeIcon from '@iconify-icons/lucide/arrow-up-from-line';
     import revolveIcon from '@iconify-icons/lucide/rotate-3d';
     import layerIcon from '@iconify-icons/lucide/layers';
+    import trashIcon from '@iconify-icons/lucide/trash-2';
+    import closeIcon from '@iconify-icons/lucide/x';
     import netIcon from '@iconify-icons/lucide/spline';
     import viasIcon from '@iconify-icons/lucide/circle-dot';
     import partsIcon from '@iconify-icons/lucide/component';
@@ -34,6 +36,7 @@
     import { isProfile, isSweep, sweptSheet, type SweepInfo } from '$lib/swept';
     import { toSource } from '$lib/source';
     import * as edits from '$lib/edits';
+    import { removeNodes, setNodesEnabled } from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
         BoardView,
@@ -352,7 +355,9 @@
 
     /** Nodes picked with Ctrl or Shift, to combine; the selected one first. */
     let picked = $state<number[]>([]);
-    const selectedNodeId = $derived(object?.id ?? conductor?.id ?? group?.id ?? null);
+    const selectedNodeId = $derived(
+        object?.id ?? conductor?.id ?? meshNode?.id ?? group?.id ?? null
+    );
     const combining = $derived(
         selectedNodeId == null
             ? picked
@@ -514,17 +519,59 @@
     /** Whether a row is a node that holds others. */
     const holds = (row: Row) => row.kind !== 'object' && row.kind !== 'leaf';
 
-    /** A click on a row: selects it, or with Ctrl or Shift picks it to combine. */
+    /** The row a Shift-click picks from: the last one clicked without Shift. */
+    let anchor = $state<number | null>(null);
+
+    /**
+     * A click on a row: selects it; with Ctrl it picks it too, or drops it;
+     * with Shift it picks every row from the last clicked to it.
+     */
     function choose(event: MouseEvent, row: Row) {
-        if (booleans && (event.ctrlKey || event.metaKey || event.shiftKey)) {
-            const id = row.item.id;
+        const id = row.item.id;
+        if (event.shiftKey) {
+            const from = rows.findIndex((entry) => entry.item.id === (anchor ?? selectedNodeId));
+            const to = rows.indexOf(row);
+            if (from >= 0 && to >= 0) {
+                const range = rows
+                    .slice(Math.min(from, to), Math.max(from, to) + 1)
+                    .map((entry) => entry.item.id);
+                picked = range.filter((entry) => entry !== selectedNodeId);
+                return;
+            }
+        }
+        anchor = id;
+        if (event.ctrlKey || event.metaKey || event.shiftKey) {
+            if (selectedNodeId == null) {
+                if (!holds(row)) select(store.id, 'geometry', id);
+                else selectGroup(store.id, id);
+                return;
+            }
             picked = picked.includes(id) ? picked.filter((entry) => entry !== id) : [...picked, id];
             return;
         }
         picked = [];
-        if (!holds(row)) select(store.id, 'geometry', row.item.id);
-        else selectGroup(store.id, row.item.id);
+        if (!holds(row)) select(store.id, 'geometry', id);
+        else selectGroup(store.id, id);
     }
+
+    /** Hides or shows the selection in the views. */
+    const hideSelection = (hidden: boolean) => ui.setHidden(store.id, combining, hidden);
+    /** Enables or disables the selection, as one step to undo. */
+    const enableSelection = (enabled: boolean) =>
+        attempt(() => setNodesEnabled(store, combining, enabled));
+    /** Deletes the selection and what it holds, as one step to undo. */
+    const deleteSelection = () =>
+        attempt(async () => {
+            const removable = combining.filter((id) => {
+                const node = nodeOf(details, id);
+                return node != null && !isOfBoard(node);
+            });
+            if (!removable.length) return;
+            if (!confirm(`Delete ${removable.length} nodes and what they hold?`)) return;
+            await removeNodes(store, removable);
+            picked = [];
+            await select(store.id, 'geometry', null);
+        });
 
     // ---- Order: the last in the list is in front, where objects overlap.
 
@@ -1010,7 +1057,8 @@
             aria-pressed={hidden}
             onclick={(event) => {
                 event.stopPropagation();
-                ui.toggleHidden(store.id, id);
+                if (combining.length > 1 && combining.includes(id)) hideSelection(!hidden);
+                else ui.toggleHidden(store.id, id);
             }}>
             <Icon icon={hidden ? eyeOff : eye} class="size-3.5" />
         </button>
@@ -1046,7 +1094,8 @@
             aria-pressed={enabled}
             onclick={(event) => {
                 event.stopPropagation();
-                attempt(() => patch(id, { enabled: !enabled }));
+                if (combining.length > 1 && combining.includes(id)) enableSelection(!enabled);
+                else attempt(() => patch(id, { enabled: !enabled }));
             }}>
             <Icon icon={enabled ? power : powerOff} class="size-3.5" />
         </button>
@@ -1362,6 +1411,53 @@
                 {/if}
             </div>
         {/if}
+        {#if combining.length > 1}
+            {@const anyShown = combining.some((id) => !ui.hidden(store.id).includes(id))}
+            {@const anyEnabled = combining.some((id) => nodeOf(details, id)?.enabled)}
+            <div
+                class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
+                <span
+                    class="mr-auto min-w-0 truncate"
+                    title="Shift-click picks a range, Ctrl-click one more">
+                    {combining.length} selected
+                </span>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm text-accent size-7 px-0"
+                    title={anyShown ? 'Hide them in the views' : 'Show them in the views'}
+                    aria-label={anyShown ? 'Hide the selection' : 'Show the selection'}
+                    onclick={() => hideSelection(anyShown)}>
+                    <Icon icon={anyShown ? eyeOff : eye} class="size-4" />
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm text-accent size-7 px-0"
+                    title={anyEnabled ? 'Disable them: leave them out of the model' : 'Enable them'}
+                    aria-label={anyEnabled ? 'Disable the selection' : 'Enable the selection'}
+                    onclick={() => enableSelection(!anyEnabled)}>
+                    <Icon icon={anyEnabled ? powerOff : power} class="size-4" />
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm text-danger size-7 px-0"
+                    title="Delete them and what they hold"
+                    aria-label="Delete the selection"
+                    onclick={deleteSelection}>
+                    <Icon icon={trashIcon} class="size-4" />
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm size-7 px-0"
+                    title="Clear the selection"
+                    aria-label="Clear the selection"
+                    onclick={() => {
+                        picked = [];
+                        select(store.id, 'geometry', null);
+                    }}>
+                    <Icon icon={closeIcon} class="size-4" />
+                </button>
+            </div>
+        {/if}
         {#if booleans}
             <div
                 class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
@@ -1386,7 +1482,7 @@
                         </button>
                     {/each}
                 {:else}
-                    <span class="min-w-0 truncate">Ctrl-click nodes to combine them</span>
+                    <span class="min-w-0 truncate">Ctrl- or Shift-click nodes to combine them</span>
                 {/if}
             </div>
         {/if}

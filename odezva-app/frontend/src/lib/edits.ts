@@ -47,7 +47,7 @@ import type {
     TransformString,
     Units
 } from '$lib/generated/editor/models';
-import { record, rebind, resolve } from '$lib/state/history.svelte';
+import { grouped, record, rebind, resolve } from '$lib/state/history.svelte';
 import { toSource } from '$lib/source';
 
 /** What an edit needs of an open project. */
@@ -361,6 +361,41 @@ export const nodes = {
         });
     }
 };
+
+/** Enables or disables `ids`, as one step to undo. */
+export async function setNodesEnabled(target: Target, ids: number[], enabled: boolean) {
+    const changing = ids.filter(
+        (id) => target.details?.geometry.find((info) => info.id === id)?.enabled !== enabled
+    );
+    await grouped(
+        target.id,
+        `${enabled ? 'enable' : 'disable'} ${changing.length} nodes`,
+        async () => {
+            for (const id of changing) await nodes.update(target, id, { enabled });
+        }
+    );
+}
+
+/** Deletes `ids` and what they hold, as one step to undo; those inside another of them go with it. */
+export async function removeNodes(target: Target, ids: number[]) {
+    const geometry = target.details?.geometry ?? [];
+    const inside = (id: number) => {
+        const seen = new Set<number>();
+        for (
+            let parent = geometry.find((info) => info.id === id)?.parent;
+            parent != null && !seen.has(parent);
+            parent = geometry.find((info) => info.id === parent)?.parent
+        ) {
+            if (ids.includes(parent)) return true;
+            seen.add(parent);
+        }
+        return false;
+    };
+    const top = ids.filter((id) => !inside(id));
+    await grouped(target.id, `delete ${top.length} nodes`, async () => {
+        for (const id of top) await nodes.remove(target, id);
+    });
+}
 
 /**
  * Enables or disables the nodes that carry `tag`, and on boards leaves out

@@ -496,6 +496,14 @@ export const ui = {
         else delete state.hidden[projectId];
         remember();
     },
+    /** Hides `nodes` in the views, or shows them again. */
+    setHidden(projectId: string, nodes: number[], hidden: boolean) {
+        const rest = (state.hidden[projectId] ?? []).filter((id) => !nodes.includes(id));
+        const next = hidden ? [...rest, ...nodes] : rest;
+        if (next.length) state.hidden[projectId] = next;
+        else delete state.hidden[projectId];
+        remember();
+    },
     /** The elements and excitations a project's views leave out, as `elements/3`. */
     hiddenDevices(projectId: string): string[] {
         return state.hiddenDevices[projectId] ?? [];

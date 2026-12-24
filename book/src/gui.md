@@ -260,8 +260,12 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   the rows puts it last at the top. Alt+↑/↓ in the list moves the
   selected entry one place. Dragging is also how a node moves into or out
   of a group: the forms have no order or group controls.
-- **Ctrl-click** (or Shift-click) rows to pick several nodes for a new
-  boolean or a repeat. **Escape**, or a click on the empty space below the
+- **Ctrl-click** a row to pick it too, or drop it; **Shift-click** picks
+  every row from the last one clicked. Several picked nodes make a new
+  boolean or a repeat, and a bar above the tree hides or shows, disables
+  or enables, or deletes them all; a row's eye or power button does the
+  same to all of them when the row is picked. Disabling and deleting are
+  one step to undo. **Escape**, or a click on the empty space below the
   rows, clears the picked nodes and the selection.
 - A solid's or shape's form, and a group's or boolean's, has a
   **Bounding box** section below Transform, folded until opened (its
