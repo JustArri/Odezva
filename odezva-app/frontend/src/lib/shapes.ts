@@ -66,7 +66,17 @@ export const vertexSource = (v: VertexExprInfo): VertexString => ({
     ...point(v as PointExprInfo),
     ...(v.through ? { through: point(v.through) } : {}),
     ...(v.fillet ? { fillet: v.fillet.expression } : {}),
-    ...(v.chamfer ? { chamfer: v.chamfer.expression } : {})
+    ...(v.chamfer ? { chamfer: v.chamfer.expression } : {}),
+    // A stretch's range, kept as written.
+    ...(v.u
+        ? {
+              u: {
+                  ...(v.u.from ? { from: v.u.from.expression } : {}),
+                  ...(v.u.to ? { to: v.u.to.expression } : {}),
+                  ...(v.u.segments != null ? { segments: v.u.segments } : {})
+              }
+          }
+        : {})
 });
 
 /** The shape as a request gives it: its expressions. */

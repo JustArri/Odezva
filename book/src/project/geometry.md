@@ -49,7 +49,8 @@ shape
 ```
 
 Vertex: a point, `{ x, z }`, which may also carry
-`through` (a point), `fillet` or `chamfer` (lengths).
+`through` (a point), `fillet` or `chamfer` (lengths), or `u` (a stretch's
+range).
 
 ```json
 { "kind": "object", "name": "bend", "material": 3,
@@ -88,11 +89,25 @@ Vertex: a point, `{ x, z }`, which may also carry
   corner along both edges. Not both on one point. Both edges at the
   corner must be straight, and the bevels must fit along them: the
   issue names the edge that is too short.
+- **Stretches.** A point with `u` stands for many: its coordinates are
+  formulas in `$u`, and it gives the points at `$u` from `u.from` (0 when
+  absent) to `u.to` (1) in `u.segments` equal steps (32; 1 to 4096), both
+  ends included, joined by straight edges. An exponential flare, a spiral
+  or a taper is one entry, and a parameter in it reshapes the whole curve:
+
+  ```json
+  { "x": "L * $u", "z": "w0 / 2 * exp(a * L * $u)", "u": { "segments": 64 } }
+  ```
+
+  `$u` is refused anywhere else. A stretch takes no `through`, `fillet` or
+  `chamfer`; the point after it may bevel its own corner. Polygons, holes
+  and paths take stretches, so do sheets' profiles and with them extrudes
+  and revolves; a polygon's least three points count its samples.
 - **Holes** are polygons, with arcs and bevels too, that the outline
   leaves out: `"holes": [[{ "x": "4", "z": "4" }, …]]`. Each lies inside
   the outline, apart from the others (`invalid_shape` otherwise).
 - A **path** is a trace: every point within `width / 2` of the line
-  through its points. Its stretches may be arcs (`through`); bends are
+  through its points. Its edges may be arcs (`through`); bends are
   round, and `ends` is `"round"` (the default) or `"flat"`, cut square to
   the line. Bevels are refused on paths. In 2D, a path's line may cross
   itself.
@@ -756,7 +771,7 @@ The features, in the shape's own coordinates:
 | Shape | Features |
 |---|---|
 | Box (interval, rectangle, cuboid) | `center`; face centers `x_min` … `z_max`; edge middles and corners as their faces joined by `·`: `x_max·z_max`, `x_min·y_min·z_min` |
-| Polygon | `center` (of its bounds), `corner k`, `side k` from corner k to k + 1 (on an arc, its middle; only straight sides are flat faces); a hole's as `hole h·corner k`, `hole h·side k` |
+| Polygon | `center` (of its bounds), `corner k`, `side k` from corner k to k + 1 (on an arc, its middle; only straight sides are flat faces); a hole's as `hole h·corner k`, `hole h·side k`; see stretches below |
 | Path | `center` (of its bounds), `start`, `end`, `corner k` (its points) |
 | Circle, ellipse, ring, sphere, ellipsoid | `center` |
 | Cylinder, cone | `center`, `start`, `end` (its axis' ends) |
@@ -765,6 +780,12 @@ The features, in the shape's own coordinates:
 | Wire node | `start`, `end`, `middle` (half its length along its runs, or its pieces when straight), `points[k]` |
 | Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
 | Extrude node | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
+
+Corners and sides count the list's entries, not a stretch's samples: a
+stretch's `corner k` is its first point and `corner k end` its last, and
+`side k` runs from an entry's last point to the next entry. The points
+inside a stretch are no features, so a change of `segments` moves no
+anchor. The same holds for an extrude's `side k` and `corner k`.
 
 A corner with a `fillet` or `chamfer`, of a polygon or a box, keeps its
 point as written: the sharp corner the bevel cuts away, off the metal by

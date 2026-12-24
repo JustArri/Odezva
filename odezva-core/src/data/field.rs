@@ -176,6 +176,17 @@ impl FieldSpec {
 
     /// The field may also use the copy indices `$i`, `$j`, `$k` and `$n`,
     /// one value per copy: geometry and elements.
+    /// The same field, which may also use a stretch's `$u`.
+    pub const fn with_u(self) -> Self {
+        Self {
+            variables: VariableDependencies {
+                u: true,
+                ..self.variables
+            },
+            ..self
+        }
+    }
+
     pub const fn per_copy(self) -> Self {
         Self {
             variables: self.variables.with_copies(),

@@ -12,7 +12,7 @@ use crate::{
         copies::constant_point,
         domain::Dimension,
         excitation::ExcitationKind,
-        field::{FieldSet, Quantity, field_values},
+        field::{ExprField, FieldSet, Quantity, field_values},
         geometry::{Anchor, Axis, Point},
         model::{IssueCode, IssueTarget, ModelElement, ModelIssue},
         node::{NodeId, NodeKind, NodeRef},
@@ -75,15 +75,12 @@ impl ProjectDefinition {
     /// its sheet, with the map from that solid to the node's frame; its
     /// fields' values in SI units. `None` for other nodes, and for a sweep
     /// without one sheet in it.
-    pub(crate) fn solid_of(
-        &self,
-        id: NodeId,
-        si: &impl Fn(Quantity) -> Real,
-    ) -> Option<(Shape<ExpressionValue>, Affine)> {
-        use crate::data::swept::{Profile, extrusion, revolution};
+    /// The shape as stored of an object, or the profile of an extrude's or
+    /// a revolve's one sheet.
+    pub(crate) fn stored_profile_of(&self, id: NodeId) -> Option<&Shape<ExprField>> {
         let node = self.geometry.get(id)?;
         if let Some(shape) = node.shape() {
-            return Some((field_values(shape, &self.expressions, si), Affine::IDENTITY));
+            return Some(shape);
         }
         if !node.kind().sweeps() {
             return None;
@@ -92,13 +89,58 @@ impl ProjectDefinition {
         let [sheet] = children[..] else {
             return None;
         };
+        match self.geometry.get(sheet)?.kind() {
+            NodeKind::Sheet { profile, .. } => Some(profile),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn solid_of(
+        &self,
+        id: NodeId,
+        si: &impl Fn(Quantity) -> Real,
+    ) -> Option<(Shape<ExpressionValue>, Affine)> {
+        use crate::data::swept::{Profile, extrusion, revolution};
+        let node = self.geometry.get(id)?;
+        let length = si(Quantity::Length);
+        let sampled = |stored: &Shape<ExprField>, values| {
+            crate::data::stretches::sampled(
+                stored,
+                values,
+                &self.expressions,
+                length,
+                crate::expressions::CopyIndex::ZERO,
+            )
+        };
+        if let Some(shape) = node.shape() {
+            let values = field_values(shape, &self.expressions, si);
+            return Some((sampled(shape, values), Affine::IDENTITY));
+        }
+        if !node.kind().sweeps() {
+            return None;
+        }
+        let children = self.order.children(Some(id), |id| self.geometry.parent(id));
+        let [sheet] = children[..] else {
+            return None;
+        };
+        let stored = self.geometry.get(sheet)?.kind();
         let NodeKind::Sheet {
             axis, at, profile, ..
-        } = field_values(self.geometry.get(sheet)?.kind(), &self.expressions, si)
+        } = field_values(stored, &self.expressions, si)
         else {
             return None;
         };
-        let profile = Profile { axis, at, profile };
+        let NodeKind::Sheet {
+            profile: stored, ..
+        } = stored
+        else {
+            return None;
+        };
+        let profile = Profile {
+            axis,
+            at,
+            profile: sampled(stored, profile),
+        };
         match field_values(node.kind(), &self.expressions, si) {
             NodeKind::Extrude { height, taper, .. } => {
                 Some((extrusion(profile, height, taper), Affine::IDENTITY))
@@ -290,7 +332,12 @@ impl ProjectDefinition {
                 .solid_of(id, &|_| 1.0)
                 .expect("checked with the anchor");
             let zeros = shape.clone().map(&mut |_, _| 0.0);
-            if feature(&zeros, dimension, &at).is_none_or(|feature| feature.face.is_none()) {
+            let layout = self
+                .stored_profile_of(id)
+                .and_then(crate::data::stretches::layout);
+            if feature(&zeros, dimension, &at, layout.as_ref())
+                .is_none_or(|feature| feature.face.is_none())
+            {
                 return Err(invalid(format!(
                     "{path}: '{at}' of '{}' is not a flat face; a gap spans the flat faces of \
                      boxes, polygons and extrusions",
@@ -421,6 +468,9 @@ pub(crate) struct Placer {
     /// The map from a solid in `shapes` to its node's frame, where that is
     /// no identity: a revolve's mirror.
     frames: BTreeMap<NodeId, Affine>,
+    /// The entries' sample counts of shapes and profiles with stretches,
+    /// so that features count entries.
+    layouts: BTreeMap<NodeId, crate::data::stretches::Layout>,
     /// Every wire's points in its own frame, in meters, when constant.
     /// Each wire's points, if constant, and whether it runs straight.
     wires: BTreeMap<NodeId, (WirePoints, bool)>,
@@ -439,6 +489,7 @@ impl Placer {
         let mut maps = BTreeMap::new();
         let mut shapes = BTreeMap::new();
         let mut frames = BTreeMap::new();
+        let mut layouts = BTreeMap::new();
         let mut wires = BTreeMap::new();
         let mut boards = BTreeMap::new();
         let mut paths = BTreeMap::new();
@@ -460,6 +511,12 @@ impl Placer {
                 frames.insert(id, *frame);
             }
             shapes.insert(id, solid.and_then(|(shape, _)| constant_shape(&shape)));
+            if let Some(layout) = definition
+                .stored_profile_of(id)
+                .and_then(crate::data::stretches::layout)
+            {
+                layouts.insert(id, layout);
+            }
             if let NodeKind::Wire { path, straight, .. } = node.kind() {
                 let points: Option<Vec<[Real; 3]>> = path
                     .iter()
@@ -484,6 +541,7 @@ impl Placer {
             maps,
             shapes,
             frames,
+            layouts,
             wires,
             boards,
             paths,
@@ -545,7 +603,7 @@ impl Placer {
                 )
             })?;
         let frame = self.frames.get(&id).unwrap_or(&Affine::IDENTITY);
-        feature(shape, self.dimension, at)
+        feature(shape, self.dimension, at, self.layouts.get(&id))
             .map(|feature| mapped(feature, frame))
             .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]))
     }
@@ -935,7 +993,7 @@ impl ProjectDefinition {
         if let Some(Some(shape)) = placer.shapes.get(&id) {
             let frame = placer.frames.get(&id).unwrap_or(&Affine::IDENTITY);
             points.extend(
-                crate::data::anchors::features(shape, dimension)
+                crate::data::anchors::named_features(shape, dimension, placer.layouts.get(&id))
                     .into_iter()
                     .map(|feature| mapped(feature, frame))
                     .map(|feature| AnchorPoint {

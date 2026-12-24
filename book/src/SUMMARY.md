@@ -90,6 +90,7 @@
 - [3D projects](design/project-3d.md)
 - [Geometry tree](design/geometry-tree.md)
 - [Geometry review](design/geometry-review.md)
+- [Curves in point lists](design/curves.md)
 - [A board as a node tree](design/board-tree.md)
 - [Loads in the geometry tree (proposal)](design/loads-in-tree.md)
 - [2D FDTD](design/fdtd-2d.md)

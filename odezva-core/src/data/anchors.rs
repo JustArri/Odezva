@@ -12,6 +12,7 @@ use crate::{
         node::{NodeId, NodeRef, some_or_null},
         object::{Shape, Vertex, profile_axes},
         shapes::Outline,
+        stretches::{Layout, layout, repeated},
         transform::Affine,
     },
 };
@@ -547,11 +548,30 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
 
 /// The feature of `shape` named `name`; the faces of an edge or corner may
 /// come in any order.
-pub fn feature(shape: &Shape<Real>, dimension: Dimension, name: &str) -> Option<Feature> {
+pub fn feature(
+    shape: &Shape<Real>,
+    dimension: Dimension,
+    name: &str,
+    layout: Option<&Layout>,
+) -> Option<Feature> {
     let wanted = normalized(name);
-    features(shape, dimension)
+    named_features(shape, dimension, layout)
         .into_iter()
         .find(|feature| normalized(&feature.name) == wanted)
+}
+
+/// [`features`] of a shape whose stretches were sampled as `layout` says,
+/// named by its list entries.
+pub fn named_features(
+    shape: &Shape<Real>,
+    dimension: Dimension,
+    layout: Option<&Layout>,
+) -> Vec<Feature> {
+    let features = features(shape, dimension);
+    match layout {
+        Some(layout) => crate::data::stretches::renumbered(features, layout),
+        None => features,
+    }
 }
 
 fn normalized(name: &str) -> Vec<String> {
@@ -638,11 +658,12 @@ pub fn check_name<F: Clone>(
     dimension: Dimension,
     name: &str,
 ) -> Result<(), String> {
-    let zeros = shape.clone().map(&mut |_, _| 0.0);
-    if feature(&zeros, dimension, name).is_some() {
+    let layout = layout(shape);
+    let zeros = repeated(shape.clone().map(&mut |_, _| 0.0));
+    if feature(&zeros, dimension, name, layout.as_ref()).is_some() {
         return Ok(());
     }
-    let names: Vec<String> = features(&zeros, dimension)
+    let names: Vec<String> = named_features(&zeros, dimension, layout.as_ref())
         .into_iter()
         .map(|feature| feature.name)
         .take(12)
@@ -831,14 +852,14 @@ mod tests {
             max: Point::new(Some(2.0), Some(4.0), Some(6.0)),
             bevels: Vec::new(),
         };
-        let at = |name| feature(&shape, Dimension::Three, name).map(|f| f.point);
+        let at = |name| feature(&shape, Dimension::Three, name, None).map(|f| f.point);
         assert_eq!(at("center"), Some([1.0, 2.0, 3.0]));
         assert_eq!(at("x_max"), Some([2.0, 2.0, 3.0]));
         assert_eq!(at("x_max·z_min"), Some([2.0, 2.0, 0.0]));
         assert_eq!(at("z_min·x_max"), Some([2.0, 2.0, 0.0]));
         assert_eq!(at("x_min·y_max·z_max"), Some([0.0, 4.0, 6.0]));
         assert_eq!(at("x_max·x_min"), None);
-        let face = feature(&shape, Dimension::Three, "y_min")
+        let face = feature(&shape, Dimension::Three, "y_min", None)
             .unwrap()
             .face
             .unwrap();
@@ -867,7 +888,8 @@ mod tests {
             p(4.0, None, 0.0),
             p(0.0, None, 2.0),
         ]);
-        let at = |shape: &Shape<Real>, name| feature(shape, Dimension::Two, name).unwrap().point;
+        let at =
+            |shape: &Shape<Real>, name| feature(shape, Dimension::Two, name, None).unwrap().point;
         assert_eq!(at(&triangle, "corner 1"), [4.0, 0.0, 0.0]);
         assert_eq!(at(&triangle, "side 1"), [2.0, 0.0, 1.0]);
         assert!(check_name(&triangle, Dimension::Two, "side 3").is_err());
@@ -879,7 +901,7 @@ mod tests {
             profile: Box::new(triangle),
             taper: None,
         };
-        let at3 = |name| feature(&prism, Dimension::Three, name).unwrap().point;
+        let at3 = |name| feature(&prism, Dimension::Three, name, None).unwrap().point;
         assert_eq!(at3("start"), [2.0, 1.0, 1.0]);
         assert_eq!(at3("side 0"), [2.0, 2.0, 0.0]);
         assert_eq!(at3("end·corner 1"), [4.0, 3.0, 0.0]);
