@@ -286,3 +286,31 @@ Accepted as written on 2026-12-24:
    the 3D view.
 4. **The export is custom pads per net** with the fill fixed, outer
    layers first.
+
+## As built
+
+Phase 1, drawn boards and the line functions:
+
+- **Anchors** sit on a path's ends only, `start` and `end` on copper,
+  and on a via's or a part's `position`; a polygon's points take
+  numbers. A path's ends are where a line joins a pad or another line,
+  and one way of joining is enough. The drop to another layer is there
+  for copper as for pads (`feed.start@B.Cu`), so a port needs nothing
+  more.
+- **A drawn part gets no element by itself**: there is no value or part
+  number to give it one, so it is added from pad to pad, as any element.
+- **Copper is a sheet** with its layer's thickness for σ·t. Copper as a
+  solid of the layer's thickness waits for a use, as it does for
+  imported boards.
+- **The coupled lines' functions take no thickness.** The coupled
+  microstrip is Garg and Bahl's, not Kirschning and Jansen's: checked
+  against a quasi-static solve of the pair, it is within 5 % to a gap of
+  2h, and fades to the single line past it. The offset stripline is two
+  centered striplines in parallel.
+- **The tests**: a drawn 50 Ω microstrip on 1.524 mm, εr 3.66, between
+  discrete ports from its ends to the ground under them, gives 48.0 Ω
+  at 1 GHz from its S11 and S21 (|S11| −28 dB), and the same line drawn
+  for 30 Ω gives 29.0 Ω; a drawn board and the same board in a
+  `.kicad_pcb` fill the same points.
+- **The GUI** has forms per node and a *Draw a board* button; drawing in
+  a layout view is phase 3.

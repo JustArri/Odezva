@@ -85,6 +85,29 @@ returns `{ "expression": "2*w", "value": … }`.
 `log(x, base)`. `interp(x, t.key, t.value)` and `spline(x, t.key, t.value)`
 look a value up in a [table](parameters.md#tables).
 
+**Board line functions** give a printed line's impedance in Ω for its
+sizes, or its width for an impedance, closed-form as KiCad's calculator
+does. Sizes are in any one length unit, the project's as a rule: they
+enter as ratios. `t`, the copper's thickness, may be left out, which is
+0.
+
+| Function | Gives |
+|---|---|
+| `microstrip_z(w, h, er, t?)`, `microstrip_w(z0, h, er, t?)` | a microstrip `h` over its ground (Hammerstad and Jensen) |
+| `eps_eff_microstrip(w, h, er, t?)` | its effective εr |
+| `cpw_z(w, gap, h, er, t?)`, `cpw_w(z0, gap, h, er, t?)` | a coplanar waveguide, `gap` to the grounds beside it, on a substrate `h` thick with no ground below (conformal mapping) |
+| `cpwg_z(…)`, `cpwg_w(…)`, `eps_eff_cpw(…)`, `eps_eff_cpwg(…)` | the same with a ground `h` below (grounded CPW), and their effective εr |
+| `stripline_z(w, b, er, t?)`, `stripline_w(z0, b, er, t?)` | a stripline centered between grounds `b` apart (Wheeler) |
+| `stripline_offset_z(w, h1, h2, er, t?)`, `stripline_offset_w(z0, h1, h2, er, t?)` | one `h1` from a ground and `h2` from the other |
+| `coupled_microstrip_z_odd(w, s, h, er)`, `…_z_even(…)`, `coupled_microstrip_w(z_diff, s, h, er)` | an edge-coupled microstrip pair `s` apart: its odd and even impedances, or its width for a differential impedance, twice the odd one (Garg and Bahl) |
+| `coupled_stripline_z_odd(w, s, b, er)`, `…_z_even(…)`, `coupled_stripline_w(z_diff, s, b, er)` | the same for a centered stripline pair (Cohn) |
+
+A width follows the substrate: `microstrip_w(50, pcb_h, pcb_er)` changes
+as a sweep or an optimizer changes `pcb_h`. Sizes that are not positive,
+εr below 1 or an impedance no width gives are an error. The run then
+says what the line really is: these are a starting point, good to a few
+percent.
+
 **Constants** (SI values): `PI`, `TAU`, `E`, `C_0` (speed of light, m/s),
 `EPSILON_0` (F/m), `MU_0` (H/m) and `Z_0` (vacuum impedance, Ω).
 

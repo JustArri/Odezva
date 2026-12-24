@@ -28,6 +28,15 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 │   ├── board_vias                               its plated holes, by net
 │   └── board_parts                              its footprints
 │       └── board_part                           one, named by reference
+├── board   { outline }                        a board drawn here, holding yours:
+│   ├── board_layer { material, copper?, thickness? }
+│   │   └── board_net { net }
+│   │       └── copper { shape, start?, end? }   copper on the layer: a plane shape
+│   ├── board_vias
+│   │   └── board_net { net }
+│   │       └── via { position, drill, size, from, to }
+│   └── board_parts
+│       └── board_part { footprint }
 └── mesh    { source, material, scale? }         a triangle mesh, such as an STL file
 
 shape
@@ -796,6 +805,71 @@ rf               board { source: "6f1c…" }
   names, and the copper and outline as loops.
 - A board is no operand of a boolean. Its copper needs a solver with
   `sheets`.
+
+## Drawn boards
+
+A board without a file is drawn in the project: its `outline` is a plane
+shape in x and y (a box or a polygon), and its children are yours to
+make, rename, move and delete. It has the tree of an imported board,
+and holds the copper you draw.
+
+```json
+{ "kind": "board", "name": "match", "outline": { "type": "box", "min": { "x": "0", "y": "0" }, "max": { "x": "L", "y": "20" } },
+  "children": [
+    { "kind": "board_layer", "name": "F.Cu", "material": 1, "copper": true, "children": [
+      { "kind": "board_net", "name": "RF", "net": "RF", "children": [
+        { "kind": "copper", "name": "feed", "shape": { "type": "path", "width": "microstrip_w(50, h, er)",
+          "points": [{ "x": "0", "y": "10" }, { "x": "0", "y": "0" }] },
+          "end": { "node": "match", "at": "C1.1" } } ] } ] },
+    { "kind": "board_layer", "name": "core", "material": 2, "thickness": "h" },
+    { "kind": "board_layer", "name": "B.Cu", "material": 1, "copper": true },
+    { "kind": "board_vias", "name": "vias" },
+    { "kind": "board_parts", "name": "parts", "children": [
+      { "kind": "board_part", "name": "C1", "footprint": { "package": "0402", "layer": "F.Cu",
+        "position": { "x": "12", "y": "10" }, "angle": "90", "pads": { "1": "RF", "2": "GND" } } } ] } ] }
+```
+
+- **Layers** come top down, as on an imported board, and are the one
+  place heights come from. Bottom copper sits at z = 0, and copper takes
+  no height: a dielectric's `thickness` is needed, and it is the outline
+  extruded through it; a copper layer's (`copper: true`) is optional,
+  for a sheet's conductance σ·t.
+- **Nets** go in a copper layer, or in the board's vias. Copper goes in a
+  copper layer's net; a via goes in a net of the vias. A net is named by
+  its `net`, which the GUI keeps equal to its node's name.
+- **`copper`** is a `path`, `polygon`, `box` or `circle` in x and y: a
+  sheet on its layer, of the layer's material and thickness. A path's
+  first point may sit on anchor `start` and its last on `end`: a pad
+  (`{ node: board, at: "C1.1" }`), another path's end
+  (`{ node: "match/F.Cu/RF/feed", at: "end" }`) or a via (`center`).
+  The point's own x and y then move it from there, and it follows when
+  that moves. Anchors that come back to themselves are an error on the
+  copper.
+- **`via`** is a plated hole of `drill` from copper layer `from` to
+  `to`, with a round pad of `size` on each. Its `position` may sit on an
+  anchor as copper's ends do.
+- **Parts** take a built-in chip footprint: `0201`, `0402`, `0603`,
+  `0805` or `1206`, two rectangular pads as KiCad's chip resistors have
+  them, pad 1 at −x. `position` and `angle` (degrees) place it, `layer`
+  is its copper layer, and `pads` names each pad's net. Its pads are
+  anchors as an imported board's are, `C1.1` and `C1.1@B.Cu`. A drawn
+  part gets no element by itself: add its R, L, C or block from pad to
+  pad.
+- **Anchors on copper** for ports, elements and outputs: a path's
+  `start`, `end` and `corner 1`…, a via's `center`, `start` and `end`,
+  and each of them dropped to another copper layer, as `start@B.Cu`. A
+  discrete port goes from a line's end to the ground under it:
+  `position: { anchor: { node: "match/F.Cu/RF/feed", at: "start" } }`,
+  `end: { anchor: { …, at: "start@B.Cu" } }`.
+- Disabling a layer, a net, copper, a via, the parts or a part leaves
+  it out of the model. What cannot be drawn, such as a part on a layer
+  the board lacks, is an issue on its node, and the rest still builds.
+- `GET …/geometry/{node}/board` gives a drawn board as it gives an
+  imported one, with its `file_name` empty.
+- In the GUI, the geometry list's *Draw a board* adds a 20 × 10 board
+  with copper on both sides of a 1.6 core. Each of its nodes has a form,
+  with buttons for what it holds: layers, nets, traces, polygons, vias
+  and parts. A copper end anchored there gets its x and y set to 0.
 
 ## Triangle meshes
 

@@ -1764,3 +1764,22 @@ or through Z when I + S is singular. Guarded by
 `ports_of_different_references_are_renormalized_to_the_first` and by
 `s_matrices_export_as_touchstone_files`, which reads a 50/75 Ω export
 back.
+
+## New node fields that a patch dropped without a word
+
+**Symptom.** Moving a drawn part, or changing a drawn line's shape, by
+the API answered 200 and changed nothing; a copper shape's change was
+refused as a solid's would be.
+
+**Cause.** `Nodes::update` lists, per field, the kinds that take it, and
+builds the new fields as sources only for the kinds it names. The new
+kinds' fields were in `NodePatch` and in the patch's `match`, but not in
+those lists, so the patch was applied to nothing. A patched `shape` was
+checked as an object's, where a path is no 3D shape.
+
+**Fix.** The drawn board's kinds and fields are in both lists, and a
+patched shape is checked as a solid's only on an object; copper's is
+checked with its kind. A new node field goes in `NodePatch`, the field
+table, the source patch and the GUI's `nodeFields`. Guarded by
+`a_drawn_board_builds_its_layers_copper_pads_and_vias`, which patches a
+part and a line.
