@@ -682,6 +682,8 @@ fn curvature(outline: &crate::data::shapes::Outline) -> Option<(f64, Option<[f64
         Solid::Cone { radii, .. } => (smallest(&[radii[0], radii[1]]), None),
         Solid::Torus { tube, .. } => (smallest(&[*tube]), None),
         Solid::Tube(tube) => (smallest(&[tube.radius]), None),
+        // Its arcs at each end, the tightest.
+        Solid::Loft(loft) => (smallest(&loft.arc_radii()), None),
         Solid::Extrusion {
             axis,
             profile,

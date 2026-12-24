@@ -2857,10 +2857,18 @@ impl Project {
                 nodes.get(inner).is_some_and(|inner| inner.kind().wraps())
                     && nodes.ancestors(Some(inner)).contains(&id)
             });
-        if !beveled && !holds_wraps && !node.kind().wraps() {
+        let lofts = matches!(node.kind(), NodeKind::Loft { .. });
+        let holds_lofts = matches!(node.kind(), NodeKind::Boolean { .. })
+            && nodes.ids().into_iter().any(|inner| {
+                nodes
+                    .get(inner)
+                    .is_some_and(|inner| matches!(inner.kind(), NodeKind::Loft { .. }))
+                    && nodes.ancestors(Some(inner)).contains(&id)
+            });
+        if !beveled && !holds_wraps && !node.kind().wraps() && !lofts && !holds_lofts {
             return Err(ProjectError::InvalidNode(
-                "only an offset, a shell, or a boolean with bevels or either in it has a \
-                 surface the server makes"
+                "only an offset, a shell, a loft, or a boolean with bevels or one of those in \
+                 it has a surface the server makes"
                     .into(),
             ));
         }
@@ -2879,6 +2887,7 @@ impl Project {
                 Body::Boolean { operands, .. } => {
                     operands.iter().for_each(|operand| find(operand, id, out))
                 }
+                Body::Shape { id: own, .. } if *own == id => out.push(body),
                 Body::Shape { .. } | Body::Mesh { .. } => {}
             }
         }
@@ -2892,7 +2901,7 @@ impl Project {
         // Each copy, when it is in copy nodes.
         let mut bodies = Vec::new();
         for object in &model.geometry {
-            if beveled || node.kind().wraps() {
+            if beveled || node.kind().wraps() || lofts {
                 find(&object.body, id, &mut bodies);
             } else if object.id == id {
                 bodies.push(&object.body);
@@ -8703,6 +8712,201 @@ mod tests {
                 .iter()
                 .any(|issue| issue.target == IssueTarget::Node { id: ring }
                     && issue.code == IssueCode::InvalidShape)
+        );
+    }
+
+    #[test]
+    fn lofts_rule_between_their_sheets_and_twist() {
+        use crate::data::{copies::LatticeStep, node::NodeKind};
+
+        let mut project = Project::new(
+            "lofts".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let flat = |x: &str, y: &str| Point::new(Some(x.into()), Some(y.into()), None);
+        let sheet = |name: &str, at: &str, profile: Shape<String>| {
+            NodeInput::new(
+                name,
+                NodeKind::Sheet {
+                    axis: Axis::Z,
+                    at: at.into(),
+                    material: None,
+                    profile,
+                    thickness: None,
+                },
+            )
+        };
+        let rectangle = |w: &str, h: &str| Shape::Box {
+            min: flat(&format!("-{w}"), &format!("-{h}")),
+            max: flat(w, h),
+            bevels: Vec::new(),
+        };
+        let loft = |name: &str, twist: Option<&str>, children: Vec<NodeInput>| {
+            NodeInput::new(
+                name,
+                NodeKind::Loft {
+                    material: Some(PEC),
+                    twist: twist.map(Into::into),
+                    origin: None,
+                },
+            )
+            .with_children(children)
+        };
+        // A square 10 wide into a circle of radius 5, 10 up.
+        let transition = project
+            .create_node(loft(
+                "transition",
+                None,
+                vec![
+                    sheet("square", "0", rectangle("5", "5")),
+                    sheet(
+                        "round",
+                        "10",
+                        Shape::Circle {
+                            center: flat("0", "0"),
+                            radius: "5".into(),
+                        },
+                    ),
+                ],
+            ))
+            .unwrap();
+        // A bar 20 by 4 turned a quarter from 30 to 40.
+        let twisted = project
+            .create_node(loft(
+                "twisted",
+                Some("90"),
+                vec![
+                    sheet("low", "30", rectangle("10", "2")),
+                    sheet("high", "40", rectangle("10", "2")),
+                ],
+            ))
+            .unwrap();
+        // Three circles from an array, radius 2, 3 and 4, 5 apart.
+        let horn = project
+            .create_node(loft(
+                "horn",
+                None,
+                vec![
+                    NodeInput::new(
+                        "rings",
+                        NodeKind::Array {
+                            cells: None,
+                            steps: vec![LatticeStep {
+                                count: "3".into(),
+                                step: Point::z("5".into()),
+                            }],
+                        },
+                    )
+                    .with_children(vec![sheet(
+                        "ring",
+                        "60",
+                        Shape::Circle {
+                            center: flat("0", "0"),
+                            radius: "2 + $i".into(),
+                        },
+                    )]),
+                ],
+            ))
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        let mm = 1e-3;
+        let contains = |id: NodeId, x: Real, y: Real, z: Real| {
+            let object = model
+                .geometry
+                .iter()
+                .find(|object| object.id == id)
+                .unwrap();
+            object
+                .outline(Dimension::Three)
+                .unwrap()
+                .contains(&Point::new(Some(x * mm), Some(y * mm), Some(z * mm)))
+        };
+        // The corners come in: (5, 5) at the start, on the circle at 10.
+        assert!(contains(transition, 4.9, 4.9, 0.0));
+        assert!(!contains(transition, 4.9, 4.9, 10.0));
+        assert!(contains(transition, 3.5, 3.5, 10.0));
+        assert!(!contains(transition, 0.0, 0.0, 10.1));
+        // A quarter turn: along x below, along y above.
+        assert!(contains(twisted, 9.0, 0.0, 30.0));
+        assert!(!contains(twisted, 0.0, 9.0, 30.0));
+        assert!(contains(twisted, 0.0, 9.0, 40.0));
+        assert!(!contains(twisted, 9.0, 0.0, 40.0));
+        // The horn widens from 2 at 60 to 4 at 70.
+        assert!(contains(horn, 1.9, 0.0, 60.0));
+        assert!(!contains(horn, 2.1, 0.0, 60.0));
+        assert!(contains(horn, 2.9, 0.0, 65.0));
+        assert!(!contains(horn, 3.1, 0.0, 65.0));
+        assert!(contains(horn, 3.9, 0.0, 69.9));
+        assert!(!contains(horn, 0.0, 0.0, 70.1));
+
+        let at = |id: NodeId, name: &str| {
+            let anchor = project
+                .anchor_points(id)
+                .unwrap()
+                .into_iter()
+                .find(|anchor| anchor.at.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{name}"));
+            [anchor.point.x, anchor.point.y, anchor.point.z]
+                .map(|v| (v.unwrap() * 1e6).round() / 1e6)
+        };
+        assert_eq!(at(transition, "start"), [0.0, 0.0, 0.0]);
+        assert_eq!(at(transition, "end"), [0.0, 0.0, 10.0]);
+        assert_eq!(at(horn, "end"), [0.0, 0.0, 70.0]);
+
+        // Its sheets must match, rise and be sheets; their own material is
+        // not used.
+        let mismatched = project
+            .create_node(loft(
+                "mismatched",
+                None,
+                vec![
+                    sheet("square", "100", rectangle("5", "5")),
+                    sheet(
+                        "triangle",
+                        "110",
+                        Shape::polygon([flat("0", "0"), flat("5", "0"), flat("0", "5")]),
+                    ),
+                ],
+            ))
+            .unwrap();
+        let mut painted = sheet("painted", "120", rectangle("5", "5"));
+        if let NodeKind::Sheet { material, .. } = &mut painted.kind {
+            *material = Some(PEC);
+        }
+        let mixed = project
+            .create_node(loft(
+                "mixed",
+                None,
+                vec![
+                    painted,
+                    NodeInput::object(
+                        "block",
+                        PEC,
+                        Shape::Box {
+                            min: Point::new(Some("0".into()), Some("0".into()), Some("0".into())),
+                            max: Point::new(Some("1".into()), Some("1".into()), Some("1".into())),
+                            bevels: Vec::new(),
+                        },
+                    ),
+                ],
+            ))
+            .unwrap();
+        let model = project.update_model().clone();
+        let refused = |id: NodeId, text: &str| {
+            model.issues.iter().any(|issue| {
+                issue.target == IssueTarget::Node { id } && issue.message.contains(text)
+            })
+        };
+        assert!(refused(mismatched, "3 edges"), "{:?}", model.issues);
+        assert!(
+            refused(mixed, "'mixed/block' is neither"),
+            "{:?}",
+            model.issues
         );
     }
 

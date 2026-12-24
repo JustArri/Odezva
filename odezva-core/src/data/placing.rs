@@ -154,6 +154,9 @@ impl ProjectDefinition {
             let (shape, frame) = self.solid_of(child, si)?;
             return Some((shape, map.then_after(&frame)));
         }
+        if let NodeKind::Loft { .. } = node.kind() {
+            return self.loft_of(id, si);
+        }
         if !node.kind().sweeps() {
             return None;
         }
@@ -192,6 +195,92 @@ impl ProjectDefinition {
             } => revolution(profile, axis, origin, start_angle, end_angle).ok(),
             _ => None,
         }
+    }
+}
+
+impl ProjectDefinition {
+    /// A loft's shape for its features: its sheets, and a copy node's
+    /// copies of one along the axis, each copy with the first copy's
+    /// profile.
+    fn loft_of(
+        &self,
+        id: NodeId,
+        si: &impl Fn(Quantity) -> Real,
+    ) -> Option<(Shape<ExpressionValue>, Affine)> {
+        let node = self.geometry.get(id)?;
+        let length = si(Quantity::Length);
+        let children = |parent| {
+            self.order
+                .children(Some(parent), |id| self.geometry.parent(id))
+        };
+        let mut sections = Vec::new();
+        let mut axis = None;
+        let mut take = |sheet: NodeId, shift: Real| -> Option<()> {
+            let stored = self.geometry.get(sheet)?.kind();
+            let NodeKind::Sheet {
+                axis: own,
+                at,
+                profile,
+                ..
+            } = field_values(stored, &self.expressions, si)
+            else {
+                return None;
+            };
+            let NodeKind::Sheet {
+                profile: stored, ..
+            } = stored
+            else {
+                return None;
+            };
+            axis.get_or_insert(own);
+            let at = crate::data::swept::combine(
+                &at,
+                &ExpressionValue::Value { value: shift },
+                |a, b| a + b,
+            );
+            let profile = crate::data::stretches::sampled(
+                stored,
+                profile,
+                &self.expressions,
+                length,
+                crate::expressions::CopyIndex::ZERO,
+            );
+            sections.push(crate::data::object::LoftSection { at, profile });
+            Some(())
+        };
+        for child in children(id) {
+            let inner = self.geometry.get(child)?;
+            if let NodeKind::Sheet { .. } = inner.kind() {
+                take(child, 0.0)?;
+                continue;
+            }
+            let Some(Some(copying)) = field_values(inner.kind(), &self.expressions, si).copying()
+            else {
+                return None;
+            };
+            for (_, map) in copying.maps().ok()? {
+                for sheet in children(child) {
+                    let NodeKind::Sheet { axis: own, .. } = self.geometry.get(sheet)?.kind() else {
+                        return None;
+                    };
+                    take(sheet, map.offset[own.index()])?;
+                }
+            }
+        }
+        drop(take);
+        let NodeKind::Loft { twist, origin, .. } = field_values(node.kind(), &self.expressions, si)
+        else {
+            return None;
+        };
+        Some((
+            Shape::Loft {
+                axis: axis?,
+                sections,
+                twist,
+                origin,
+            },
+            Affine::IDENTITY,
+        ))
     }
 }
 

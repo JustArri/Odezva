@@ -319,6 +319,7 @@ impl Solid {
             // Its own triangles, whatever the step.
             Solid::Mesh(mesh) => out = mesh.0.facets(),
             Solid::Tube(tube) => out = tube_facets(tube, step),
+            Solid::Loft(loft) => out = loft_facets(loft, step),
             Solid::Box { min, max, bevels } if bevels.iter().any(Option::is_some) => {
                 beveled_box_facets(&mut out, min, max, bevels, step);
             }
@@ -671,6 +672,115 @@ fn index(axis: crate::data::geometry::Axis) -> usize {
         Axis::Y => 1,
         Axis::Z => 2,
     }
+}
+
+/// A loft's sides as strips between rows of points that match piece for
+/// piece at every height, each piece in as many parts at every height; its
+/// end sections as caps, turned as the twist turns them.
+fn loft_facets(loft: &crate::data::shapes::loft::LoftSolid, step: Real) -> Vec<Facet> {
+    use crate::data::shapes::loft::{piece_at, piece_length};
+
+    let mut out = Vec::new();
+    let last = loft.heights.len() - 1;
+    let sections: Vec<_> = (0..=last).map(|k| loft.section(k)).collect();
+    // Parts per piece: enough for its longest.
+    let parts: Vec<Vec<usize>> = sections[0]
+        .iter()
+        .enumerate()
+        .map(|(l, pieces)| {
+            (0..pieces.len())
+                .map(|j| {
+                    let longest = sections
+                        .iter()
+                        .map(|loops| piece_length(&loops[l][j]))
+                        .fold(0.0, Real::max);
+                    pieces_of(longest, step)
+                })
+                .collect()
+        })
+        .collect();
+    let row = |height: Real| -> Vec<Vec<[Real; 3]>> {
+        let loops = loft.loops_at(height).expect("between its ends");
+        let turn = loft.turn(height);
+        loops
+            .iter()
+            .zip(&parts)
+            .map(|(pieces, parts)| {
+                let mut points = Vec::new();
+                for (piece, &n) in pieces.iter().zip(parts) {
+                    for i in 0..n {
+                        let q = piece_at(piece, i as Real / n as Real);
+                        points.push(loft.lift(loft.turned(q, turn), height));
+                    }
+                }
+                points
+            })
+            .collect()
+    };
+    for pair in loft.heights.windows(2) {
+        let along = pieces(pair[1] - pair[0], step, 1);
+        let height = |i: usize| pair[0] + (pair[1] - pair[0]) * i as Real / along as Real;
+        let mut below = row(height(0));
+        for i in 1..=along {
+            let above = row(height(i));
+            for (low, high) in below.iter().zip(&above) {
+                let n = low.len();
+                for k in 0..n {
+                    let quad = [low[k], low[(k + 1) % n], high[(k + 1) % n], high[k]];
+                    for triangle in [[0, 1, 2], [0, 2, 3]] {
+                        let corners = triangle.map(|i| quad[i]);
+                        let normal =
+                            cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+                        if norm(normal) == 0.0 {
+                            continue;
+                        }
+                        let at = std::array::from_fn(|axis| {
+                            corners.iter().map(|p| p[axis]).sum::<Real>() / 3.0
+                        });
+                        out.push(Facet {
+                            corners,
+                            at,
+                            normal: unit(normal),
+                            shape: [[0.0; 3]; 3],
+                        });
+                    }
+                }
+            }
+            below = above;
+        }
+    }
+    for (k, sign) in [(0, -1.0), (last, 1.0)] {
+        let height = loft.heights[k];
+        let (sin, cos) = loft.turn(height).sin_cos();
+        let o = loft.origin;
+        // The section turned about the origin: o + R·(q − o).
+        let cap = Outline::Contour {
+            center: [
+                o[0] - (cos * o[0] - sin * o[1]),
+                o[1] - (sin * o[0] + cos * o[1]),
+            ],
+            axes: [[cos, -sin], [sin, cos]],
+            loops: sections[k].clone(),
+        };
+        let mut normal = [0.0; 3];
+        normal[loft.axis.index()] = sign;
+        profile_cap(
+            &mut out,
+            &cap,
+            step,
+            0.0,
+            |q| cap.contains(&Point::xz(q[0], q[1])),
+            |q| loft.lift(q, height),
+            normal,
+        );
+    }
+    out
+}
+
+/// Parts for a piece of `length`: about `step` long, four at least, so
+/// that an arc that a straight edge turns into keeps its shape.
+fn pieces_of(length: Real, step: Real) -> usize {
+    pieces(length, step, 4)
 }
 
 /// A flat parallelogram from `origin` over `u` and `v`, in `nu` × `nv`
@@ -1552,6 +1662,50 @@ mod tests {
             // The normal is radial.
             let radial = unit(sub(facet.at, [1.0, 0.0, 0.0]));
             assert!(dot(radial, facet.normal).abs() > 1.0 - 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_loft_is_closed_and_faces_out() {
+        use crate::data::object::LoftSection;
+        let circle = |at: Real, radius: Real| LoftSection {
+            at,
+            profile: Shape::Circle {
+                center: Point::new(Some(0.0), Some(0.0), None),
+                radius,
+            },
+        };
+        let loft = |twist: Option<Real>| {
+            solid(Shape::Loft {
+                axis: Axis::Z,
+                sections: vec![circle(0.0, 1.0), circle(1.0, 2.0)],
+                twist,
+                origin: Some(Point::new(Some(0.5), Some(0.0), None)),
+            })
+        };
+        for twist in [None, Some(1.0)] {
+            let facets = loft(twist).facets(0.02);
+            // A frustum: its side and its two ends, and what it holds,
+            // which a twist about a line off its axis leans but keeps.
+            if twist.is_none() {
+                let expected = PI * 3.0 * Real::sqrt(2.0) + PI + 4.0 * PI;
+                let got = area(&facets);
+                assert!(
+                    (got - expected).abs() < 0.01 * expected,
+                    "{got} vs {expected}"
+                );
+            }
+            let volume: Real = facets
+                .iter()
+                .map(|facet| {
+                    facet.area() * (0..3).map(|i| facet.at[i] * facet.normal[i]).sum::<Real>() / 3.0
+                })
+                .sum();
+            let expected = PI / 3.0 * 7.0;
+            assert!(
+                (volume - expected).abs() < 0.01 * expected,
+                "{volume} vs {expected}"
+            );
         }
     }
 

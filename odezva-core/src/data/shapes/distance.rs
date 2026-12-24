@@ -248,7 +248,8 @@ impl Solid {
                     outside: plane.outside && sector.is_none(),
                 }
             }
-            Solid::Mesh(_) => Exact::NONE,
+            // Its sides are ruled, with no distance in closed form.
+            Solid::Mesh(_) | Solid::Loft(_) => Exact::NONE,
             // By radius, as the tube's offsets and shells are.
             Solid::Tube(_) => Exact::BOTH,
         }
@@ -339,7 +340,7 @@ impl Solid {
                     .unwrap_or(Real::NEG_INFINITY))
                 .max(0.0)
             }
-            Solid::Mesh(_) => 0.0,
+            Solid::Mesh(_) | Solid::Loft(_) => 0.0,
             Solid::Tube(tube) => tube.outside_distance(p),
         }
     }
@@ -447,7 +448,7 @@ impl Solid {
                 }
                 depth.max(0.0)
             }
-            Solid::Mesh(_) => 0.0,
+            Solid::Mesh(_) | Solid::Loft(_) => 0.0,
             Solid::Tube(tube) => tube.depth(p, [is_open(Face::Start), is_open(Face::End)]),
         })
     }

@@ -159,6 +159,30 @@ pub enum Shape<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         end_angle: Option<F>,
     },
+    /// 3D: the solid ruled between `sections` across `axis`, at rising
+    /// heights, each point of one running straight to the matching point
+    /// of the next; turned by `twist` about the line along `axis` through
+    /// `origin`, from none at the first section to all of it at the last.
+    /// The model makes it of a loft node's sheets: no object takes it.
+    Loft {
+        axis: Axis,
+        sections: Vec<LoftSection<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        twist: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+    },
+}
+
+/// A loft's profile at height `at` along its axis: a plane shape whose
+/// points give the plane's two other axes, as an extrusion's profile.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoftSection<F> {
+    pub at: F,
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
+    pub profile: Shape<F>,
 }
 
 /// Edges of a box rounded (`fillet`, a radius) or cut (`chamfer`, how far
@@ -642,6 +666,8 @@ pub static WIDTH: FieldSpec = FieldSpec::constant("width", Quantity::Length)
     .positive()
     .per_copy();
 pub static TAPER: FieldSpec = FieldSpec::constant("taper", Quantity::Angle).per_copy();
+pub static TWIST: FieldSpec = FieldSpec::constant("twist", Quantity::Angle).per_copy();
+pub static AT: FieldSpec = FieldSpec::constant("at", Quantity::Length).per_copy();
 pub static CONE_RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length)
     .non_negative()
     .per_copy();
@@ -671,6 +697,7 @@ pub enum ShapeKind {
     Cone,
     Torus,
     Revolve,
+    Loft,
 }
 
 impl ShapeKind {
@@ -690,6 +717,7 @@ impl ShapeKind {
             ShapeKind::Cone => "cone",
             ShapeKind::Torus => "torus",
             ShapeKind::Revolve => "revolve",
+            ShapeKind::Loft => "loft",
         }
     }
 
@@ -706,6 +734,7 @@ impl ShapeKind {
                 | ShapeKind::Cone
                 | ShapeKind::Torus
                 | ShapeKind::Revolve
+                | ShapeKind::Loft
         )
     }
 }
@@ -854,6 +883,25 @@ impl<F> FieldSet<F> for Shape<F> {
                         .map(|(path, spec, value)| (format!("profile.{path}"), spec, value)),
                 );
             }
+            Shape::Loft {
+                sections,
+                twist,
+                origin,
+                ..
+            } => {
+                for (k, section) in sections.iter().enumerate() {
+                    fields.push((format!("sections[{k}].at"), &AT, &section.at));
+                    fields.extend(section.profile.fields().into_iter().map(
+                        |(path, spec, value)| {
+                            (format!("sections[{k}].profile.{path}"), spec, value)
+                        },
+                    ));
+                }
+                optional(&mut fields, &TWIST, twist);
+                if let Some(origin) = origin {
+                    fields.extend(origin.prefixed_fields("origin."));
+                }
+            }
         }
         fields
     }
@@ -986,6 +1034,23 @@ impl<F> FieldSet<F> for Shape<F> {
                 start_angle: start_angle.map(|value| f(&START_ANGLE, value)),
                 end_angle: end_angle.map(|value| f(&END_ANGLE, value)),
             },
+            Shape::Loft {
+                axis,
+                sections,
+                twist,
+                origin,
+            } => Shape::Loft {
+                axis,
+                sections: sections
+                    .into_iter()
+                    .map(|section| LoftSection {
+                        at: f(&AT, section.at),
+                        profile: section.profile.map(f),
+                    })
+                    .collect(),
+                twist: twist.map(|value| f(&TWIST, value)),
+                origin: origin.map(|origin| origin.map(f)),
+            },
         }
     }
 }
@@ -1015,6 +1080,7 @@ impl<F> Shape<F> {
             Shape::Cone { .. } => ShapeKind::Cone,
             Shape::Torus { .. } => ShapeKind::Torus,
             Shape::Revolve { .. } => ShapeKind::Revolve,
+            Shape::Loft { .. } => ShapeKind::Loft,
         }
     }
 
@@ -1137,6 +1203,11 @@ impl<F> Shape<F> {
                 }
                 profile.check_profile_axes(revolve_axes(*axis), "a profile about", *axis)
             }
+            Shape::Loft { axis, sections, .. } => sections.iter().try_for_each(|section| {
+                section
+                    .profile
+                    .check_profile_axes(profile_axes(*axis), "a profile along", *axis)
+            }),
         }
     }
 
@@ -1229,7 +1300,8 @@ impl<F> Shape<F> {
             | Shape::Extrusion { .. }
             | Shape::Cone { .. }
             | Shape::Torus { .. }
-            | Shape::Revolve { .. } => Ok(()),
+            | Shape::Revolve { .. }
+            | Shape::Loft { .. } => Ok(()),
         };
         result.map_err(ProjectError::DimensionMismatch)
     }

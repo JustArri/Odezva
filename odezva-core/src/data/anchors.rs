@@ -481,6 +481,50 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
         | Shape::Sphere { center: c, .. }
         | Shape::Ellipsoid { center: c, .. } => vec![center(xyz(c))],
         Shape::Torus { center: c, .. } => vec![center(xyz(c))],
+        Shape::Loft {
+            axis,
+            sections,
+            twist,
+            origin,
+        } => {
+            let mut features = Vec::new();
+            if let Ok(outline) = Outline::new(shape, Dimension::Three) {
+                let bounds = outline.bounds();
+                features.push(center(middle(xyz(&bounds.min), xyz(&bounds.max))));
+            }
+            // The first and the last profile's centers, the last turned
+            // by the twist about the origin's line.
+            let plane = profile_axes(*axis);
+            let o = origin.as_ref().map_or([0.0; 2], |o| {
+                plane.map(|a| o.get(a).copied().unwrap_or(0.0))
+            });
+            let lifted = |section: &crate::data::object::LoftSection<Real>, turn: Real| {
+                let c = profile_center(&section.profile, plane);
+                let (sin, cos) = turn.sin_cos();
+                let d = [c[0] - o[0], c[1] - o[1]];
+                let mut p = [0.0; 3];
+                p[index(plane[0])] = o[0] + cos * d[0] - sin * d[1];
+                p[index(plane[1])] = o[1] + sin * d[0] + cos * d[1];
+                p[index(*axis)] = section.at;
+                p
+            };
+            let along = |sign: Real| {
+                let mut n = [0.0; 3];
+                n[index(*axis)] = sign;
+                n
+            };
+            if let (Some(first), Some(last)) = (sections.first(), sections.last()) {
+                features.push(Feature {
+                    normal: Some(along(-1.0)),
+                    ..Feature::at("start", lifted(first, 0.0))
+                });
+                features.push(Feature {
+                    normal: Some(along(1.0)),
+                    ..Feature::at("end", lifted(last, twist.unwrap_or(0.0)))
+                });
+            }
+            features
+        }
         Shape::Revolve { origin, .. } => {
             let mut features = Vec::new();
             if let Ok(outline) = Outline::new(shape, Dimension::Three) {
