@@ -1098,12 +1098,15 @@ impl ProjectDefinition {
         })
     }
 
-    /// Deletes the elements board `id`'s import made: those on its parts,
-    /// or on the board itself, named by a component of `boards`.
+    /// Deletes the elements board `id`'s import made, those on its parts or
+    /// on the board itself named by a component of `boards`, but for the
+    /// parts in `keep`; their `pcb_` parameters go in `removed`.
     fn drop_board_elements(
         &mut self,
         id: NodeId,
         boards: &[&crate::data::kicad::Board],
+        keep: &HashSet<String>,
+        removed: &mut Vec<String>,
     ) -> Result<(), ProjectError> {
         let references: HashSet<String> = boards
             .iter()
@@ -1125,61 +1128,223 @@ impl ProjectDefinition {
                     }
                     _ => false,
                 };
-                on && references.contains(element.name())
+                on && references.contains(element.name()) && !keep.contains(element.name())
             })
             .map(|(element, _)| element)
             .collect();
         for element in made {
+            removed.extend(self.part_parameters(element));
             self.elements.delete(element, &mut self.expressions)?;
             self.setups.forget(Switchable::Element(element));
         }
         Ok(())
     }
 
-    /// Makes the lumped elements of board `id`'s two-pad resistors,
-    /// inductors and capacitors, each on its part node; answers notes on
-    /// those it could not.
+    /// The `pcb_` parameters an element's values name.
+    fn part_parameters(&self, element: ElementId) -> Vec<String> {
+        use crate::data::element::Circuit;
+        let Some(Circuit::Rlc {
+            resistance,
+            inductance,
+            capacitance,
+            ..
+        }) = self.elements.get(element).map(|element| element.circuit())
+        else {
+            return Vec::new();
+        };
+        [resistance, inductance, capacitance]
+            .into_iter()
+            .flatten()
+            .filter_map(|field| self.own_parameter(field.source(&self.expressions), "pcb_"))
+            .collect()
+    }
+
+    /// The element of board `id`'s part `reference`: on its part node,
+    /// named by it.
+    fn part_element(&self, id: NodeId, reference: &str) -> Option<ElementId> {
+        let part = self.board_part(id, reference)?;
+        self.elements
+            .iter()
+            .find(|(_, element)| {
+                element.name() == reference && element.placing().parent == Some(NodeRef::Id(part))
+            })
+            .map(|(element, _)| element)
+    }
+
+    /// Gives board `id`'s two-pad resistors, inductors and capacitors their
+    /// elements, each on its part node: keeps the one there, its pads and
+    /// value now the file's, or makes it. With `choice`, the values are
+    /// `pcb_<reference>` parameters, or plain numbers, their parameters
+    /// then put in `removed`; without, a part there keeps what it has and a
+    /// new one follows the others. Answers notes on the parts it could not
+    /// give one.
     fn board_elements(
         &mut self,
         id: NodeId,
         board: &crate::data::kicad::Board,
+        choice: Option<bool>,
+        removed: &mut Vec<String>,
     ) -> Result<Vec<String>, ProjectError> {
-        use crate::data::element::{Circuit, Topology};
+        use crate::data::{
+            element::{Circuit, Topology},
+            field::FieldSet,
+        };
         let (found, mut notes) = board::components(board);
         let si = |quantity| self.units.si_factor(quantity);
         let (henry, farad) = (si(Quantity::Inductance), si(Quantity::Capacitance));
+        // Without a choice, new parts follow those with parameters.
+        let others = found.iter().any(|component| {
+            self.part_element(id, &component.reference)
+                .is_some_and(|element| !self.part_parameters(element).is_empty())
+        });
         for component in found {
             let Some(part) = self.board_part(id, &component.reference) else {
                 continue;
             };
-            if self
-                .elements
-                .iter()
-                .any(|(_, e)| e.name() == component.reference)
-            {
+            let reference = component.reference.clone();
+            let kept = self.part_element(id, &reference);
+            if kept.is_none() && self.elements.iter().any(|(_, e)| e.name() == reference) {
                 notes.push(format!(
-                    "{}: an element of that name exists, so it was left out",
-                    component.reference
+                    "{reference}: an element of that name exists, so it was left out"
                 ));
                 continue;
             }
-            let value = |v: f64| Some(v.to_string());
-            let (resistance, inductance, capacitance) = match component.kind {
-                'R' if component.value <= 0.0 => {
-                    notes.push(format!(
-                        "{} is 0 Ω: a 1 mΩ resistor joins its pads",
-                        component.reference
-                    ));
-                    (value(1e-3), None, None)
-                }
-                'R' => (value(component.value), None, None),
-                'L' => (None, value(component.value / henry), None),
-                _ => (None, None, value(component.value / farad)),
-            };
             if component.value <= 0.0 && component.kind != 'R' {
-                notes.push(format!("{} has no value: left out", component.reference));
+                notes.push(format!("{reference} has no value: left out"));
                 continue;
             }
+            // A 0 Ω resistor is a link, not a value to tune.
+            let link = component.kind == 'R' && component.value <= 0.0;
+            if link {
+                notes.push(format!(
+                    "{reference} is 0 Ω: a 1 mΩ resistor joins its pads"
+                ));
+            }
+            let (value, what) = match component.kind {
+                'R' if link => (1e-3, "resistance"),
+                'R' => (component.value, "resistance"),
+                'L' => (component.value / henry, "inductance"),
+                _ => (component.value / farad, "capacitance"),
+            };
+            let pick = |circuit: &Circuit<String>| -> Option<String> {
+                match (circuit, component.kind) {
+                    (
+                        Circuit::Rlc {
+                            resistance: Some(v),
+                            ..
+                        },
+                        'R',
+                    )
+                    | (
+                        Circuit::Rlc {
+                            inductance: Some(v),
+                            ..
+                        },
+                        'L',
+                    )
+                    | (
+                        Circuit::Rlc {
+                            capacitance: Some(v),
+                            ..
+                        },
+                        'C',
+                    ) => Some(v.clone()),
+                    _ => None,
+                }
+            };
+            let mut circuit = None;
+            if let Some(element) = kept {
+                let own = self
+                    .elements
+                    .get(element)
+                    .expect("found")
+                    .circuit()
+                    .clone()
+                    .map(&mut |_, field: ExprField| field.source(&self.expressions).to_owned());
+                if pick(&own).is_some() {
+                    circuit = Some(own);
+                } else {
+                    notes.push(format!(
+                        "{reference} is now a{} {what}: its element was made again",
+                        if component.kind == 'L' { "n" } else { "" }
+                    ));
+                    removed.extend(self.part_parameters(element));
+                    self.elements.delete(element, &mut self.expressions)?;
+                    self.setups.forget(Switchable::Element(element));
+                }
+            }
+            let kept = circuit.is_some().then_some(kept).flatten();
+            let source = circuit.as_ref().and_then(pick);
+            let text = tidy(value);
+            // The value's new source.
+            let source = match source.as_deref().map(str::trim) {
+                Some(source) => match self.own_parameter(source, "pcb_") {
+                    Some(parameter) if link || choice == Some(false) => {
+                        removed.push(parameter);
+                        text
+                    }
+                    Some(parameter) => {
+                        let description =
+                            format!("Board part {reference}: {what}, from the board file");
+                        self.board_parameter(&parameter, value, &description, &mut notes)?
+                    }
+                    None if source.parse::<Real>().is_ok() => {
+                        if choice == Some(true) && !link {
+                            let parameter =
+                                self.fresh_parameter(&format!("pcb_{}", slug(&reference)));
+                            let description =
+                                format!("Board part {reference}: {what}, from the board file");
+                            self.board_parameter(&parameter, value, &description, &mut notes)?
+                        } else {
+                            text
+                        }
+                    }
+                    None => {
+                        notes.push(format!(
+                            "{reference}'s {what} is an expression, so it kept it rather than the board's {text}"
+                        ));
+                        source.to_owned()
+                    }
+                },
+                None if !link && choice.unwrap_or(others) => {
+                    let parameter = self.fresh_parameter(&format!("pcb_{}", slug(&reference)));
+                    let description =
+                        format!("Board part {reference}: {what}, from the board file");
+                    self.board_parameter(&parameter, value, &description, &mut notes)?
+                }
+                None => text,
+            };
+            let circuit = match circuit {
+                Some(Circuit::Rlc {
+                    topology,
+                    resistance,
+                    inductance,
+                    capacitance,
+                }) => {
+                    let set = |kind: char, old: Option<String>| {
+                        if kind == component.kind {
+                            Some(source.clone())
+                        } else {
+                            old
+                        }
+                    };
+                    Circuit::Rlc {
+                        topology,
+                        resistance: set('R', resistance),
+                        inductance: set('L', inductance),
+                        capacitance: set('C', capacitance),
+                    }
+                }
+                _ => {
+                    let only = |kind: char| (kind == component.kind).then(|| source.clone());
+                    Circuit::Rlc {
+                        topology: Topology::Series,
+                        resistance: only('R'),
+                        inductance: only('L'),
+                        capacitance: only('C'),
+                    }
+                }
+            };
             let anchor = |at: &str| Point {
                 anchor: Some(Anchor {
                     node: NodeRef::Id(id),
@@ -1189,23 +1354,36 @@ impl ProjectDefinition {
                 y: None,
                 z: None,
             };
-            let input = ElementInput {
-                name: component.reference.clone(),
-                position: anchor(&component.pads[0]),
-                end: Some(anchor(&component.pads[1])),
-                circuit: Circuit::Rlc {
-                    topology: Topology::Series,
-                    resistance,
-                    inductance,
-                    capacitance,
-                },
-                placing: Placing {
-                    parent: Some(NodeRef::Id(part)),
-                    ..Placing::default()
-                },
-            };
-            self.elements
-                .create(input, self.domain.dimension(), &mut self.expressions)?;
+            match kept {
+                Some(element) => {
+                    let patch = ElementPatch {
+                        position: Some(anchor(&component.pads[0])),
+                        end: Some(Some(anchor(&component.pads[1]))),
+                        circuit: Some(circuit),
+                        ..ElementPatch::default()
+                    };
+                    self.elements.update(
+                        element,
+                        patch,
+                        self.domain.dimension(),
+                        &mut self.expressions,
+                    )?;
+                }
+                None => {
+                    let input = ElementInput {
+                        name: reference,
+                        position: anchor(&component.pads[0]),
+                        end: Some(anchor(&component.pads[1])),
+                        circuit,
+                        placing: Placing {
+                            parent: Some(NodeRef::Id(part)),
+                            ..Placing::default()
+                        },
+                    };
+                    self.elements
+                        .create(input, self.domain.dimension(), &mut self.expressions)?;
+                }
+            }
         }
         Ok(notes)
     }
@@ -1488,7 +1666,7 @@ impl ProjectDefinition {
                 .create(node, parent, self.domain.dimension(), &mut self.expressions)?;
         self.place(id, parent, index);
         self.board_children(id, &board, &dielectrics, copper, &stackup, &mut notes)?;
-        notes.extend(self.board_elements(id, &board)?);
+        notes.extend(self.board_elements(id, &board, Some(choice.parts), &mut removed)?);
         Ok(BoardImported { node: id, notes })
     }
 
@@ -1500,7 +1678,7 @@ impl ProjectDefinition {
 
     /// Replaces board node `id`'s file, keeping its children's settings by
     /// name: whether each is enabled, its tags, a layer's material and
-    /// thickness. Its parts' elements are made again.
+    /// thickness, and each part's element.
     fn reimport_board(
         &mut self,
         id: NodeId,
@@ -1545,15 +1723,25 @@ impl ProjectDefinition {
             self.stackup_parameters(&board, &stackup_before, choice, &mut notes, &mut removed)?;
         let boards: Vec<&crate::data::kicad::Board> =
             old.as_deref().into_iter().chain([&*board]).collect();
-        self.drop_board_elements(id, &boards)?;
+        let keep: HashSet<String> = board::components(&board)
+            .0
+            .into_iter()
+            .map(|component| component.reference)
+            .collect();
+        self.drop_board_elements(id, &boards, &keep, &mut removed)?;
         if let NodeKind::Board { source: own } =
             self.geometry.get_mut(id).expect("checked").kind_mut()
         {
             *own = source;
         }
         self.board_children(id, &board, &dielectrics, copper, &stackup, &mut notes)?;
+        notes.extend(self.board_elements(
+            id,
+            &board,
+            choice.map(|choice| choice.parts),
+            &mut removed,
+        )?);
         self.drop_board_parameters(removed, &mut notes)?;
-        notes.extend(self.board_elements(id, &board)?);
         Ok(BoardImported { node: id, notes })
     }
 
@@ -1620,7 +1808,7 @@ impl ProjectDefinition {
             &BTreeMap::new(),
             &mut notes,
         )?;
-        self.board_elements(id, &board)?;
+        self.board_elements(id, &board, None, &mut removed)?;
         Ok(())
     }
 
@@ -9444,6 +9632,180 @@ mod tests {
     }
 
     #[test]
+    fn board_part_values_are_parameters_and_reimports_keep_their_elements() {
+        use crate::data::{
+            element::{Circuit, ElementPatch, Topology},
+            field::FieldSet,
+        };
+
+        const SAMPLE: &str = include_str!("kicad/sample.kicad_pcb");
+        let mut project = Project::new(
+            "parts".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let choice = |parts| crate::data::board::BoardParameters {
+            parts,
+            ..Default::default()
+        };
+        let imported = project
+            .import_board(BoardImport {
+                name: "pcb".into(),
+                file_name: "sample.kicad_pcb".into(),
+                content: SAMPLE.into(),
+                parent: None,
+                copper: None,
+                parameters: choice(true),
+            })
+            .unwrap();
+        let board = imported.node;
+        let farad = project.definition.units.si_factor(Quantity::Capacitance);
+        let parameter = |project: &Project, name: &str| {
+            project.parameters().into_iter().find(|p| p.name == name)
+        };
+        let element = |project: &Project, name: &str| {
+            project
+                .definition
+                .elements
+                .iter()
+                .find(|(_, e)| e.name() == name)
+                .map(|(id, e)| {
+                    let circuit = e.circuit().clone().map(&mut |_, f: ExprField| {
+                        f.source(&project.definition.expressions).to_owned()
+                    });
+                    (id, circuit)
+                })
+        };
+        let rlc = |circuit: &Circuit<String>| match circuit {
+            Circuit::Rlc {
+                topology,
+                resistance,
+                inductance,
+                capacitance,
+            } => (
+                *topology,
+                resistance.clone(),
+                inductance.clone(),
+                capacitance.clone(),
+            ),
+            _ => panic!("an RLC"),
+        };
+        // C1's 10 pF in pcb_c1; R1, 0 Ω, a plain 1 mΩ.
+        let (c1, circuit) = element(&project, "C1").unwrap();
+        assert_eq!(rlc(&circuit).3.as_deref(), Some("pcb_c1"));
+        let value: Real = parameter(&project, "pcb_c1")
+            .unwrap()
+            .expression
+            .parse()
+            .unwrap();
+        assert!((value * farad - 10e-12).abs() < 1e-24);
+        assert_eq!(
+            rlc(&element(&project, "R1").unwrap().1).1.as_deref(),
+            Some("0.001")
+        );
+        assert!(parameter(&project, "pcb_r1").is_none());
+
+        // An ESR in parallel stays through a re-import, the element the
+        // same; the value follows the file.
+        project
+            .update_element(
+                c1,
+                ElementPatch {
+                    circuit: Some(Circuit::Rlc {
+                        topology: Topology::Parallel,
+                        resistance: Some("0.1".into()),
+                        inductance: None,
+                        capacitance: Some("pcb_c1".into()),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let reimport = |project: &mut Project, content: &str, parts: Option<bool>| {
+            project
+                .reimport_board(
+                    board,
+                    BoardReimport {
+                        file_name: "sample.kicad_pcb".into(),
+                        content: content.into(),
+                        parameters: parts.map(choice),
+                    },
+                )
+                .unwrap()
+                .notes
+        };
+        let changed = SAMPLE.replace("\"10pF\"", "\"22pF\"");
+        reimport(&mut project, &changed, None);
+        let (again, circuit) = element(&project, "C1").unwrap();
+        assert_eq!(again, c1);
+        assert_eq!(
+            rlc(&circuit),
+            (
+                Topology::Parallel,
+                Some("0.1".into()),
+                None,
+                Some("pcb_c1".into())
+            )
+        );
+        let value: Real = parameter(&project, "pcb_c1")
+            .unwrap()
+            .expression
+            .parse()
+            .unwrap();
+        assert!((value * farad - 22e-12).abs() < 1e-24);
+        assert!(project.update_model().is_valid());
+
+        // An expression of one's own stays, noted.
+        let id = parameter(&project, "pcb_c1").unwrap().id;
+        project
+            .update_parameter(
+                id,
+                ParameterUpdate {
+                    expression: Some("2 * 11".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let notes = reimport(&mut project, SAMPLE, None);
+        assert_eq!(parameter(&project, "pcb_c1").unwrap().expression, "2 * 11");
+        assert!(notes.iter().any(|n| n.contains("pcb_c1")), "{notes:?}");
+
+        // Without part values: a number, and the parameter gone.
+        reimport(&mut project, SAMPLE, Some(false));
+        let (again, circuit) = element(&project, "C1").unwrap();
+        assert_eq!(again, c1);
+        let value: Real = rlc(&circuit).3.unwrap().parse().unwrap();
+        assert!((value * farad - 10e-12).abs() < 1e-24);
+        assert!(parameter(&project, "pcb_c1").is_none());
+
+        // Now an inductor: made again; a value that doesn't read: gone.
+        let notes = reimport(
+            &mut project,
+            &SAMPLE.replace("\"10pF\"", "\"3nH\""),
+            Some(true),
+        );
+        assert!(notes.iter().any(|n| n.contains("made again")), "{notes:?}");
+        let (_, circuit) = element(&project, "C1").unwrap();
+        assert_eq!(rlc(&circuit).2.as_deref(), Some("pcb_c1"));
+        let notes = reimport(
+            &mut project,
+            &SAMPLE.replace("\"10pF\"", "\"TBD\""),
+            Some(true),
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("C1: value 'TBD' doesn't read as a capacitance")),
+            "{notes:?}"
+        );
+        assert!(element(&project, "C1").is_none());
+        assert!(parameter(&project, "pcb_c1").is_none());
+        assert!(project.update_model().is_valid());
+    }
+
+    #[test]
     fn boards_import_model_anchor_and_reimport() {
         use crate::data::board::{BoardImport, BoardReimport};
 
@@ -9479,6 +9841,7 @@ mod tests {
                     thickness: true,
                     copper: true,
                     dielectric: true,
+                    parts: false,
                 },
             })
             .unwrap();
@@ -9666,6 +10029,7 @@ mod tests {
                             thickness,
                             copper,
                             dielectric,
+                            parts: false,
                         }),
                     },
                 )

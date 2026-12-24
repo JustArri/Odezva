@@ -252,7 +252,7 @@
         /** The file's stackup, as an overview. */
         view: BoardView;
     } | null>(null);
-    let boardChoice = $state({ thickness: true, copper: true, dielectric: true });
+    let boardChoice = $state({ thickness: true, copper: true, dielectric: true, parts: true });
     let boardDialog = $state<HTMLDialogElement>();
 
     const importBoard = () =>
@@ -287,10 +287,27 @@
                 kind?.type === 'normal' && kind.epsilon_r.expression.trim().startsWith('pcb_er_')
             );
         });
+        // Its parts' elements, on the part nodes under its parts node.
+        const holders = new Set(
+            details.geometry
+                .filter((node) => node.parent === board.id && node.kind === 'board_parts')
+                .flatMap((parts) =>
+                    details.geometry.filter((node) => node.parent === parts.id).map((n) => n.id)
+                )
+        );
+        const parts = details.elements.some((element) => {
+            if (typeof element.parent !== 'number' || !holders.has(element.parent)) return false;
+            const circuit = element.circuit;
+            if (circuit.type !== 'rlc') return false;
+            return [circuit.resistance, circuit.inductance, circuit.capacitance].some((field) =>
+                field?.expression.trim().startsWith('pcb_')
+            );
+        });
         return {
             thickness: stackup.some((source) => source.startsWith('pcb_h_')),
             copper: stackup.some((source) => source.startsWith('pcb_t_')),
-            dielectric
+            dielectric,
+            parts
         };
     }
 
@@ -1940,9 +1957,17 @@
                                 <code class="text-muted text-xs">pcb_er_…, pcb_tand_…</code>
                             </span>
                         </label>
+                        <label class="flex items-start gap-2 text-sm">
+                            <input type="checkbox" bind:checked={boardChoice.parts} />
+                            <span>
+                                Part values
+                                <code class="text-muted text-xs">pcb_c1, pcb_l2, …</code>
+                            </span>
+                        </label>
                         <p class="text-muted text-xs">
                             A re-import sets those still holding a plain number to the file's new
-                            values and keeps those you made expressions of.
+                            values and keeps those you made expressions of. Each part keeps its
+                            element, with what you changed on it.
                         </p>
                         <div class="flex justify-end gap-2">
                             <button

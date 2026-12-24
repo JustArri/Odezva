@@ -1004,6 +1004,42 @@ fn area(points: &[Vertex]) -> f64 {
 /// A component's kind and value from its value text: `10k`, `4k7`,
 /// `2.2nH`, `100nF`, `0R`.
 pub fn component(footprint: &Footprint) -> Option<(char, f64)> {
+    let (number, unit) = si_value(&value_text(footprint))?;
+    let by_unit = match unit {
+        Some('F') => Some('C'),
+        Some('H') => Some('L'),
+        Some('R') | Some('Ω') => Some('R'),
+        _ => None,
+    };
+    let (by_device, by_reference) = kinds(footprint);
+    let kind = by_device.or(by_unit).or(by_reference)?;
+    Some((kind, number))
+}
+
+/// A part that is a resistor, inductor or capacitor by its `Sim.Device`
+/// or reference but whose value doesn't read: its kind and that value.
+pub fn unread_component(footprint: &Footprint) -> Option<(char, String)> {
+    if component(footprint).is_some() {
+        return None;
+    }
+    let (by_device, by_reference) = kinds(footprint);
+    Some((by_device.or(by_reference)?, value_text(footprint)))
+}
+
+/// A part's value as written: from Sim.Params (`r=10k`, `c=1p`), else
+/// its value field.
+fn value_text(footprint: &Footprint) -> String {
+    let params = footprint.sim_params.as_deref().and_then(|params| {
+        params.split_whitespace().find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            matches!(key.to_ascii_lowercase().as_str(), "r" | "c" | "l").then(|| value.to_owned())
+        })
+    });
+    params.unwrap_or_else(|| footprint.value.clone())
+}
+
+/// A part's kind by its `Sim.Device`, and by its reference.
+fn kinds(footprint: &Footprint) -> (Option<char>, Option<char>) {
     let kind_of = |text: &str| -> Option<char> {
         match text.trim().to_ascii_uppercase().as_str() {
             "R" | "RES" | "RESISTOR" => Some('R'),
@@ -1024,23 +1060,7 @@ pub fn component(footprint: &Footprint) -> Option<(char, f64)> {
         "L" | "FB" => Some('L'),
         _ => None,
     };
-    // The value: from Sim.Params (`r=10k`, `c=1p`), else the value field.
-    let params = footprint.sim_params.as_deref().and_then(|params| {
-        params.split_whitespace().find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            matches!(key.to_ascii_lowercase().as_str(), "r" | "c" | "l").then(|| value.to_owned())
-        })
-    });
-    let text = params.unwrap_or_else(|| footprint.value.clone());
-    let (number, unit) = si_value(&text)?;
-    let by_unit = match unit {
-        Some('F') => Some('C'),
-        Some('H') => Some('L'),
-        Some('R') | Some('Ω') => Some('R'),
-        _ => None,
-    };
-    let kind = by_device.or(by_unit).or(by_reference)?;
-    Some((kind, number))
+    (by_device, by_reference)
 }
 
 /// A value with an SI prefix, the prefix standing for the decimal point
