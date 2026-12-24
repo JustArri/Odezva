@@ -353,6 +353,15 @@ pub struct NextIds {
     pub masks: usize,
 }
 
+/// What switching a tag changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagChanges {
+    pub nodes: Vec<NodeId>,
+    pub elements: Vec<ElementId>,
+    pub excitations: Vec<ExcitationId>,
+    pub outputs: Vec<OutputId>,
+}
+
 fn is_zero(count: &usize) -> bool {
     *count == 0
 }
@@ -374,6 +383,17 @@ impl ProjectDefinition {
                     .push(id);
             }
         }
+        for load in self.loads() {
+            for tag in &load.tags {
+                let info = tags.entry(tag.clone()).or_insert_with(|| TagInfo::new(tag));
+                match load.entity {
+                    Switchable::Element(id) => info.elements.push(id),
+                    Switchable::Excitation(id) => info.excitations.push(id),
+                    Switchable::Output(id) => info.outputs.push(id),
+                    Switchable::Node(_) => {}
+                }
+            }
+        }
         tags.into_values().collect()
     }
 
@@ -382,21 +402,61 @@ impl ProjectDefinition {
         self.geometry.tagged(tag)
     }
 
-    fn set_tag_enabled(&mut self, tag: &str, enabled: bool) -> Result<Vec<NodeId>, ProjectError> {
+    fn set_tag_enabled(&mut self, tag: &str, enabled: bool) -> Result<TagChanges, ProjectError> {
         check_tag(tag)?;
         let carried = self.geometry.ids().into_iter().any(|id| {
             self.geometry
                 .get(id)
                 .is_some_and(|node| node.tags().iter().any(|own| own == tag))
         });
-        if !carried {
+        let loads: Vec<_> = self
+            .loads()
+            .into_iter()
+            .filter(|load| load.tags.iter().any(|own| own == tag))
+            .collect();
+        if !carried && loads.is_empty() {
             return Err(ProjectError::InvalidNode(format!(
-                "no node has the tag '{tag}'"
+                "nothing has the tag '{tag}'"
             )));
         }
-        let mut changed = self.geometry.set_enabled(tag, enabled);
-        changed.sort();
-        Ok(changed)
+        let mut changes = TagChanges {
+            nodes: self.geometry.set_enabled(tag, enabled),
+            ..TagChanges::default()
+        };
+        changes.nodes.sort();
+        for load in loads.into_iter().filter(|load| load.enabled != enabled) {
+            match load.entity {
+                Switchable::Element(id) => {
+                    self.elements
+                        .items
+                        .get_mut(id)
+                        .expect("listed")
+                        .placing_mut()
+                        .enabled = enabled;
+                    changes.elements.push(id);
+                }
+                Switchable::Excitation(id) => {
+                    self.excitations
+                        .items
+                        .get_mut(id)
+                        .expect("listed")
+                        .placing_mut()
+                        .enabled = enabled;
+                    changes.excitations.push(id);
+                }
+                Switchable::Output(id) => {
+                    self.outputs
+                        .items
+                        .get_mut(id)
+                        .expect("listed")
+                        .placing_mut()
+                        .enabled = enabled;
+                    changes.outputs.push(id);
+                }
+                Switchable::Node(_) => {}
+            }
+        }
+        Ok(changes)
     }
 
     /// The collections' counters as they stand.
@@ -2550,14 +2610,14 @@ impl Project {
             .collect()
     }
 
-    /// Enables or disables the nodes that carry `tag`, and leaves out or
-    /// keeps again the layer or net it names on boards; the nodes it
-    /// changed. What is in a node follows it, as ever.
+    /// Enables or disables the nodes, elements, excitations and outputs
+    /// that carry `tag`; what it changed. What is in a node follows it, as
+    /// ever.
     pub fn set_tag_enabled(
         &mut self,
         tag: &str,
         enabled: bool,
-    ) -> Result<Vec<NodeId>, ProjectError> {
+    ) -> Result<TagChanges, ProjectError> {
         self.atomically(|definition| definition.set_tag_enabled(tag, enabled))
     }
 
@@ -2983,6 +3043,9 @@ impl Project {
         if patch.placing.parent.is_some() {
             patch.placing.parent = Some(placing.parent);
         }
+        if patch.placing.tags.is_some() {
+            patch.placing.tags = Some(placing.tags);
+        }
         let changes = definition.elements.update(
             id,
             patch,
@@ -3161,6 +3224,9 @@ impl Project {
         if patch.placing.parent.is_some() {
             patch.placing.parent = Some(placing.parent);
         }
+        if patch.placing.tags.is_some() {
+            patch.placing.tags = Some(placing.tags);
+        }
         let changes = definition.excitations.update(
             id,
             patch,
@@ -3258,6 +3324,9 @@ impl Project {
         definition.check_placing(&mut placing, ends)?;
         if patch.placing.parent.is_some() {
             patch.placing.parent = Some(placing.parent);
+        }
+        if patch.placing.tags.is_some() {
+            patch.placing.tags = Some(placing.tags);
         }
         let changes = definition.outputs.update(
             id,
@@ -8364,7 +8433,11 @@ mod tests {
 
         // Disabling the tag disables the net's nodes.
         assert_eq!(
-            project.set_tag_enabled("net:GND", false).unwrap().len(),
+            project
+                .set_tag_enabled("net:GND", false)
+                .unwrap()
+                .nodes
+                .len(),
             ground.len()
         );
         assert!(!gnd(&project.update_model().clone()));
@@ -10164,18 +10237,24 @@ mod tests {
 
         // The nodes that carry it switch; what is in them follows.
         assert_eq!(
-            project.set_tag_enabled("shell", false).unwrap(),
+            project.set_tag_enabled("shell", false).unwrap().nodes,
             [group, last]
         );
         assert!(!project.node(group).unwrap().enabled);
         assert!(project.node(inside).unwrap().enabled);
-        assert!(project.set_tag_enabled("shell", false).unwrap().is_empty());
+        assert!(
+            project
+                .set_tag_enabled("shell", false)
+                .unwrap()
+                .nodes
+                .is_empty()
+        );
         let model = project.update_model().clone();
         let objects: Vec<NodeId> = model.geometry.iter().map(|object| object.id).collect();
         assert_eq!(objects, [first]);
         assert!(project.set_tag_enabled("nothing", true).is_err());
         assert_eq!(
-            project.set_tag_enabled("shell", true).unwrap(),
+            project.set_tag_enabled("shell", true).unwrap().nodes,
             [group, last]
         );
     }
@@ -10910,6 +10989,50 @@ mod tests {
         let json =
             serde_json::to_value(project.definition.elements.get(anchored).unwrap()).unwrap();
         assert!(json.get("enabled").is_none());
+
+        // A load's own tags list it, switch it, and leave it out of a setup.
+        let tag = |project: &mut Project, tags: Vec<String>| {
+            project.update_element(
+                anchored,
+                ElementPatch {
+                    placing: crate::data::anchors::PlacingPatch {
+                        tags: Some(tags),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+        };
+        tag(&mut project, vec!["probe".into(), "probe".into()]).unwrap();
+        assert_eq!(
+            project
+                .definition
+                .elements
+                .get(anchored)
+                .unwrap()
+                .placing()
+                .tags,
+            ["probe"]
+        );
+        let probe = project
+            .geometry_tags()
+            .into_iter()
+            .find(|info| info.tag == "probe")
+            .unwrap();
+        assert_eq!((probe.nodes.len(), probe.elements), (0, vec![anchored]));
+        let changed = project.set_tag_enabled("probe", false).unwrap();
+        assert_eq!((changed.nodes.len(), changed.elements), (0, vec![anchored]));
+        assert_eq!(project.update_model().elements.len(), 1);
+        project.set_tag_enabled("probe", true).unwrap();
+        let resolved = crate::data::model::resolve_disabled(
+            &project.definition,
+            &Disabled {
+                tags: vec!["probe".into()],
+                ..Disabled::default()
+            },
+        );
+        assert_eq!(resolved.elements, [anchored]);
+        assert!(tag(&mut project, vec![" padded".into()]).is_err());
 
         // Deleting a node: its loads only with its contents, and never one
         // anything else anchors to.

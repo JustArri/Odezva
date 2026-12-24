@@ -590,17 +590,31 @@ export const nodeChoices = (details: ProjectDetails) =>
         .map((node) => ({ id: node.id, path: nodePath(details, node.id), kind: node.kind }))
         .sort((a, b) => a.path.localeCompare(b.path));
 
-export type Load = { section: 'elements' | 'excitations' | 'outputs'; id: number; name: string };
+export type Load = {
+    section: 'elements' | 'excitations' | 'outputs';
+    id: number;
+    name: string;
+    tags: string[];
+    parent: number | null;
+};
 
 /** The elements, excitations and outputs in a node, for the tree. */
 export function loadsIn(details: ProjectDetails, node: number): Load[] {
     const of = (
         section: Load['section'],
-        list: { id: number; name: string; parent?: NodeRef | null }[]
+        list: { id: number; name: string; parent?: NodeRef | null; tags?: string[] }[]
     ) =>
         list
             .filter((entry) => entry.parent === node)
-            .map((entry): Load => ({ section, id: entry.id, name: entry.name }));
+            .map(
+                (entry): Load => ({
+                    section,
+                    id: entry.id,
+                    name: entry.name,
+                    tags: entry.tags ?? [],
+                    parent: node
+                })
+            );
     return [
         ...of('elements', details.elements),
         ...of('excitations', details.excitations),

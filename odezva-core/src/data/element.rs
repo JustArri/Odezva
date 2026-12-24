@@ -597,6 +597,10 @@ impl Element {
         &self.placing
     }
 
+    pub(crate) fn placing_mut(&mut self) -> &mut Placing {
+        &mut self.placing
+    }
+
     fn parts(&self) -> Parts<ExprField> {
         Parts {
             position: self.position.clone(),

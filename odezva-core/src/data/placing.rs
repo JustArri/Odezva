@@ -35,6 +35,8 @@ pub(crate) struct Load {
     pub parent: Option<NodeId>,
     /// Whether it is itself enabled.
     pub enabled: bool,
+    /// Its own tags.
+    pub tags: Vec<String>,
     /// The nodes its points anchor to.
     pub anchors: BTreeSet<NodeId>,
 }
@@ -153,6 +155,7 @@ impl ProjectDefinition {
                 label: format!("element '{}'", element.name()),
                 parent: element.placing().parent(),
                 enabled: element.placing().enabled,
+                tags: element.placing().tags.clone(),
                 anchors: anchored(spots),
             });
         }
@@ -163,6 +166,7 @@ impl ProjectDefinition {
                 label: format!("excitation '{}'", excitation.name()),
                 parent: excitation.placing().parent(),
                 enabled: excitation.placing().enabled,
+                tags: excitation.placing().tags.clone(),
                 anchors: anchored(kind.spots(dimension)),
             });
         }
@@ -173,6 +177,7 @@ impl ProjectDefinition {
                 label: format!("output '{}'", output.name()),
                 parent: output.placing().parent(),
                 enabled: output.placing().enabled,
+                tags: output.placing().tags.clone(),
                 anchors: anchored(kind.spots(dimension)),
             });
         }
@@ -252,6 +257,7 @@ impl ProjectDefinition {
             let id = self.geometry.resolve(parent)?;
             placing.parent = Some(NodeRef::Id(id));
         }
+        placing.tags = crate::data::node::check_tags(std::mem::take(&mut placing.tags))?;
         if !placing.gap {
             return Ok(());
         }

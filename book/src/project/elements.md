@@ -6,7 +6,7 @@ from a Touchstone file, or a netlist of many components (`elements` in
 projects and models). Elements hold no material and fill no volume.
 
 ```
-Element { name, position, end?, parent?, gap?, enabled?, circuit }
+Element { name, position, end?, parent?, gap?, enabled?, tags?, circuit }
 
 position: Point                 { z } in 1D, { x, z } in 2D, { x, y, z } in 3D
 end: Point                      2D: the other end of an edge in the plane;

@@ -39,6 +39,10 @@ pub struct Placing {
     /// disabled node is, while its settings stay.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Free strings to find and switch it by, as a node's; a node's tags
+    /// reach what sits in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl Default for Placing {
@@ -47,6 +51,7 @@ impl Default for Placing {
             parent: None,
             gap: false,
             enabled: true,
+            tags: Vec::new(),
         }
     }
 }
@@ -87,11 +92,12 @@ pub struct PlacingPatch {
     pub parent: Option<Option<NodeRef>>,
     pub gap: Option<bool>,
     pub enabled: Option<bool>,
+    pub tags: Option<Vec<String>>,
 }
 
 impl PlacingPatch {
     pub fn is_empty(&self) -> bool {
-        self.parent.is_none() && self.gap.is_none() && self.enabled.is_none()
+        self.parent.is_none() && self.gap.is_none() && self.enabled.is_none() && self.tags.is_none()
     }
 
     /// `placing` with the patch applied.
@@ -103,6 +109,7 @@ impl PlacingPatch {
             },
             gap: self.gap.unwrap_or(placing.gap),
             enabled: self.enabled.unwrap_or(placing.enabled),
+            tags: self.tags.clone().unwrap_or_else(|| placing.tags.clone()),
         }
     }
 }

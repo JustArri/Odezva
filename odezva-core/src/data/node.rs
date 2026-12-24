@@ -991,6 +991,13 @@ pub struct TagInfo {
     pub tag: String,
     /// The nodes that carry it themselves; what is in them has it too.
     pub nodes: Vec<NodeId>,
+    /// The elements, excitations and outputs that carry it themselves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<crate::data::element::ElementId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excitations: Vec<crate::data::excitation::ExcitationId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<crate::data::output::OutputId>,
 }
 
 impl TagInfo {
@@ -998,6 +1005,9 @@ impl TagInfo {
         Self {
             tag: tag.to_owned(),
             nodes: Vec::new(),
+            elements: Vec::new(),
+            excitations: Vec::new(),
+            outputs: Vec::new(),
         }
     }
 }

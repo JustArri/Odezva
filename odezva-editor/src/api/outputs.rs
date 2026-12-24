@@ -32,7 +32,7 @@ struct OutputPath {
     output_id: OutputId,
 }
 
-fn publish(
+pub(super) fn publish(
     state: &AppState,
     project_id: ProjectId,
     project: &Project,

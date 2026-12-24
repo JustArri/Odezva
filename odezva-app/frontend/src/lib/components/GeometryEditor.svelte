@@ -116,7 +116,7 @@
     import TextCell from './TextCell.svelte';
     import { setupsLeavingOut } from '$lib/leaveOut';
     import { tagsOf } from '$lib/tags.svelte';
-    import { isOfTag, parseTags } from '$lib/tags';
+    import { isLoadOfTag, isOfTag, parseTags } from '$lib/tags';
     import {
         conductorMaterial,
         conductorSummary,
@@ -375,7 +375,15 @@
             .flatMap(([section, list]) =>
                 list
                     .filter((entry) => entry.parent == null)
-                    .map((entry): Load => ({ section, id: entry.id, name: entry.name }))
+                    .map(
+                        (entry): Load => ({
+                            section,
+                            id: entry.id,
+                            name: entry.name,
+                            tags: entry.tags ?? [],
+                            parent: null
+                        })
+                    )
             )
     );
     /** The nodes that hold a load the filters let through, and what holds them. */
@@ -1266,7 +1274,13 @@
         class={[
             'group mx-2 flex cursor-pointer items-center gap-2 rounded-md py-1 pr-2.5 transition-colors',
             chosen ? 'tree-selected' : isPicked ? 'tree-picked' : 'hover:bg-row',
-            draggedLoad?.section === entry.section && draggedLoad.id === entry.id && 'opacity-40'
+            ((draggedLoad?.section === entry.section && draggedLoad.id === entry.id) ||
+                (shown != null &&
+                    !isLoadOfTag(details, shown, entry.section, {
+                        id: entry.id,
+                        parent: entry.parent
+                    }))) &&
+                'opacity-40'
         ]}
         style:padding-left="{0.625 + depth + (depth ? 0.5 : 0)}rem"
         title="{loadLabels[entry.section]} {entry.name}"
@@ -1276,6 +1290,7 @@
         <span class={['min-w-0 truncate', !enabled && 'text-muted line-through']}>
             {entry.name}
         </span>
+        {@render tagChips(entry.tags)}
         <span class="ml-auto flex shrink-0 items-center">
             <button
                 type="button"
@@ -2084,6 +2099,30 @@
                     <OutputsEditor {store} part="form" id={target.id} />
                 {/if}
             {/key}
+            {@const info = loadLists[target.section].find((entry) => entry.id === target.id)!}
+            <div class="grid max-w-2xl gap-1 px-5 pb-5">
+                <span class="label flex items-center gap-1">
+                    Tags
+                    <Help title="Tags">
+                        <p>
+                            Tags group nodes, elements, excitations and outputs across the tree; a
+                            node's tags cover what sits in it.
+                        </p>
+                        <p>Separate them with commas.</p>
+                    </Help>
+                </span>
+                <TextCell
+                    boxed
+                    label="Tags"
+                    placeholder="none"
+                    value={(info.tags ?? []).join(', ')}
+                    commit={(text) =>
+                        attempt(() =>
+                            edits[target.section].update(store, target.id, {
+                                tags: parseTags(text)
+                            })
+                        )} />
+            </div>
         {:else if object}
             {@const target = object}
             {@const local = shapeBounds(target)}

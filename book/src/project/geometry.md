@@ -287,23 +287,28 @@ gathers them in one place: `["radome"]`, `["feed", "metal"]`.
 - A tag is free text: 1 to 64 characters, no space at either end and no
   control characters; a node lists each once. Nothing declares a tag: it
   exists while some node carries it. `tags` in a patch replaces them all.
-- A tag on a group or boolean covers what is in it.
+- A tag on a group or boolean covers what is in it, and a node's tags
+  cover the elements, excitations and outputs that sit in it.
+- Elements, excitations and outputs take `tags` of their own too, with
+  the same rules.
 - A [board](#kicad-boards)'s import tags its layer nodes with `layer:`
   and the layer's name (`layer:F.Cu`, `layer:dielectric 1`), and its
   net nodes with `net:` and the net's (`net:GND`, `net:/RF`), so one
   tag reaches a net on every layer and in the vias.
-- `GET …/geometry/tags` lists each tag with the nodes that carry it;
+- `GET …/geometry/tags` lists each tag with the nodes that carry it, and
+  the `elements`, `excitations` and `outputs` that do;
   `GET …/geometry?tag=radome` lists the nodes of a tag and what is in
   them.
 - `POST …/geometry/tags/enabled` with `{ "tag": "radome", "enabled":
-  false }` disables the nodes that carry it, and what is in them
-  follows. It answers the nodes it changed.
+  false }` disables the nodes, elements, excitations and outputs that
+  carry it, and what is in a node follows. It answers what it changed:
+  `{ nodes, elements, excitations, outputs }`.
 - A [setup](setups.md#leaving-entities-out) leaves a tag out of its model
   alone with `disabled: { tags: ["radome"] }`.
 
-In the GUI, a node's **Tags** field takes them separated by commas, and
-the tree shows them beside its name. The **Tag** picker above the tree
-dims every node but those of a tag, with **Enable** and **Disable** for
+In the GUI, a node's or load's **Tags** field takes them separated by
+commas, and the tree shows them beside its name. The **Tag** picker above
+the tree dims every row but those of a tag, with **Enable** and **Disable** for
 them, each one undoable step.
 
 ## Booleans

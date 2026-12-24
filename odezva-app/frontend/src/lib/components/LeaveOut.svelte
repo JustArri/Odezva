@@ -10,7 +10,8 @@
         leftOutSummary,
         withLeftOut,
         withTagLeftOut,
-        type LeftOutKind
+        type LeftOutKind,
+        loadLeftOutBy
     } from '$lib/leaveOut';
     import { tagsOf } from '$lib/tags.svelte';
 
@@ -60,7 +61,7 @@
     <label class="flex items-center gap-2 text-sm" class:text-muted={implied}>
         <input
             type="checkbox"
-            disabled={implied === 'with its group' || implied?.startsWith('with ')}
+            disabled={implied?.startsWith('with ')}
             checked={isLeftOut(setup.disabled, kind, id) || (implied?.startsWith('with ') ?? false)}
             onchange={(event) => toggle(kind, id, event.currentTarget.checked)} />
         <span class="truncate">{label}</span>
@@ -146,7 +147,14 @@
                 <span class="label">{list.title}</span>
                 <ul class="grid gap-1">
                     {#each list.items as item (item.id)}
-                        <li>{@render box(list.kind, item.id, item.name, null)}</li>
+                        <li>
+                            {@render box(
+                                list.kind,
+                                item.id,
+                                item.name,
+                                loadLeftOutBy(details, setup.disabled, item)
+                            )}
+                        </li>
                     {/each}
                 </ul>
             </div>

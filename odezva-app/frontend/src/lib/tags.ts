@@ -3,7 +3,7 @@
 import type { ProjectDetails, TagInfo } from '$lib/generated/editor/models';
 import { isInside } from '$lib/tree';
 
-/** Every tag, in order, with the nodes that carry it. */
+/** Every tag, in order, with the nodes, elements, excitations and outputs that carry it. */
 export function tagsFrom(details: ProjectDetails): TagInfo[] {
     const tags = new Map<string, TagInfo>();
     const entry = (tag: string) => {
@@ -13,6 +13,14 @@ export function tagsFrom(details: ProjectDetails): TagInfo[] {
     };
     for (const node of details.geometry)
         for (const tag of node.tags ?? []) entry(tag).nodes.push(node.id);
+    for (const section of ['elements', 'excitations', 'outputs'] as const) {
+        for (const load of details[section]) {
+            for (const tag of load.tags ?? []) {
+                const info = entry(tag);
+                (info[section] ??= []).push(load.id);
+            }
+        }
+    }
     return [...tags.values()].sort((a, b) => (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
 }
 
@@ -29,6 +37,20 @@ export function tagOver(details: ProjectDetails, id: number, tags: string[]): st
 /** Whether node `id` is of `info`'s tag: it or a node it is in carries it. */
 export const isOfTag = (details: ProjectDetails, info: TagInfo, id: number) =>
     info.nodes.some((holder) => within(details, id, holder));
+
+/**
+ * Whether a load is of `info`'s tag: it carries it, or the node it sits in
+ * is of the tag.
+ */
+export function isLoadOfTag(
+    details: ProjectDetails,
+    info: TagInfo,
+    section: 'elements' | 'excitations' | 'outputs',
+    load: { id: number; parent?: unknown }
+) {
+    if (info[section]?.includes(load.id)) return true;
+    return typeof load.parent === 'number' && isOfTag(details, info, load.parent);
+}
 
 /** Whether node `id` is `holder` or inside it; `isInside` starts from a group. */
 function within(details: ProjectDetails, id: number, holder: number) {

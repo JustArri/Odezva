@@ -3126,11 +3126,15 @@ pub(crate) fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabl
             })
             .collect(),
     );
-    // What sits in a left-out node goes with it.
+    // What sits in a left-out node goes with it, and a load goes with a
+    // tag of its own.
     let inside: Vec<Switchable> = definition
         .loads()
         .into_iter()
-        .filter(|load| load.parent.is_some_and(|parent| geometry.contains(&parent)))
+        .filter(|load| {
+            load.parent.is_some_and(|parent| geometry.contains(&parent))
+                || load.tags.iter().any(|tag| disabled.tags.contains(tag))
+        })
         .map(|load| load.entity)
         .collect();
     fn with<T: Copy>(
