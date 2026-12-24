@@ -5,7 +5,7 @@
 use crate::{
     data::{
         anchors::Feature,
-        field::ExprField,
+        field::{ExprField, ExprInfo, FieldSet, field_values_at},
         node::NodeKind,
         object::{Shape, Stretch, Vertex},
     },
@@ -148,6 +148,28 @@ fn sampled_list(
         }
     }
     points
+}
+
+/// The shape or profile of a node kind with its stretches sampled, in
+/// project units, values only (no expressions), for clients to draw; `None`
+/// without stretches.
+pub fn sampled_info(
+    kind: &NodeKind<ExprField>,
+    engine: &Engine,
+    copy: CopyIndex,
+) -> Option<Shape<ExprInfo>> {
+    let stored = match kind {
+        NodeKind::Object { shape, .. } => shape,
+        NodeKind::Sheet { profile, .. } => profile,
+        _ => return None,
+    };
+    layout(stored)?;
+    let values = field_values_at(stored, engine, |_| 1.0, copy);
+    let shape = sampled(stored, values, engine, 1.0, copy);
+    Some(shape.map(&mut |_, value| ExprInfo {
+        expression: String::new(),
+        value,
+    }))
 }
 
 /// `shape` with each stretch as many copies of its entry, without its

@@ -9660,6 +9660,17 @@ mod tests {
         assert!((xz[4][0] + r).abs() < 1e-12 && xz[4][1].abs() < 1e-12);
         assert!(points.iter().all(|v| v.u.is_none()));
 
+        // Clients get the samples to draw, in project units.
+        let info = project.node(half).unwrap();
+        let Some(Shape::Polygon { points, .. }) = info.sampled else {
+            panic!("sampled: {:?}", info.sampled);
+        };
+        assert_eq!(points.len(), 6);
+        assert_eq!(
+            points[0].x.as_ref().unwrap().value,
+            ExpressionValue::Value { value: 2.0 }
+        );
+
         // Features count entries: the arc's corner and its end, the sides
         // between entries, none inside the arc.
         let anchors = project.anchor_points(half).unwrap();

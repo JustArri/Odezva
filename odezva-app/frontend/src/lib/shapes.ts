@@ -219,7 +219,10 @@ const OPTIONAL = new Set([
     'chamfer',
     'taper',
     'through',
-    'inner_end_radius'
+    'inner_end_radius',
+    // A stretch's range: 0 to 1 when absent.
+    'from',
+    'to'
 ]);
 
 const fmt = (value: number) => String(Number(value.toPrecision(6)));

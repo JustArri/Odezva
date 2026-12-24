@@ -982,6 +982,10 @@ pub struct NodeInfo {
     /// Its place among its siblings, from 0; where objects overlap, the
     /// later in the tree wins.
     pub index: usize,
+    /// Its shape or profile with each stretch as its points, values only,
+    /// to draw; only when it has stretches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled: Option<Shape<ExprInfo>>,
 }
 
 /// A tag of the geometry, and what has it.
@@ -1029,6 +1033,9 @@ pub struct NodeCopy {
     #[serde(flatten)]
     pub kind: NodeKind<ExprInfo>,
     pub transform: Transform<ExprInfo>,
+    /// As [`NodeInfo::sampled`], for this copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled: Option<Shape<ExprInfo>>,
 }
 
 /// An array whose cells have states: each copy's state.
@@ -1586,6 +1593,11 @@ impl Nodes {
             transform: field_infos(&node.transform, engine),
             parent: node.parent,
             index,
+            sampled: crate::data::stretches::sampled_info(
+                &node.kind,
+                engine,
+                crate::expressions::CopyIndex::ZERO,
+            ),
         })
     }
 
@@ -1717,6 +1729,11 @@ impl Nodes {
                         index,
                         kind: field_infos_at(&node.kind, engine, binding.copy),
                         transform: field_infos_at(&node.transform, engine, binding.copy),
+                        sampled: crate::data::stretches::sampled_info(
+                            &node.kind,
+                            engine,
+                            binding.copy,
+                        ),
                     })
                     .collect(),
             });

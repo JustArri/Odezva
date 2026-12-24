@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { drawn } from '$lib/stretches';
     import Icon from '@iconify/svelte';
     import { nodeBox } from '$lib/nodeBounds';
     import boxIcon from '@iconify-icons/lucide/box';
@@ -644,9 +645,14 @@
         collapsed = next;
     }
 
+    /** The details with stretches sampled, for sizes. */
+    const sampled = $derived(drawn(details));
+
     function bounds(target: ObjectInfo): string {
-        if (flat) return shapeSummary(details, target, unit);
-        if (space) return solidSummary(details, target, unit);
+        const shown = (sampled.geometry.find((node) => node.id === target.id) ??
+            target) as ObjectInfo;
+        if (flat) return shapeSummary(sampled, shown, unit);
+        if (space) return solidSummary(sampled, shown, unit);
         const span = objectSpans(details).find((entry) => entry.id === target.id);
         if (!span) return target.enabled ? 'invalid bounds' : 'off';
         return `${formatNumber(span.start)} … ${formatNumber(span.end)} ${unit}`;

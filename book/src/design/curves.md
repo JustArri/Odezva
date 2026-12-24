@@ -1,6 +1,6 @@
 # Curves in point lists
 
-*Proposal, 2026-12-24; phase 1 built.* Item 3 of the [geometry review](geometry-review.md),
+*Proposal, 2026-12-24; phases 1 and 2 built.* Item 3 of the [geometry review](geometry-review.md),
 and the decision of 2026-12-24 that a curve lives inside a point list
 rather than as a node of its own.
 
@@ -70,7 +70,9 @@ copy indices set. Nothing else changes for solvers: they see points.
    sampling in the model, the checks, the anchors; tests; the book's
    point-list section.
 2. GUI: a point list's row shows a stretch as its formulas and range,
-   with *Add stretch*; the canvas and 3D view draw the samples.
+   with *Stretch in $u* in its menu; the canvas and 3D view draw the
+   samples, which the editor sends as a node's `sampled` shape, since
+   only it evaluates expressions.
 3. Tables as parameters, `interp` and `spline`.
 
 ## Decided
