@@ -1,0 +1,276 @@
+# An HF PCB editor
+
+*Proposal, accepted 2026-12-24.* Asked on 2026-12-23: a geometry editor for the
+RF part of a board, meaning its transmission lines, its parts on
+footprints and its copper fills. You simulate it here and export it to
+KiCad as a component. Another group lays out boards in KiCad with
+antennas on them ([KiCad boards](geometry-tree.md#kicad-boards)). This
+is the other direction: design the RF block where it is simulated, then
+hand it to the board.
+
+## The pain
+
+Today an RF block is drawn either in KiCad or here by hand.
+
+- **In KiCad**: you draw it, save, import it here, run, change it in
+  KiCad, and re-import. KiCad doesn't know εr or line impedance beyond
+  its calculator, and every change is a round trip. Sweeps and the
+  optimizer can tune only what the import made a parameter: thicknesses
+  and εr, not a line's width or a stub's length.
+- **Here, by hand**: sheets with `path` and `polygon` profiles, one
+  `at` per copper layer typed again on every sheet, a box per
+  dielectric, and rods for vias. The geometry is parametric and
+  sweepable, but nothing knows it is a board. There are no layers,
+  nets, clearances, footprints or export. A ground pour around a line
+  means drawing its clearance by hand.
+
+## How others do it
+
+- **CST** has no planar drawing in its 3D modeler. Its Design Studio
+  has microstrip and stripline *blocks* (line, bend, taper, tee, stubs,
+  couplers, via), sized each on its own. They all refer to one
+  *Microstrip Reference Block* that holds the substrate. An *Assembly*
+  view builds the 3D model from them. The EDA import reads finished
+  layouts. Export back is Gerber, DXF or GDSII of cross-sections, with
+  no nets and no footprint.
+- **ADS and AWR** drive the layout from the schematic. Each model (MLIN,
+  MTEE, MCURVE) draws its own artwork. AWR's *Snap Together* keeps
+  elements joined when a size changes and marks a face left open. One
+  substrate object holds the stackup. Export is artwork: Gerber,
+  ODB++, GDSII.
+- **HFSS 3D Layout and Sonnet** draw polygons on metal levels over a
+  stackup, with ports on trace edges and via fence tools.
+- **KiCad** has a line calculator (microstrip, grounded CPW, stripline),
+  arc tracks, and the RF-tools plugin. The plugin rounds tracks, makes
+  tapers and via fences, and draws a trace clearance as a pour keepout.
+  Its footprint wizards draw RF shapes as footprints.
+- **Qucs-RFlayout** turns a microstrip schematic into a `.kicad_mod`.
+  It is the only tool found that gives a footprint, and it handles
+  microstrip only.
+
+What is worth taking: **one stackup** that everything refers to by
+layer; **widths from impedance**; **connected ends**, so moving a part
+drags its lines; **fences and clearances generated** from a line's path;
+and **a footprint out**. What is not worth taking: a library of element
+kinds, one per shape. Here the geometry tree already has parametric
+traces, polygons, arcs, anchors and arrays, and adding MLIN-like kinds
+would be a second way to draw a line.
+
+## A board you draw
+
+An authored board is a **board node without a file**. It has the same
+tree as an imported board: layers top down, nets in the copper layers,
+vias, and parts. Here you make the children, and they hold what you
+draw.
+
+```
+board "lna match"                    no source: drawn here
+├── F.Cu          board_layer { material, thickness }
+│   ├── RF_IN     board_net
+│   │   ├── feed      copper { shape: path, width: "microstrip_w(50, pcb_h, pcb_er)" }
+│   │   └── stub      copper { shape: path }
+│   └── GND       board_net
+│       └── pour      zone { outline, clearance: "0.3", connect: "solid" }
+├── core          board_layer { material: "FR4", thickness: "pcb_h" }
+├── B.Cu          board_layer { … }
+│   └── GND       board_net
+│       └── plane     zone { outline: board }
+├── vias          board_vias
+│   └── GND       board_net
+│       ├── v1        via { at, drill: "0.3", from: "F.Cu", to: "B.Cu" }
+│       └── fence     via_fence { along: "feed", pitch: "1", offset: "1.2" }
+└── parts         board_parts
+    └── C1        board_part { footprint: "0402", pads: { 1: RF_IN, 2: RF_OUT } }
+                  element C1 on it, as on an imported board
+```
+
+- **The board node** gives the outline (a polygon, or a box), the place
+  in the project (its transform) and nothing else. Without `source`,
+  its children are yours: added, renamed, moved, deleted.
+- **Layers** are the stackup, the one place heights come from. A layer
+  is copper or dielectric, with its material and thickness as
+  expressions. Bottom copper sits at z = 0, as on an imported board. A
+  dielectric is the outline extruded through its thickness. Nothing
+  drawn on a layer gives a height: `at` comes from the layer.
+- **Nets** group copper by net on a layer. The net is what clearances,
+  connections and the export go by, and it carries the `net:` tag as on
+  an imported board.
+- **`copper`** is one piece of drawn copper, with any plane shape the
+  tree has: `path` (a trace of `width`, round or flat ends, arcs by
+  `through`), `polygon` (holes, rounded and cut corners), `circle` and
+  `box`. It is a sheet on its layer, or a solid of the layer's
+  thickness when the board says so, like an imported board's copper.
+  Every point takes an anchor, so a trace starts at a pad (`C1.1`) or
+  at another trace's end (`feed.end`) and follows it. A stub is a
+  path, a taper is a polygon, and a tee is two paths meeting, so no
+  kinds of their own.
+- **`zone`** is a fill: its outline (or `board`, the whole outline),
+  filled by our rules, so the simulation sees the copper that will be
+  built:
+  - `clearance` from the copper of every other net on its layer, with
+    the clearance's corners round as KiCad makes them;
+  - `connect`: `solid` joins its own net's copper, `thermal` joins it by
+    spokes (`spoke_width`, `thermal_gap`), and `none` keeps it clear;
+  - `min_width`: slivers thinner than this are dropped, as KiCad drops
+    them;
+  - hatched fills later, with a use.
+- **`via`** is a plated hole from one copper layer to another: a rod,
+  with the pads at its ends as copper on those layers. **`via_fence`**
+  places vias along a `copper` path: rows at `offset` on each side (or
+  one side), every `pitch`, from end to end, keeping `clearance` from
+  other nets' copper. It is an array that follows the line when the
+  line changes.
+- **Parts** are footprints with their pads. A footprint comes from:
+  - a built-in chip size (`0201`, `0402`, `0603`, `0805`, `1206`) with
+    pads to IPC-7351 nominal;
+  - a `.kicad_mod` file read into the project, like a part model's file;
+  - a `board_part`'s `pads` maps its pad numbers to nets, and it gets
+    its element as an imported board's part does: R, L or C by value, a
+    maker's Touchstone file by part number, a diode or a multiport
+    block, the same [RF parts](board-rf-parts.md) path.
+
+### Widths from impedance
+
+Expression functions give a line's width for an impedance, and its
+impedance for a width. They are closed-form, as KiCad's calculator is:
+
+| Function | Line |
+|---|---|
+| `microstrip_w(z0, h, er, t?)`, `microstrip_z(w, h, er, t?)` | Hammerstad–Jensen, with thickness |
+| `cpwg_w(z0, gap, h, er, t?)`, `cpwg_z(…)` | grounded coplanar waveguide, by conformal mapping |
+| `stripline_w(z0, b, er, t?)`, `stripline_z(…)` | centered stripline, Cohn |
+| `eps_eff_microstrip(w, h, er)` | for lengths in degrees: `lambda_g = c0 / (f √εeff)` |
+
+They are functions like any others, so a width can follow `pcb_h` while
+a sweep or the optimizer changes the substrate. The run then says what
+the line really is. In the GUI a width field gets a **From impedance…**
+helper that writes the expression from the layer below.
+
+### Ports on a drawn board
+
+Ports and elements anchor as they do on any board. A discrete port goes
+from a trace's end (`feed.start`) down to the ground layer under it
+(`feed.start@B.Cu`). A waveguide port goes on the board's edge across a
+line, sized from the line's width and the substrate. Nothing new is
+needed beyond anchors on `copper` ends and pads.
+
+## Drawing it
+
+**A layout view** joins the geometry page's 3D view. It is a top-down 2D
+canvas of one board, in the GUI.
+
+- The current layer is drawn on top, the others dimmed; layers are shown
+  or hidden by their tree nodes.
+- **Tools**: trace (click points, double-click to end, its width from the
+  layer's default or an impedance), polygon, zone, via, via fence, and
+  place a part.
+- **Snapping** to the grid, to pad centers and to trace ends. Snapping
+  to one writes an **anchor**, not coordinates, so the connection holds
+  when the part moves. An end that lies on copper of its net without an
+  anchor, or a trace end touching nothing, is flagged, as AWR marks an
+  open face.
+- **Dragging** a point edits its expression only when the expression is a
+  plain number. A point given by a formula or an anchor shows its value
+  and is edited in the form, as everywhere else.
+- **Clearances** are drawn while editing, from the zone's rules.
+- The 3D view and the tree stay as they are. The layout view is one more
+  way to see the same nodes, and an agent does all of it through the
+  API.
+
+## Out to KiCad
+
+```
+GET /api/projects/{id}/geometry/{board}/kicad-footprint
+→ "lna_match.kicad_mod"
+```
+
+The board becomes one footprint, with each net's copper as pads:
+
+- **Each net's copper on an outer layer is one custom pad** (`smd`,
+  `custom` shape, `clearance outline`) holding its pieces, fills
+  included, as polygon primitives. The pad is numbered by the net's
+  name. KiCad links a pad to a net and keeps clearance from it; copper
+  drawn in a footprint as plain graphics has no net and no clearance,
+  and would short unseen.
+- **Vias are `thru_hole` pads** numbered with their net, so a GND fence
+  is part of the GND pad's net.
+- **Parts are not in the footprint.** Each part is a footprint of its
+  own on the board, and the export lists them, reference, footprint,
+  value and position, so they can be placed in KiCad. A footprint
+  holding other footprints doesn't exist in KiCad.
+- **Keepouts** around the block's outline stop the board's own pours
+  from flooding it, unless a zone of ours reaches the outline: that net
+  meets the board's pour through its pad.
+- The footprint is `board_only` and left out of the BOM.
+- The zone is exported as it was filled here, a fixed shape, not as a
+  KiCad zone. KiCad's footprints hold no copper zones, and what was
+  simulated is what is built.
+- **Inner layers** (stripline) don't fit a footprint's `smd` pads. The
+  first export takes outer layers only and refuses a board with copper
+  inside, saying so. Inner copper comes later, as a `.kicad_pcb` snippet
+  or KiCad's per-layer padstacks, once tried in KiCad.
+
+A drawn board's names (nets, references) match the pad numbers and
+parts in the export, so a board that places the footprint and is
+imported back here sees the same nets.
+
+## Where it can mislead
+
+- **The formulas are approximate**: about 1% for microstrip in their
+  range, worse for thick copper, narrow gaps or high εr. They set a
+  starting width, and the run is the answer.
+- **Our fill and KiCad's differ**: KiCad would refill a zone with its own
+  rules. Exporting our fill as pad copper avoids this, but a board whose
+  rules then change in KiCad no longer matches.
+- **A footprint's pad is one net.** A block that joins two nets, such as
+  a ground split, needs `net_tie_pad_groups` in the export. It is given
+  when two nets of the board touch.
+
+## Phases
+
+1. **Drawn boards**: a board without a source; layers, nets, `copper`,
+   `via` and parts with built-in chip footprints, anchors on ends and
+   pads, the impedance functions. API and tree forms. Tests: a drawn
+   microstrip line matched to a port, its S11 low and its impedance by
+   TDR near `microstrip_z`; a drawn board and the same board written as
+   a `.kicad_pcb` and imported give the same model.
+2. **Zones and fences**: fills with clearance, thermal spokes and
+   `min_width`; `via_fence`. Tests: a grounded CPW drawn with a zone and
+   a fence, against `cpwg_z`; a thermal connection's spokes.
+3. **The layout view** in the GUI: layers, tools, snapping to anchors,
+   open ends flagged.
+4. **Footprints from files**: `.kicad_mod` read into the project, its
+   pads anchored, mapped to nets.
+5. **The KiCad export**: custom pads per net, vias as pads, keepouts,
+   the parts list. Tried end to end: a matching network drawn here,
+   exported, placed on a KiCad board, imported back and run, its S
+   against the drawn board's.
+
+## Not proposed
+
+- **A library of element kinds** (MLIN, MTEE, MCURVE). Paths, polygons
+  and anchors draw them all, and expressions give their sizes.
+- **Schematic-driven layout**: there is no schematic here, and a
+  netlist [circuit](circuits.md) is an element's inside, not a layout.
+- **Gerber, ODB++ or GDSII export**: KiCad is the target, and it writes
+  them.
+- **Drawing on an imported board**: an antenna drawn onto a real board,
+  in context. The imported children are read-only, and the drawn copper
+  would be in both places once the board took the footprint. Revisit
+  with a use, as drawn nodes on an imported board that the export
+  leaves out once KiCad has them.
+- **Autorouting and DRC**: the export's pads keep KiCad's DRC working
+  on the board.
+
+## Decided
+
+Accepted as written on 2026-12-24:
+
+1. **A board without a file** is the drawn board, one node kind for
+   both, not a node kind of its own.
+2. **No element kinds**: lines and stubs are drawn as paths and
+   polygons, sized by expressions and the impedance functions.
+3. **The layout view** is a 2D canvas beside the 3D view, not drawing in
+   the 3D view.
+4. **The export is custom pads per net** with the fill fixed, outer
+   layers first.

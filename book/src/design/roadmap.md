@@ -407,6 +407,10 @@ Left from the [conversion results](conversion.md):
   choose from, and copper areas with KiCad's fill modes, simulated here
   and exported to KiCad as a component. Open: whether it makes a PCB
   node of its own, drawn in a 3D editor built into the GUI.
+  Accepted 2026-12-24 ([proposal](hf-pcb-editor.md)): a board node
+  without a file, its layers, nets, copper, zones, vias and parts drawn
+  here, widths from impedance functions, a 2D layout view, and a
+  `.kicad_mod` of custom pads per net.
 - **GPU acceleration** for 2D and 3D: done. Proposed as one solver program per
   kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
   ([design](acceleration.md)); `fdtd_2d_gpu` is built
