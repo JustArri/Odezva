@@ -35,7 +35,7 @@ use crate::{
             DRIVE_AMPLITUDE, DRIVE_DELAY, DRIVE_PHASE, Disabled, Drive, SetupId, SolverSetup,
             Switchable,
         },
-        shapes::{Outline, ShapeError, constant_shape},
+        shapes::{Outline, ShapeError, Solid, constant_shape},
         signal::{SignalId, SignalKind, Signals},
         touchstone_block::BlockFit,
         transform::{Affine, constant_transform},
@@ -826,6 +826,9 @@ pub enum IssueCode {
     /// A warning: a shell whose wall is as thick as its child, which it
     /// fills whole.
     ThickWall,
+    /// A warning: a tube whose line comes back within twice its radius of
+    /// itself, so that its parts overlap.
+    TubeCrossing,
     /// A point that cannot be placed: its anchor names a feature the shape
     /// does not have, a transform turns a box or a port's face off the
     /// axes, or a gap's faces do not face each other.
@@ -1418,6 +1421,20 @@ impl Model {
                     continue;
                 }
                 match Outline::new(&shape, dimension) {
+                    Ok(Outline::Solid {
+                        solid: Solid::Tube(tube),
+                        ..
+                    }) if tube.line.crosses_itself(tube.radius) => {
+                        geometry_warnings.push(ModelIssue {
+                            target,
+                            field: Some("radius".into()),
+                            code: IssueCode::TubeCrossing,
+                            message: format!(
+                                "tube '{name}' comes within its girth of itself, where it is the \
+                                 union of the parts that overlap"
+                            ),
+                        });
+                    }
                     Ok(_) => {}
                     Err(ShapeError::Empty { axis, start, end }) => {
                         issues.push(ModelIssue {

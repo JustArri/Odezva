@@ -57,6 +57,17 @@ pub enum Shape<F> {
         #[serde(default, skip_serializing_if = "PathEnds::is_round")]
         ends: PathEnds,
     },
+    /// 3D: the points within `radius` of the line through its points, at
+    /// least two: a thick wire, a rod or a pipe. Its edges may be arcs
+    /// ([`Vertex::through`]); a point's fillet rounds the line's corner
+    /// there, a bend radius. A line whose last point is its first is a
+    /// ring, which takes no `flat` ends.
+    Tube {
+        points: Vec<Vertex<F>>,
+        radius: F,
+        #[serde(default, skip_serializing_if = "PathEnds::is_round")]
+        ends: PathEnds,
+    },
     Circle {
         center: Point<F>,
         radius: F,
@@ -453,11 +464,12 @@ impl<F> Vertex<F> {
     }
 
     /// Checks the point and its arc's point with `check`, and that it does
-    /// not both round and cut its corner, nor bevel a path's.
+    /// not both round and cut its corner, nor bevel a path's, nor cut a
+    /// tube's.
     pub(crate) fn check(
         &self,
         what: &str,
-        path: bool,
+        kind: Points,
         check: &impl Fn(&Point<&F>, &str) -> Result<(), String>,
     ) -> Result<(), ProjectError> {
         let shape = ProjectError::InvalidShape;
@@ -479,9 +491,14 @@ impl<F> Vertex<F> {
                 "{what} takes a fillet or a chamfer, not both"
             )));
         }
-        if path && (self.fillet.is_some() || self.chamfer.is_some()) {
+        if kind == Points::Path && (self.fillet.is_some() || self.chamfer.is_some()) {
             return Err(shape(format!(
                 "{what}: a path's bends are round and take no fillet or chamfer"
+            )));
+        }
+        if kind == Points::Tube && self.chamfer.is_some() {
+            return Err(shape(format!(
+                "{what}: a tube's bends take a fillet, a bend radius, and no chamfer"
             )));
         }
         check(&self.at(), what).map_err(ProjectError::DimensionMismatch)?;
@@ -515,15 +532,30 @@ impl PathEnds {
     }
 }
 
-/// Checks a polygon's or a path's points with `check`: at least `least`.
+/// What a list of points outlines, which says what its points take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Points {
+    Polygon,
+    Path,
+    Tube,
+    Wire,
+}
+
+/// Checks a polygon's, a path's or a tube's points with `check`: at least
+/// three for a polygon, two for a line.
 fn check_vertices<F>(
     points: &[Vertex<F>],
     holes: &[Vec<Vertex<F>>],
-    path: bool,
+    kind: Points,
     check: &impl Fn(&Point<&F>, &str) -> Result<(), String>,
 ) -> Result<(), ProjectError> {
+    let path = kind != Points::Polygon;
     let least = if path { 2 } else { 3 };
-    let what = if path { "a path" } else { "a polygon" };
+    let what = match kind {
+        Points::Polygon => "a polygon",
+        Points::Tube => "a tube",
+        _ => "a path",
+    };
     // A stretch stands for its samples.
     let count = |points: &[Vertex<F>]| -> usize { points.iter().map(Vertex::samples).sum() };
     if count(points) < least {
@@ -533,12 +565,12 @@ fn check_vertices<F>(
         )));
     }
     for (index, point) in points.iter().enumerate() {
-        point.check(&format!("points[{index}]"), path, check)?;
+        point.check(&format!("points[{index}]"), kind, check)?;
     }
     if path && points[0].through.is_some() {
-        return Err(ProjectError::InvalidShape(
-            "points[0].through: no edge comes into a path's first point".into(),
-        ));
+        return Err(ProjectError::InvalidShape(format!(
+            "points[0].through: no edge comes into {what}'s first point"
+        )));
     }
     for (h, hole) in holes.iter().enumerate() {
         if count(hole) < 3 {
@@ -548,7 +580,7 @@ fn check_vertices<F>(
             )));
         }
         for (index, point) in hole.iter().enumerate() {
-            point.check(&format!("holes[{h}][{index}]"), false, check)?;
+            point.check(&format!("holes[{h}][{index}]"), Points::Polygon, check)?;
         }
     }
     Ok(())
@@ -628,6 +660,7 @@ pub enum ShapeKind {
     Box,
     Polygon,
     Path,
+    Tube,
     Circle,
     Ellipse,
     Ring,
@@ -646,6 +679,7 @@ impl ShapeKind {
             ShapeKind::Box => "box",
             ShapeKind::Polygon => "polygon",
             ShapeKind::Path => "path",
+            ShapeKind::Tube => "tube",
             ShapeKind::Circle => "circle",
             ShapeKind::Ellipse => "ellipse",
             ShapeKind::Ring => "ring",
@@ -665,6 +699,7 @@ impl ShapeKind {
         matches!(
             self,
             ShapeKind::Sphere
+                | ShapeKind::Tube
                 | ShapeKind::Ellipsoid
                 | ShapeKind::Cylinder
                 | ShapeKind::Extrusion
@@ -718,6 +753,12 @@ impl<F> FieldSet<F> for Shape<F> {
                     fields.extend(point.prefixed_fields(&format!("points[{index}].")));
                 }
                 fields.push(("width".to_owned(), &WIDTH, width));
+            }
+            Shape::Tube { points, radius, .. } => {
+                for (index, point) in points.iter().enumerate() {
+                    fields.extend(point.prefixed_fields(&format!("points[{index}].")));
+                }
+                fields.push(("radius".to_owned(), &RADIUS, radius));
             }
             Shape::Circle { center, radius } => {
                 fields.extend(center.prefixed_fields("center."));
@@ -847,6 +888,15 @@ impl<F> FieldSet<F> for Shape<F> {
                 width: f(&WIDTH, width),
                 ends,
             },
+            Shape::Tube {
+                points,
+                radius,
+                ends,
+            } => Shape::Tube {
+                points: points.into_iter().map(|point| point.map(f)).collect(),
+                radius: f(&RADIUS, radius),
+                ends,
+            },
             Shape::Circle { center, radius } => Shape::Circle {
                 center: center.map(f),
                 radius: f(&RADIUS, radius),
@@ -954,6 +1004,7 @@ impl<F> Shape<F> {
             Shape::Box { .. } => ShapeKind::Box,
             Shape::Polygon { .. } => ShapeKind::Polygon,
             Shape::Path { .. } => ShapeKind::Path,
+            Shape::Tube { .. } => ShapeKind::Tube,
             Shape::Circle { .. } => ShapeKind::Circle,
             Shape::Ellipse { .. } => ShapeKind::Ellipse,
             Shape::Ring { .. } => ShapeKind::Ring,
@@ -1006,13 +1057,20 @@ impl<F> Shape<F> {
                 check_bevels(bevels, dimension)
             }
             Shape::Polygon { points, holes } => {
-                check_vertices(points, holes, false, &|point, what| {
+                check_vertices(points, holes, Points::Polygon, &|point, what| {
                     point.check_plain_axes(dimension, what)
                 })
             }
-            Shape::Path { points, .. } => check_vertices(points, &[], true, &|point, what| {
-                point.check_plain_axes(dimension, what)
-            }),
+            Shape::Path { points, .. } => {
+                check_vertices(points, &[], Points::Path, &|point, what| {
+                    point.check_plain_axes(dimension, what)
+                })
+            }
+            Shape::Tube { points, .. } => {
+                check_vertices(points, &[], Points::Tube, &|point, what| {
+                    point.check_plain_axes(dimension, what)
+                })
+            }
             Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => center
                 .check_plain_axes(dimension, "center")
                 .map_err(mismatch),
@@ -1136,12 +1194,15 @@ impl<F> Shape<F> {
                 return check_bevels(&bevels, Dimension::Two);
             }
             Shape::Polygon { points, holes } => {
-                return check_vertices(points, holes, false, &|p: &Point<&F>, what: &str| {
-                    point(p, what)
-                });
+                return check_vertices(
+                    points,
+                    holes,
+                    Points::Polygon,
+                    &|p: &Point<&F>, what: &str| point(p, what),
+                );
             }
             Shape::Path { points, .. } => {
-                return check_vertices(points, &[], true, &|p: &Point<&F>, what: &str| {
+                return check_vertices(points, &[], Points::Path, &|p: &Point<&F>, what: &str| {
                     point(p, what)
                 });
             }
@@ -1162,6 +1223,7 @@ impl<F> Shape<F> {
                 point(&borrowed(center), "center")
             }
             Shape::Sphere { .. }
+            | Shape::Tube { .. }
             | Shape::Ellipsoid { .. }
             | Shape::Cylinder { .. }
             | Shape::Extrusion { .. }

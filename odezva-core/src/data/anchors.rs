@@ -451,6 +451,30 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
             }
             features
         }
+        Shape::Tube { points, .. } => {
+            let corners: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
+            let mut features = vec![center(bounds_middle(&corners))];
+            // As a wire's, so that what fed a wire feeds the tube.
+            if let Ok(line) = crate::data::shapes::tube::tube_line(points) {
+                let [(a, out_a), (b, out_b)] = line.ends();
+                let (m, along) = line.middle();
+                features.extend([
+                    Feature {
+                        normal: Some(out_a),
+                        ..Feature::at("start", a)
+                    },
+                    Feature {
+                        normal: Some(out_b),
+                        ..Feature::at("end", b)
+                    },
+                    Feature {
+                        normal: Some(along),
+                        ..Feature::at("middle", m)
+                    },
+                ]);
+            }
+            features
+        }
         Shape::Circle { center: c, .. }
         | Shape::Ellipse { center: c, .. }
         | Shape::Ring { center: c, .. }

@@ -1568,7 +1568,7 @@ fn check_wire(
                  axes would turn it into a staircase"
             )));
         }
-        point.check(&what, false, &|point, what| {
+        point.check(&what, crate::data::object::Points::Wire, &|point, what| {
             point.check_axes(dimension, what)
         })?;
     }

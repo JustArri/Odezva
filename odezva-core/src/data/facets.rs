@@ -318,6 +318,7 @@ impl Solid {
         match self {
             // Its own triangles, whatever the step.
             Solid::Mesh(mesh) => out = mesh.0.facets(),
+            Solid::Tube(tube) => out = tube_facets(tube, step),
             Solid::Box { min, max, bevels } if bevels.iter().any(Option::is_some) => {
                 beveled_box_facets(&mut out, min, max, bevels, step);
             }
@@ -730,6 +731,111 @@ fn grid_patch(
             }
         }
     }
+}
+
+/// A tube's surface: around each piece of its line, a sphere at each
+/// bend and round end, a disk at each flat end. A facet is kept where it is
+/// the tube's surface, with the tube on one side of it only, and a
+/// sphere's where it lies past both pieces it joins, so that no part of
+/// the surface is taken twice.
+fn tube_facets(tube: &crate::data::shapes::tube::TubeSolid, step: Real) -> Vec<Facet> {
+    use crate::data::shapes::tube::Piece3;
+    let (line, r) = (&tube.line, tube.radius);
+    let around = pieces(TAU * r, step, 8);
+    let d = step * SIDE_STEP;
+    // On the surface nearest `q`, and the normal out there.
+    let project = |q: [Real; 3]| {
+        let (k, s, _) = line.nearest(q);
+        let core = line.pieces[k].at(s);
+        let normal = unit(sub(q, core));
+        (std::array::from_fn(|i| core[i] + r * normal[i]), normal)
+    };
+    let mut out = Vec::new();
+    let mut keep = |patch: Vec<Facet>, own: &dyn Fn([Real; 3]) -> bool| {
+        for facet in patch {
+            let keeps = |at: [Real; 3]| {
+                let off = |sign: Real| std::array::from_fn(|i| at[i] + sign * d * facet.normal[i]);
+                own(at) && tube.contains(off(-1.0)) != tube.contains(off(1.0))
+            };
+            out.extend(clip_facet(&facet, &keeps));
+        }
+    };
+    let circle = |center: [Real; 3], e1: [Real; 3], e2: [Real; 3], radius: Real, phi: Real| {
+        std::array::from_fn(|i| center[i] + radius * (phi.cos() * e1[i] + phi.sin() * e2[i]))
+    };
+    for piece in &line.pieces {
+        let along = pieces(piece.length(), step, 1);
+        let mut patch = Vec::new();
+        // A frame across the piece that turns with it, never flips.
+        let fixed = perpendicular(piece.tangent(0.0));
+        let frame = |s: Real| match piece {
+            Piece3::Segment { .. } => fixed,
+            Piece3::Arc { u, v, sweep, .. } => {
+                let t = s * sweep;
+                (
+                    std::array::from_fn(|i| t.cos() * u[i] + t.sin() * v[i]),
+                    cross(*u, *v),
+                )
+            }
+        };
+        let point = |row: usize, column: usize| {
+            let s = column as Real / along as Real;
+            let (e1, e2) = frame(s);
+            circle(piece.at(s), e1, e2, r, TAU * row as Real / around as Real)
+        };
+        grid_patch(&mut patch, around, along, point, project);
+        keep(patch, &|_| true);
+    }
+    // A sphere about `center`.
+    let sphere = |center: [Real; 3]| {
+        let rows = pieces(PI * r, step, 4);
+        let mut patch = Vec::new();
+        let point = |row: usize, column: usize| {
+            let theta = PI * row as Real / rows as Real;
+            let phi = TAU * column as Real / around as Real;
+            let ring = circle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0, phi);
+            std::array::from_fn(|i| {
+                center[i] + r * (theta.sin() * ring[i] + if i == 2 { theta.cos() } else { 0.0 })
+            })
+        };
+        grid_patch(&mut patch, rows, around, point, project);
+        patch
+    };
+    let n = line.pieces.len();
+    let joints = if line.closed { n } else { n - 1 };
+    for k in 0..joints {
+        let (before, after) = (&line.pieces[k], &line.pieces[(k + 1) % n]);
+        let (t_in, t_out) = (before.tangent(1.0), after.tangent(0.0));
+        if dot(t_in, t_out) >= 1.0 - 1e-12 {
+            continue;
+        }
+        let v = before.at(1.0);
+        keep(sphere(v), &|q| {
+            dot(sub(q, v), t_in) > 0.0 && dot(sub(q, v), t_out) < 0.0
+        });
+    }
+    if !line.closed {
+        for (point, out_dir) in line.ends() {
+            if tube.flat {
+                let (e1, e2) = perpendicular(out_dir);
+                let rings = pieces(r, step, 1);
+                let mut patch = Vec::new();
+                let disk = |row: usize, column: usize| {
+                    let rho = r * row as Real / rings as Real;
+                    circle(point, e1, e2, rho, TAU * column as Real / around as Real)
+                };
+                let flat = |q: [Real; 3]| {
+                    let h = dot(sub(q, point), out_dir);
+                    (std::array::from_fn(|i| q[i] - h * out_dir[i]), out_dir)
+                };
+                grid_patch(&mut patch, rings, around, disk, flat);
+                keep(patch, &|_| true);
+            } else {
+                keep(sphere(point), &|q| dot(sub(q, point), out_dir) > 0.0);
+            }
+        }
+    }
+    out
 }
 
 /// A beveled box's surface: from each face's side, a grid over the face
@@ -1447,6 +1553,49 @@ mod tests {
             let radial = unit(sub(facet.at, [1.0, 0.0, 0.0]));
             assert!(dot(radial, facet.normal).abs() > 1.0 - 1e-9);
         }
+    }
+
+    #[test]
+    fn a_bent_tube_is_taken_once_around_its_line() {
+        use crate::data::object::{PathEnds, Vertex};
+        let (r, f) = (0.5, 2.0);
+        let mut corner = Vertex::from(p(10.0, 0.0, 0.0));
+        corner.fillet = Some(f);
+        let tube = |ends: PathEnds, corner: Vertex<Real>| {
+            solid(Shape::Tube {
+                points: vec![
+                    Vertex::from(p(0.0, 0.0, 0.0)),
+                    corner,
+                    Vertex::from(p(10.0, 10.0, 0.0)),
+                ],
+                radius: r,
+                ends,
+            })
+        };
+        // A torus's quarter, of tube r about a circle of radius f, has the
+        // area of a cylinder as long as the circle's quarter.
+        let length = 2.0 * (10.0 - f) + PI * f / 2.0;
+        let flat = area(&tube(PathEnds::Flat, corner.clone()).facets(0.05));
+        let expected = TAU * r * length + 2.0 * PI * r * r;
+        assert!(
+            (flat - expected).abs() < 0.01 * expected,
+            "{flat} vs {expected}"
+        );
+        // Round ends add a sphere, as two halves.
+        let round = area(&tube(PathEnds::Round, corner).facets(0.05));
+        let expected = TAU * r * length + 4.0 * PI * r * r;
+        assert!(
+            (round - expected).abs() < 0.01 * expected,
+            "{round} vs {expected}"
+        );
+        // A sharp corner: its outer side a quarter of a sphere's ring,
+        // its inner side two cylinders meeting, nothing taken twice.
+        let sharp = area(&tube(PathEnds::Flat, Vertex::from(p(10.0, 0.0, 0.0))).facets(0.05));
+        let legs = TAU * r * 20.0 + 2.0 * PI * r * r;
+        assert!(
+            sharp > legs - 4.0 * r * r && sharp < legs + PI * r * r,
+            "{sharp}"
+        );
     }
 
     #[test]

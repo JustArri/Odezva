@@ -57,6 +57,21 @@ pub fn sampled(
             width,
             ends,
         },
+        (
+            Shape::Tube {
+                points: stored_points,
+                ..
+            },
+            Shape::Tube {
+                points,
+                radius,
+                ends,
+            },
+        ) => Shape::Tube {
+            points: list(stored_points, points),
+            radius,
+            ends,
+        },
         (_, values) => values,
     }
 }
@@ -248,6 +263,15 @@ pub fn repeated(shape: Shape<Real>) -> Shape<Real> {
             width,
             ends,
         },
+        Shape::Tube {
+            points,
+            radius,
+            ends,
+        } => Shape::Tube {
+            points: list(points),
+            radius,
+            ends,
+        },
         other => other,
     }
 }
@@ -270,7 +294,7 @@ pub fn layout<F>(shape: &Shape<F>) -> Option<Layout> {
                 holes: holes.iter().map(|hole| counts(hole)).collect(),
             })
         }
-        Shape::Path { points, .. } if has(points) => Some(Layout {
+        Shape::Path { points, .. } | Shape::Tube { points, .. } if has(points) => Some(Layout {
             outline: counts(points),
             holes: Vec::new(),
         }),

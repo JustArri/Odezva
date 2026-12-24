@@ -8508,6 +8508,190 @@ mod tests {
     }
 
     #[test]
+    fn tubes_bend_along_their_points_and_wall_by_radius() {
+        use crate::data::{
+            node::{NodeKind, ShellSide},
+            object::{PathEnds, Vertex},
+        };
+
+        let mut project = Project::new(
+            "tubes".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let p =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        let moved = |z: &str| Transform {
+            translate: Some(p("0", "0", z)),
+            rotate: None,
+            axis: None,
+            scale: None,
+            origin: None,
+        };
+        let bend = |name: &str, radius: &str, ends: PathEnds, material: Option<MaterialId>| {
+            let mut corner = Vertex::from(p("10", "0", "0"));
+            corner.fillet = Some("3".into());
+            NodeInput::new(
+                name,
+                NodeKind::Object {
+                    material,
+                    shape: Shape::Tube {
+                        points: vec![
+                            Vertex::from(p("0", "0", "0")),
+                            corner,
+                            Vertex::from(p("10", "10", "0")),
+                        ],
+                        radius: radius.into(),
+                        ends,
+                    },
+                },
+            )
+        };
+        let rod = project
+            .create_node(bend("rod", "1", PathEnds::Round, Some(PEC)))
+            .unwrap();
+        let pipe = project
+            .create_node(
+                NodeInput::new(
+                    "pipe",
+                    NodeKind::Shell {
+                        material: Some(PEC),
+                        thickness: "0.5".into(),
+                        side: ShellSide::In,
+                        open: vec!["start".into(), "end".into()],
+                    },
+                )
+                .with_transform(moved("20"))
+                .with_children(vec![bend("bore", "2", PathEnds::Flat, None)]),
+            )
+            .unwrap();
+        let grown = project
+            .create_node(
+                NodeInput::new(
+                    "grown",
+                    NodeKind::Offset {
+                        material: Some(PEC),
+                        distance: "0.5".into(),
+                    },
+                )
+                .with_transform(moved("40"))
+                .with_children(vec![bend("thin", "1", PathEnds::Round, None)]),
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        let mm = 1e-3;
+        let contains = |id: NodeId, x: Real, y: Real, z: Real| {
+            let object = model
+                .geometry
+                .iter()
+                .find(|object| object.id == id)
+                .unwrap();
+            object
+                .outline(Dimension::Three)
+                .unwrap()
+                .contains(&Point::new(Some(x * mm), Some(y * mm), Some(z * mm)))
+        };
+        // Along the legs, round at its start, around the bend's arc: its
+        // corner (10, 0) lies outside, past the arc of radius 3.
+        assert!(contains(rod, 5.0, 0.9, 0.0));
+        assert!(contains(rod, -0.9, 0.0, 0.0));
+        assert!(!contains(rod, 10.0, 0.0, 0.0));
+        assert!(contains(rod, 7.0 + 3.0 * 0.7071, 3.0 - 3.0 * 0.7071, 0.9));
+        // The pipe's wall from radius 1.5 to 2, open at its flat ends.
+        assert!(contains(pipe, 5.0, 1.8, 20.0));
+        assert!(!contains(pipe, 5.0, 1.2, 20.0));
+        assert!(!contains(pipe, 0.0, 0.0, 20.0));
+        assert!(contains(pipe, 0.0, 1.8, 20.0));
+        assert!(!contains(pipe, -0.1, 1.8, 20.0));
+        // Grown by half: radius 1.5.
+        assert!(contains(grown, 5.0, 1.4, 40.0));
+        assert!(!contains(grown, 5.0, 1.6, 40.0));
+
+        // As a wire's: start, end and middle, along the line.
+        let at = |id: NodeId, name: &str| {
+            let anchor = project
+                .anchor_points(id)
+                .unwrap()
+                .into_iter()
+                .find(|anchor| anchor.at.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{name}"));
+            [anchor.point.x, anchor.point.y, anchor.point.z]
+                .map(|v| (v.unwrap() * 1e6).round() / 1e6)
+        };
+        assert_eq!(at(rod, "start"), [0.0, 0.0, 0.0]);
+        assert_eq!(at(rod, "end"), [10.0, 10.0, 0.0]);
+        let middle = at(rod, "middle");
+        assert!(((middle[0] - 7.0).hypot(middle[1] - 3.0) - 3.0).abs() < 1e-3);
+        // The pipe's end, moved out by nothing: its wall goes in.
+        assert_eq!(at(pipe, "end"), [10.0, 10.0, 20.0]);
+        // The offset's end, moved on by half along the line.
+        assert_eq!(at(grown, "end"), [10.0, 10.5, 40.0]);
+
+        // A helix whose turns touch warns; a ring may not be cut flat.
+        let helix = project
+            .create_node(NodeInput::new(
+                "helix",
+                NodeKind::Object {
+                    material: Some(PEC),
+                    shape: Shape::Tube {
+                        points: vec![Vertex {
+                            u: Some(crate::data::object::Stretch {
+                                from: None,
+                                to: None,
+                                segments: Some(128),
+                            }),
+                            ..Vertex::from(p(
+                                "5 * cos(4 * 2 * PI * $u)",
+                                "5 * sin(4 * 2 * PI * $u) + 60",
+                                "4 * $u",
+                            ))
+                        }],
+                        radius: "1".into(),
+                        ends: PathEnds::Round,
+                    },
+                },
+            ))
+            .unwrap();
+        let ring = project
+            .create_node(NodeInput::new(
+                "ring",
+                NodeKind::Object {
+                    material: Some(PEC),
+                    shape: Shape::Tube {
+                        points: vec![
+                            Vertex::from(p("0", "100", "0")),
+                            Vertex::from(p("10", "100", "0")),
+                            Vertex::from(p("10", "110", "0")),
+                            Vertex::from(p("0", "100", "0")),
+                        ],
+                        radius: "1".into(),
+                        ends: PathEnds::Flat,
+                    },
+                },
+            ))
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(
+            model
+                .warnings
+                .iter()
+                .any(|warning| warning.target == IssueTarget::Node { id: helix }
+                    && warning.code == IssueCode::TubeCrossing)
+        );
+        assert!(
+            model
+                .issues
+                .iter()
+                .any(|issue| issue.target == IssueTarget::Node { id: ring }
+                    && issue.code == IssueCode::InvalidShape)
+        );
+    }
+
+    #[test]
     fn meshes_import_fill_their_solid_and_cut_booleans() {
         use crate::data::{
             mesh::{MeshContent, MeshImport, MeshReimport},

@@ -22,6 +22,7 @@ use crate::{
 use std::f64::consts::TAU;
 
 mod distance;
+pub mod tube;
 
 pub use distance::{Exact, Face};
 
@@ -149,6 +150,8 @@ pub enum Solid {
     },
     /// A closed triangle mesh.
     Mesh(crate::data::mesh::MeshData),
+    /// The points within a radius of a line.
+    Tube(tube::TubeSolid),
 }
 
 /// A box edge's bevel: a fillet of radius `size`, or a chamfer `size`
@@ -356,6 +359,24 @@ impl Solid {
                 center: xyz(center),
                 radii: [radii.x, radii.y, radii.z],
             }),
+            Shape::Tube {
+                points,
+                radius,
+                ends,
+            } => {
+                let line = tube::tube_line(points).map_err(ShapeError::Invalid)?;
+                if line.closed && *ends == PathEnds::Flat {
+                    return invalid(
+                        "a tube whose last point is its first is a ring, with no ends to cut flat"
+                            .into(),
+                    );
+                }
+                Ok(Solid::Tube(tube::TubeSolid {
+                    line,
+                    radius: *radius,
+                    flat: *ends == PathEnds::Flat,
+                }))
+            }
             Shape::Cylinder { start, end, radius } => {
                 let (start, end) = (xyz(start), xyz(end));
                 let length = (0..3)
@@ -423,6 +444,7 @@ impl Solid {
         match self {
             Solid::Box { min, max, .. } => (*min, *max),
             Solid::Mesh(mesh) => mesh.0.bounds(),
+            Solid::Tube(tube) => tube.bounds(),
             Solid::Cone {
                 start, end, radii, ..
             } => {
@@ -540,6 +562,7 @@ impl Solid {
     fn contains(&self, p: [Real; 3]) -> bool {
         match self {
             Solid::Mesh(mesh) => mesh.0.contains(p),
+            Solid::Tube(tube) => tube.contains(p),
             Solid::Box { min, max, bevels } => {
                 (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i])
                     && (bevels.iter().all(Option::is_none)
@@ -1572,6 +1595,7 @@ impl Outline {
                 })
             }
             Shape::Sphere { .. }
+            | Shape::Tube { .. }
             | Shape::Ellipsoid { .. }
             | Shape::Cylinder { .. }
             | Shape::Extrusion { .. }
