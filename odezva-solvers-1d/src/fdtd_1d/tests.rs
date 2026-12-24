@@ -2994,6 +2994,7 @@ fn a_touchstone_block_acts_as_the_circuit_it_was_measured_from() {
                 max_order: 10,
                 error_limit: 1e-4,
                 source: None,
+                port_names: Vec::new(),
             })),
         );
         port(&mut project, "p1", Face::ZMin, None);

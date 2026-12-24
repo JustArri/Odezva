@@ -810,6 +810,9 @@
                             </div>
                         {:else if load?.type === 'touchstone' || pendingBlock === target.id}
                             <TouchstoneFields
+                                projectId={store.id}
+                                dimension={details.domain.dimension}
+                                onePort
                                 block={load?.type === 'touchstone' ? load : null}
                                 {frequency}
                                 waiting="The load stays as it is until a file is loaded."

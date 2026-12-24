@@ -112,6 +112,8 @@ enum Kind {
     Port {
         block: usize,
         port: usize,
+        /// The port's name, if the block names it.
+        label: Option<String>,
     },
     Circuit(Box<circuit::Netlist>),
 }
@@ -285,8 +287,11 @@ impl Lumped {
     pub fn what(&self) -> String {
         let noun = match (&self.owner, &self.kind) {
             (Owner::Element(_), Kind::Block(_)) => "Touchstone block",
-            (Owner::Element(_), Kind::Port { port, .. }) => {
-                return format!("Touchstone block '{}', port {}", self.name, port + 1);
+            (Owner::Element(_), Kind::Port { port, label, .. }) => {
+                let named = label
+                    .as_ref()
+                    .map_or_else(String::new, |l| format!(", {l}"));
+                return format!("Touchstone block '{}', port {}{named}", self.name, port + 1);
             }
             (Owner::Element(_), Kind::Circuit(_)) => "circuit",
             (Owner::Element(_), _) => "element",
@@ -661,7 +666,8 @@ impl Elements {
                             .collect(),
                     }))
                 }
-                (Circuit::Touchstone(_), Circuit::Touchstone(_)) => {
+                (Circuit::Touchstone(block), Circuit::Touchstone(_)) => {
+                    let names = block.port_names.clone();
                     let fit = element
                         .block_fit
                         .as_ref()
@@ -690,7 +696,11 @@ impl Elements {
                             position: place(position, &what)?,
                             end: end.map(|end| place(end, &what)).transpose()?,
                             node: 0,
-                            kind: Kind::Port { block, port },
+                            kind: Kind::Port {
+                                block,
+                                port,
+                                label: names.get(port).filter(|n| !n.is_empty()).cloned(),
+                            },
                         });
                     }
                     multiports.push(MultiportSheet {
@@ -1317,7 +1327,7 @@ impl Run<'_> {
                     }
                     (e1, alpha * e1 + beta)
                 }
-                (Kind::Port { block, port }, _, _) => {
+                (Kind::Port { block, port, .. }, _, _) => {
                     let sheet = &self.elements.multiports[*block];
                     let run = &mut self.multiports[*block];
                     if *port == 0 {
@@ -1561,7 +1571,7 @@ impl Run<'_> {
                 sheet.capacitance * v * v / 2.0
             }
             // ½ Eᵢ Σⱼ Cᵢⱼ Eⱼ: the ports' shares sum to ½ Eᵀ C E.
-            (Kind::Port { block, port }, _) => {
+            (Kind::Port { block, port, .. }, _) => {
                 let sheet = &self.elements.multiports[*block];
                 let n = sheet.sheets.len();
                 let row: f64 = (0..n)

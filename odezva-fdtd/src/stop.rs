@@ -195,6 +195,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_truncated_runs_warning_reads_as_touchstone_readers_look_for_it() {
+        use odezva_core::data::part_model::TRUNCATED_RUN;
+
+        for energy in [-0.0, -10.0, -30.0] {
+            for ended in [Ended::Duration, Ended::TimeLimit] {
+                let warning = leftover(energy, ended, "its peak").unwrap();
+                assert!(warning.contains(TRUNCATED_RUN), "{warning}");
+            }
+        }
+    }
+
+    #[test]
     fn leftover_energy_is_graded_by_how_much_remains() {
         assert!(
             leftover(-10.0, Ended::Duration, "its peak")

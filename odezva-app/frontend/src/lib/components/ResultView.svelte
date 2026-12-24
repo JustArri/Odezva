@@ -1,4 +1,7 @@
 <script lang="ts">
+    import { goto } from '$app/navigation';
+    import { openProjects } from '$lib/state/projects.svelte';
+    import { handBlock } from '$lib/blockHandoff.svelte';
     import {
         formatImpedance,
         parseImpedance,
@@ -34,6 +37,7 @@
         complexPart,
         downloadMdif,
         downloadTouchstone,
+        fetchTouchstone,
         loadArray,
         loadExtent,
         loadFrames,
@@ -1568,6 +1572,27 @@
         }
     }
 
+    /** Whether the list of projects to use the S-matrix in is open. */
+    let choosingProject = $state(false);
+
+    /** The S-matrix shown, as a block in project `project`'s geometry. */
+    async function useAsBlock(project: string) {
+        exportError = null;
+        choosingProject = false;
+        try {
+            const file = await fetchTouchstone(
+                job.id,
+                result.output,
+                complexTarget ? undefined : target?.map((z) => z.re),
+                result.point
+            );
+            handBlock(project, file);
+            await goto(`/projects/${project}/geometry`);
+        } catch (error) {
+            exportError = errorMessage(error);
+        }
+    }
+
     async function exportMdif() {
         exportError = null;
         try {
@@ -2112,6 +2137,34 @@
                         onclick={exportTouchstone}>
                         Touchstone
                     </button>
+                    {#if network === 's' && !complexTarget}
+                        <div class="relative">
+                            <button
+                                type="button"
+                                class="btn btn-secondary btn-sm"
+                                title="Use this S-matrix as a Touchstone block in an open project: its ports are chosen and placed there"
+                                aria-expanded={choosingProject}
+                                onclick={() => (choosingProject = !choosingProject)}>
+                                Use as a block…
+                            </button>
+                            {#if choosingProject}
+                                <ul
+                                    class="bg-raised border-line absolute right-0 z-20 mt-1 grid min-w-56 gap-0.5 rounded-md border p-1 text-xs shadow-lg">
+                                    <li class="text-muted px-2 py-1">In which project?</li>
+                                    {#each openProjects() as project (project.id)}
+                                        <li>
+                                            <button
+                                                type="button"
+                                                class="hover:bg-hover w-full rounded px-2 py-1 text-left"
+                                                onclick={() => useAsBlock(project.id)}>
+                                                {project.name}
+                                            </button>
+                                        </li>
+                                    {/each}
+                                </ul>
+                            {/if}
+                        </div>
+                    {/if}
                     {#if result.point != null}
                         <button
                             type="button"

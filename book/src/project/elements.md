@@ -239,7 +239,8 @@ passive admittance Y = G + jωC + Σ r/(jω − p):
   element is.
 - Solvers need the `touchstone_blocks` capability. In the GUI, the
   **Touchstone block** kind loads a file, version 1 or 2.0, in MA, DB or
-  RI. See [the design](../design/touchstone-blocks.md).
+  RI, through the [read request](#reading-a-file). See [the
+  design](../design/touchstone-blocks.md).
 
 ### Multiport blocks
 
@@ -276,6 +277,60 @@ RF switch does between its pads. In 3D only, solvers declaring
 - Each step solves the N ports' edges together, an N×N system; on the
   GPU the CPU solves it from the E the GPU left, as for a diode.
   See [the design](../design/multiport-blocks.md).
+
+### Reading a file
+
+The editor reads a Touchstone file into a block, fits it and checks it,
+changing nothing in the project:
+
+```
+POST /api/projects/{id}/touchstone-blocks/read
+{ "file_name": "filter.ts", "content": "…", "terminals": [1, 3] }
+→ { "circuit": { "type": "touchstone", "ports": 2, "port_names": ["in", "out"], … },
+    "fit": { "order": 6, "error": 0.004, … },
+    "notes": ["S renormalized from 50 Ω, 100 Ω to 50 Ω"],
+    "nonreciprocity": 0.0 }
+```
+
+- `content` is the file, version 1 (`.sNp`, `.yNp`, `.zNp`) or 2.0
+  (`.ts`). The answer's `circuit` goes into an element as it is.
+- `terminals`, the file's ports to keep in the order wanted, counted
+  from 1 (absent: all of them). Fewer ports than the file's give the S
+  submatrix, the network with the others matched, so a coupler's
+  isolated port or a waveguide port's higher modes stay terminated.
+- A version 2.0 `[Reference]` gives an impedance per port. Ports of
+  different impedances are renormalized, exactly, to the first port's,
+  which becomes `reference_impedance`, and a note says so.
+- `! Port k: name` comments, as our [exports](../results.md#touchstone-files)
+  write them, give the block's `port_names`, shown in the GUI, the
+  model's labels and issues. A block holds none or one per port.
+- A mixed-mode file (`[Mixed-Mode Order]`, such as `D1,2 C1,2 S3`) is
+  turned back into its single-ended ports, one per conductor; its
+  `[Reference]` holds the single-ended ports' impedances, and a pair's
+  two conductors must share one. A file with only some modes of a pair
+  has lost their conversion and is refused (400), as are mixed-mode Y
+  and Z.
+- Notes, which do not stop the block: a kept port whose name ends in
+  *mode 2* or above (a block port stands for one TEM-like wave), a fit
+  past `error_limit`, a file that is not reciprocal, a run of ours that
+  stopped before its energy decayed (from the file's `! Warning:`
+  comment), and a multiport file in a 1D or 2D project, which takes
+  one-port blocks only.
+- 400 for a file that can't be read or has no passive fit, saying why.
+
+A block used past its data's band warns, `block_band`, naming the band
+and the frequencies of interest it misses.
+
+In the GUI the Touchstone block's **Load file…** reads through this
+request. A one-port with nothing to note is used at once; otherwise its
+ports show, named, with the fit and the notes, to tick the ones to keep
+(in 3D every port's first mode, in 1D and 2D one port). A multiport
+block gets a placement per port, *Port 2 · out*, new ones a millimeter
+apart along x until placed. A job's S-parameters view has **Use as a
+block…** beside **Touchstone**: it takes the S shown, at the sweep point
+shown and against the impedances the view refers to, asks which open
+project to use, and makes a new element there with the file loaded.
+See [the design](../design/result-blocks.md).
 
 ## Part models
 

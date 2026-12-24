@@ -1747,3 +1747,20 @@ them as they were.
 
 **Fix.** Both are in `nodeFields`. A new node field goes there too, or
 undo, redo and undoing a delete lose it.
+
+## A version 2.0 reference read as one impedance for every port
+
+**Symptom.** A Touchstone 2.0 file whose ports had different reference
+impedances, such as our own export of a 50 Ω and a 75 Ω port, read as a
+block whose S was wrong at the second port, with no error.
+
+**Cause.** The reader took the first value of `[Reference]` and used it
+for every port. Version 2.0 gives one value per port, and may spread
+them over several lines.
+
+**Fix.** The reader takes an impedance per port, over as many lines as
+it needs, and renormalizes S to the first port's impedance, through Y,
+or through Z when I + S is singular. Guarded by
+`ports_of_different_references_are_renormalized_to_the_first` and by
+`s_matrices_export_as_touchstone_files`, which reads a 50/75 Ω export
+back.

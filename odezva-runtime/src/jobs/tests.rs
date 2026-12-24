@@ -781,12 +781,18 @@ fn s_matrices_export_as_touchstone_files() {
     let spec = JobSpec::new(&project(), TD, None).unwrap();
     let job = Job::queued(&spec).unwrap();
     store.create(&job, &spec).unwrap();
-    let results = run_job(
+    let mut results = run_job(
         &spec,
         &TestSolver::new(TestKind::TimeDomain),
         &mut RunContext::detached(),
     )
     .unwrap();
+    // A run that ended early says so in its files.
+    results.warnings.push(format!(
+        "run 1: the energy had fallen only 9.0 dB below its peak at the time limit: {}",
+        odezva_core::data::part_model::TRUNCATED_RUN
+    ));
+    results.warnings.push("an unrelated warning".to_owned());
     let index = store.save_results(job.id, results).unwrap();
     let s = &index.outputs[4];
     let OutputData::SMatrix(matrix) = &s.data else {
@@ -834,6 +840,23 @@ fn s_matrices_export_as_touchstone_files() {
     let first = &data(&text)[0];
     assert!((first[1] - (eta - 50.0) / (eta + 50.0)).abs() < 1e-9);
     assert!((first[7] - (eta - 75.0) / (eta + 75.0)).abs() < 1e-9);
+    assert!(text.contains("! Warning: run 1:") && !text.contains("unrelated"));
+    // Read back as a block: its ports named, S referred to 50 Ω for both,
+    // and the early end noted.
+    let (network, notes) =
+        odezva_core::data::part_model::read_touchstone_noted(&text, &name).unwrap();
+    assert_eq!(network.port_names, ["p1", "p2"]);
+    assert_eq!(network.reference_impedance, 50.0);
+    let s22 = network.values[0][3];
+    assert!(
+        (s22.re - (eta - 50.0) / (eta + 50.0)).abs() < 1e-9,
+        "{s22:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("renormalized")),
+        "{notes:?}"
+    );
+    assert!(notes.iter().any(|n| n.contains("energy")), "{notes:?}");
 
     // Z in Ω in version 2.0, normalized by R in version 1.
     let (name, text) = export(TouchstoneOptions {
