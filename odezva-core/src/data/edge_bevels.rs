@@ -166,13 +166,7 @@ pub fn split_face(name: &str) -> Option<(&str, &str)> {
 pub fn face_names(shape: &Shape<Real>) -> Vec<&'static str> {
     match shape {
         Shape::Box { .. } => vec!["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"],
-        Shape::Cylinder { inner_radius, .. } => {
-            let mut names = vec!["side", "start", "end"];
-            if inner_radius.is_some_and(|r| r > 0.0) {
-                names.push("inner");
-            }
-            names
-        }
+        Shape::Cylinder { .. } => vec!["side", "start", "end"],
         Shape::Cone { .. } | Shape::Extrusion { .. } => vec!["start", "end"],
         _ => Vec::new(),
     }
@@ -282,18 +276,9 @@ pub fn face_surface(shape: &Shape<Real>, face: &str, map: &Affine) -> Result<Sur
                 _ => return Err(unknown()),
             }
         }
-        Shape::Cylinder {
-            start,
-            end,
-            radius,
-            inner_radius,
-        }
+        Shape::Cylinder { start, end, radius }
         | Shape::Cone {
-            start,
-            end,
-            radius,
-            inner_radius,
-            ..
+            start, end, radius, ..
         } => {
             let (a, b) = (point(start), point(end));
             let axis = unit(sub(b, a));
@@ -313,13 +298,7 @@ pub fn face_surface(shape: &Shape<Real>, face: &str, map: &Affine) -> Result<Sur
                     radius: *radius,
                     outward: true,
                 },
-                "inner" if cylinder && inner_radius.is_some_and(|r| r > 0.0) => Surface::Cylinder {
-                    point: a,
-                    axis,
-                    radius: inner_radius.unwrap_or(0.0),
-                    outward: false,
-                },
-                "side" | "inner" => {
+                "side" => {
                     return Err(format!(
                         "a cone's '{face}' is curved two ways; bevels take a cylinder's sides \
                          and flat faces"

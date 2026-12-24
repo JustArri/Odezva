@@ -198,8 +198,7 @@ export function insideSolid(shape: Solid, p: Vec3): boolean {
             if (t < 0 || t > 1) return false;
             const r = Math.sqrt(d.reduce((sum, v, a) => sum + (v - t * axis[a]) ** 2, 0));
             const at = ([s0, s1]: [number, number]) => s0 + (s1 - s0) * t;
-            const hole = at(shape.inner);
-            return r <= at(shape.radii) && (hole <= 0 || r >= hole);
+            return r <= at(shape.radii);
         }
         case 'torus': {
             const [u, v] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
@@ -234,7 +233,7 @@ export function insideSolid(shape: Solid, p: Vec3): boolean {
             const t = (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / length2;
             if (t < 0 || t > 1) return false;
             const r2 = d.reduce((sum, v, a) => sum + (v - t * axis[a]) ** 2, 0);
-            return r2 <= shape.radius ** 2 && r2 >= shape.inner ** 2;
+            return r2 <= shape.radius ** 2;
         }
         case 'extrusion': {
             const a = AXES.indexOf(shape.axis);

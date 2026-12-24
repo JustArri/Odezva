@@ -95,11 +95,10 @@ test('solids hold the points inside them', () => {
         kind: 'cylinder' as const,
         start: [0, 0, 0] as [number, number, number],
         end: [0, 0, 10] as [number, number, number],
-        radius: 2,
-        inner: 1
+        radius: 2
     };
     expect(insideSolid(cylinder, [1.5, 0, 5])).toBe(true);
-    expect(insideSolid(cylinder, [0.5, 0, 5])).toBe(false);
+    expect(insideSolid(cylinder, [2.5, 0, 5])).toBe(false);
     expect(insideSolid(cylinder, [1.5, 0, 11])).toBe(false);
     const ball = {
         kind: 'ellipsoid' as const,

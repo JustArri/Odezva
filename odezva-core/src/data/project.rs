@@ -8294,7 +8294,6 @@ mod tests {
                             start: p("20", "0", "0"),
                             end: p("20", "0", "5"),
                             radius: "2".into(),
-                            inner_radius: None,
                         },
                     },
                 ),
@@ -8716,7 +8715,6 @@ mod tests {
                         start: p("3", "5", "-1"),
                         end: p("3", "5", "2"),
                         radius: "1".into(),
-                        inner_radius: None,
                     },
                 )
             })

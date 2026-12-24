@@ -51,10 +51,7 @@ impl Face {
     pub fn named(solid: &Solid, name: &str) -> Result<Face, Vec<&'static str>> {
         let names: Vec<&'static str> = match solid {
             Solid::Box { .. } => vec!["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"],
-            Solid::Cylinder { inner, .. } if *inner == 0.0 => vec!["start", "end"],
-            Solid::Cone { inner, .. } if inner.iter().all(|r| *r <= 0.0) => {
-                vec!["start", "end"]
-            }
+            Solid::Cylinder { .. } | Solid::Cone { .. } => vec!["start", "end"],
             Solid::Extrusion { .. } => vec!["start", "end"],
             Solid::Revolve {
                 sector: Some(_), ..
@@ -220,21 +217,10 @@ impl Solid {
                     Exact::NONE
                 }
             }
-            Solid::Ellipsoid { .. } | Solid::Torus { .. } => Exact::BOTH,
-            Solid::Cylinder { inner, .. } => {
-                if *inner == 0.0 {
-                    Exact::BOTH
-                } else {
-                    Exact::NONE
-                }
-            }
-            Solid::Cone { inner, .. } => {
-                if inner.iter().all(|r| *r <= 0.0) {
-                    Exact::BOTH
-                } else {
-                    Exact::NONE
-                }
-            }
+            Solid::Ellipsoid { .. }
+            | Solid::Torus { .. }
+            | Solid::Cylinder { .. }
+            | Solid::Cone { .. } => Exact::BOTH,
             Solid::Extrusion { profile, taper, .. } => {
                 let plane = profile.plane_exact();
                 if !plane.inside {
@@ -1226,7 +1212,6 @@ mod tests {
             start: xyz(0.0, 0.0, 0.0),
             end: xyz(0.0, 0.0, 10.0),
             radius: 2.0,
-            inner_radius: None,
         });
         assert!(close(cylinder.signed_distance(&xyz(0.5, 0.0, 5.0)), -1.5));
         assert!(close(cylinder.signed_distance(&xyz(5.0, 0.0, 14.0)), 5.0));
@@ -1235,8 +1220,6 @@ mod tests {
             end: xyz(0.0, 0.0, 4.0),
             radius: 3.0,
             end_radius: 0.0,
-            inner_radius: None,
-            inner_end_radius: None,
         });
         // Its side runs from (3, 0) to (0, 4): 5 long, normal (4, 3)/5.
         assert!(close(cone.signed_distance(&xyz(0.0, 0.0, 1.0)), -1.0));

@@ -959,7 +959,6 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
                     start: point("8", "6", "21"),
                     end: point("8", "14", "21"),
                     radius: "1.7".into(),
-                    inner_radius: None,
                 },
             ))
             .unwrap();
@@ -1541,7 +1540,6 @@ fn pec_rod_error(along: bool, cells: &str, subpixel: &str) -> f64 {
                 start: point("30", "0", "30"),
                 end: point("30", "2", "30"),
                 radius: "6".into(),
-                inner_radius: None,
             },
         ))
         .unwrap();
@@ -2368,7 +2366,6 @@ fn filled_coaxial_line(subpixel: &str, epsilon_r: &str) -> (f64, f64, f64, f64) 
         start: point("12", "12", "0"),
         end: point("12", "12", "30"),
         radius: radius.into(),
-        inner_radius: None,
     };
     project
         .create_object(ObjectInput::new("dielectric", filling, cylinder("10")))
@@ -2569,7 +2566,6 @@ fn tilted_coaxial_line(straight: bool) -> Result<Results<Array>, JobError> {
                 start: point(&(27.0 - 10.0 * t).to_string(), "12", "-10"),
                 end: point(&(27.0 + 40.0 * t).to_string(), "12", "40"),
                 radius: radius.into(),
-                inner_radius: None,
             },
         )
     };
@@ -2717,7 +2713,6 @@ fn a_coaxial_line_meshes_with_cut_cells_against_its_outer_walls() {
         start: point("12", "12", "0"),
         end: point("12", "12", "30"),
         radius: radius.into(),
-        inner_radius: None,
     };
     project
         .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
@@ -5113,7 +5108,6 @@ fn coax_surface(solver: &dyn crate::jobs::solver::Solver, id: &str) -> [Complex;
         start: point("12", "12", "0"),
         end: point("12", "12", "30"),
         radius: radius.into(),
-        inner_radius: None,
     };
     project
         .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
@@ -5346,7 +5340,6 @@ fn coax_voltage_current(solver: &dyn Solver, id: &str) -> (Vec<f64>, [Vec<Comple
         start: point("12", "12", "0"),
         end: point("12", "12", "30"),
         radius: radius.into(),
-        inner_radius: None,
     };
     project
         .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
@@ -5492,7 +5485,6 @@ fn coax_with_lines(
         start: point("12", "12", "0"),
         end: point("12", "12", "30"),
         radius: radius.into(),
-        inner_radius: None,
     };
     project
         .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
@@ -6497,7 +6489,6 @@ fn speed_bloch_of(solver: &dyn Solver, id: &str) {
                 start: point("10", "10", "38"),
                 end: point("10", "10", "42"),
                 radius: "7".into(),
-                inner_radius: None,
             },
         ))
         .unwrap();
@@ -6609,7 +6600,6 @@ fn a_curved_solid_is_meshed_finer_across_its_axis() {
                     start: point("15", "15", "5"),
                     end: point("15", "15", "25"),
                     radius: "2".into(),
-                    inner_radius: None,
                 },
             ))
             .unwrap();
@@ -6816,7 +6806,6 @@ fn a_beveled_booleans_operand_faces_lie_on_mesh_lines() {
                         start: point("20", "20", "5"),
                         end: point("20", "20", "30"),
                         radius: "3".into(),
-                        inner_radius: None,
                     },
                 ),
             ],
@@ -7697,7 +7686,6 @@ fn open_coax(solver: &dyn Solver, id: &str) -> f64 {
         start: point("12", "12", "0"),
         end: point("12", "12", "30"),
         radius: radius.into(),
-        inner_radius: None,
     };
     project
         .create_object(ObjectInput::new("air", VACUUM, cylinder("10")))
@@ -7777,7 +7765,6 @@ fn conformal_walls_converge_at_second_order() {
                 start: point("13", "13", "0"),
                 end: point("13", "13", "30"),
                 radius: "12".into(),
-                inner_radius: None,
             },
         ))
         .unwrap();

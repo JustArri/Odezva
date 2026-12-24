@@ -19,9 +19,7 @@ export function shapeFaces(node: NodeInfo): string[] {
         case 'box':
             return ['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max'];
         case 'cylinder':
-            return shape.inner_radius
-                ? ['side', 'inner', 'start', 'end']
-                : ['side', 'start', 'end'];
+            return ['side', 'start', 'end'];
         case 'cone':
         case 'extrusion':
             return ['start', 'end'];
