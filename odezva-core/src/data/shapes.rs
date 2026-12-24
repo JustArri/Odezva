@@ -84,6 +84,18 @@ pub enum Outline {
         inner: Box<Outline>,
         cuts: Vec<crate::data::edge_bevels::EdgeCut>,
     },
+    /// The points within `distance` of `inner` outside it, or at least
+    /// −`distance` inside it when negative.
+    Offset { inner: Box<Outline>, distance: Real },
+    /// A wall along `inner`'s surface, reaching `out` outside it and
+    /// `into` it; `open` faces of its solid have none, the wall flush
+    /// with them.
+    Shell {
+        inner: Box<Outline>,
+        out: Real,
+        into: Real,
+        open: Vec<Face>,
+    },
 }
 
 /// A 3D shape in its own coordinates, before its transform.
@@ -1042,6 +1054,28 @@ impl Body {
                 .transformed(transform),
             ),
             Body::Beveled { .. } => Some(self.beveled(dimension)?.0),
+            Body::Offset {
+                inner, distance, ..
+            } => Some(Outline::Offset {
+                inner: Box::new(inner.outline(dimension)?),
+                distance: distance.constant()?,
+            }),
+            Body::Shell {
+                inner,
+                thickness,
+                side,
+                open,
+                ..
+            } => {
+                let inner = inner.outline(dimension)?;
+                let (out, into) = side.reach(thickness.constant()?);
+                Some(Outline::Shell {
+                    open: open_faces(&inner, open).ok()?,
+                    inner: Box::new(inner),
+                    out,
+                    into,
+                })
+            }
         }
     }
 
@@ -1119,6 +1153,55 @@ impl Body {
             }
         };
         Some((outline, errors))
+    }
+}
+
+/// The faces `names` names of a shell's child, which must be one solid
+/// whose map scales all axes alike; or why not.
+pub fn open_faces(inner: &Outline, names: &[String]) -> Result<Vec<Face>, String> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Outline::Solid { solid, map, .. } = inner else {
+        return Err(
+            "open faces are faces of one shape: a box, a cylinder, a cone, an \
+                    extrusion or a partial revolve, not a boolean, group or plane profile"
+                .into(),
+        );
+    };
+    if distance::similarity(&map.matrix).is_none() {
+        return Err(
+            "its child is scaled unevenly, so its open faces can't keep an even wall".into(),
+        );
+    }
+    names
+        .iter()
+        .map(|name| {
+            Face::named(solid, name).map_err(|faces| {
+                if faces.is_empty() {
+                    format!("its child has no faces to leave open, so not '{name}'")
+                } else {
+                    format!(
+                        "its child has no face '{name}'; it has {}",
+                        faces.join(", ")
+                    )
+                }
+            })
+        })
+        .collect()
+}
+
+/// A box grown by `by` on every side, along the axes it has.
+fn grown(bounds: Bounds, by: Real) -> Bounds {
+    let moved = |point: &Point<Real>, by: Real| Point {
+        x: point.x.map(|v| v + by),
+        y: point.y.map(|v| v + by),
+        z: point.z.map(|v| v + by),
+        ..point.clone()
+    };
+    Bounds {
+        min: moved(&bounds.min, -by),
+        max: moved(&bounds.max, by),
     }
 }
 
@@ -1221,7 +1304,9 @@ impl Outline {
     pub fn depth(&self, q: [Real; 2]) -> Option<Real> {
         let inside = self.contains(&Point::xz(q[0], q[1]));
         let distance = match self {
-            Outline::Beveled { .. } => return None,
+            Outline::Beveled { .. } | Outline::Offset { .. } | Outline::Shell { .. } => {
+                return None;
+            }
             Outline::Polygon(points) => (0..points.len())
                 .map(|i| {
                     Piece::Line {
@@ -1568,6 +1653,29 @@ impl Outline {
                 cuts: cuts.iter().map(|cut| cut.mapped(map)).collect(),
             };
         }
+        // An offset's distances scale with the map, which keeps them
+        // only when it scales all axes alike.
+        let scale = distance::similarity(&map.matrix).unwrap_or(1.0);
+        if let Outline::Offset { inner, distance } = self {
+            return Outline::Offset {
+                inner: Box::new(inner.transformed(map)),
+                distance: distance * scale,
+            };
+        }
+        if let Outline::Shell {
+            inner,
+            out,
+            into,
+            open,
+        } = self
+        {
+            return Outline::Shell {
+                inner: Box::new(inner.transformed(map)),
+                out: out * scale,
+                into: into * scale,
+                open,
+            };
+        }
         if let Outline::Solid {
             solid, map: inner, ..
         } = self
@@ -1595,7 +1703,11 @@ impl Outline {
                 }
             }
             Outline::Polygon(points) => Outline::Polygon(points.into_iter().map(point).collect()),
-            Outline::Solid { .. } | Outline::Boolean { .. } | Outline::Beveled { .. } => {
+            Outline::Solid { .. }
+            | Outline::Boolean { .. }
+            | Outline::Beveled { .. }
+            | Outline::Offset { .. }
+            | Outline::Shell { .. } => {
                 unreachable!("moved above")
             }
             Outline::Ellipse { center, axes } => Outline::Ellipse {
@@ -1645,6 +1757,8 @@ impl Outline {
     pub fn bounds(&self) -> Bounds {
         let ([x0, z0], [x1, z1]) = match self {
             Outline::Beveled { inner, .. } => return inner.bounds(),
+            Outline::Offset { inner, distance } => return grown(inner.bounds(), distance.max(0.0)),
+            Outline::Shell { inner, out, .. } => return grown(inner.bounds(), *out),
             Outline::Boolean {
                 operation,
                 operands,
@@ -1828,6 +1942,8 @@ impl Outline {
                 inside != cuts.iter().any(|cut| cut.flips(inner, p, inside))
             }
             Outline::Solid { solid, inverse, .. } => solid.contains(inverse.apply(xyz(point))),
+            Outline::Offset { inner, distance } => inner.signed_distance(point) <= *distance,
+            Outline::Shell { .. } => self.in_wall(point),
             Outline::Interval { start, end } => (start..=end).contains(&&z),
             Outline::Polygon(points) => {
                 // Even–odd crossings of a ray towards +x, and the edges

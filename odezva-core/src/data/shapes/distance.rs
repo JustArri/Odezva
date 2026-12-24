@@ -712,7 +712,23 @@ impl Outline {
                     },
                 }
             }
-            Outline::Beveled { .. } => Exact::NONE,
+            Outline::Beveled { .. } | Outline::Shell { .. } => Exact::NONE,
+            // An offset of an exact distance is exact on the side it
+            // moves away from.
+            Outline::Offset { inner, distance } => {
+                let exact = inner.exact();
+                if *distance >= 0.0 {
+                    Exact {
+                        inside: false,
+                        outside: exact.outside,
+                    }
+                } else {
+                    Exact {
+                        inside: exact.inside,
+                        outside: false,
+                    }
+                }
+            }
             plane => plane.plane_exact(),
         }
     }
@@ -747,6 +763,13 @@ impl Outline {
                 }
             }
             Outline::Beveled { inner, .. } => inner.signed_distance(point),
+            Outline::Offset { inner, distance } => inner.signed_distance(point) - distance,
+            Outline::Shell {
+                inner, out, into, ..
+            } => {
+                let d = inner.signed_distance(point);
+                (d - out).max(-into - d)
+            }
             plane => {
                 let q = [point.x.unwrap_or(0.0), point.z.unwrap_or(0.0)];
                 plane
@@ -755,6 +778,262 @@ impl Outline {
             }
         }
     }
+}
+
+impl Outline {
+    /// Whether `point` lies in a shell's wall.
+    pub(super) fn in_wall(&self, point: &Point<Real>) -> bool {
+        let Outline::Shell {
+            inner,
+            out,
+            into,
+            open,
+        } = self
+        else {
+            return false;
+        };
+        if let (
+            false,
+            Outline::Solid {
+                solid,
+                map,
+                inverse,
+            },
+        ) = (open.is_empty(), &**inner)
+        {
+            let s = similarity(&map.matrix).unwrap_or(1.0);
+            let p = inverse.apply([
+                point.x.unwrap_or(0.0),
+                point.y.unwrap_or(0.0),
+                point.z.unwrap_or(0.0),
+            ]);
+            return match solid.depth_without(p, open) {
+                Some(depth) => s * depth <= *into,
+                None => solid.behind(p, open) && s * solid.signed_distance(p) <= *out,
+            };
+        }
+        let d = inner.signed_distance(point);
+        -into <= d && d <= *out
+    }
+
+    /// What a shell or an offset needs of its child that it lacks: a
+    /// distance exact on the sides it moves into. `None` when it has it.
+    pub fn offset_refusal(&self) -> Option<String> {
+        let (grows, shrinks) = match self {
+            Outline::Offset { distance, .. } => (*distance > 0.0, *distance < 0.0),
+            Outline::Shell { out, into, .. } => (*out > 0.0, *into > 0.0),
+            _ => return None,
+        };
+        let (Outline::Offset { inner, .. } | Outline::Shell { inner, .. }) = self else {
+            unreachable!("matched above")
+        };
+        let exact = inner.exact();
+        let mut lacks = Vec::new();
+        if grows && !exact.outside {
+            lacks.push("grow");
+        }
+        if shrinks && !exact.inside {
+            lacks.push("shrink");
+        }
+        (!lacks.is_empty()).then(|| {
+            format!(
+                "its child can't {} exactly: an offset grows through unions and shrinks through \
+                 intersections and subtracts, of shapes without bevels, scaled alike along \
+                 every axis",
+                lacks.join(" or ")
+            )
+        })
+    }
+
+    /// Whether an offset or a shell holds no point, by samples whose
+    /// spacing bounds what they can miss.
+    pub fn is_empty_offset(&self) -> bool {
+        let reach = match self {
+            Outline::Offset { distance, .. } if *distance < 0.0 => -distance,
+            _ => return false,
+        };
+        let Outline::Offset { inner, .. } = self else {
+            return false;
+        };
+        let bounds = inner.bounds();
+        let low = [bounds.min.x, bounds.min.y, bounds.min.z];
+        let high = [bounds.max.x, bounds.max.y, bounds.max.z];
+        let axes: Vec<usize> = (0..3).filter(|&i| low[i].is_some()).collect();
+        const N: usize = 24;
+        let step: Vec<Real> = axes
+            .iter()
+            .map(|&i| (high[i].unwrap_or(0.0) - low[i].unwrap_or(0.0)) / N as Real)
+            .collect();
+        // A point between samples is within this of one, and the depth
+        // changes no faster than the point moves.
+        let slack = 0.5 * norm_slice(&step);
+        let mut index = vec![0usize; axes.len()];
+        loop {
+            let mut at = [None; 3];
+            for (k, &i) in axes.iter().enumerate() {
+                at[i] = Some(low[i].unwrap_or(0.0) + step[k] * (index[k] as Real + 0.5));
+            }
+            let point = Point::new(at[0], at[1], at[2]);
+            if -inner.signed_distance(&point) + slack >= reach {
+                return false;
+            }
+            let mut k = 0;
+            loop {
+                if k == index.len() {
+                    return true;
+                }
+                index[k] += 1;
+                if index[k] < N {
+                    break;
+                }
+                index[k] = 0;
+                k += 1;
+            }
+        }
+    }
+}
+
+/// The most grid cells along an axis that an offset's surface is
+/// sampled on.
+const MAX_CELLS: usize = 160;
+
+impl Outline {
+    /// A 3D offset's or shell's surface as triangles about `step` across,
+    /// found on a grid by marching tetrahedra, each corner placed on the
+    /// surface by bisection; empty in 2D and 1D.
+    pub(crate) fn level_facets(&self, step: Real) -> Vec<crate::data::facets::Facet> {
+        let bounds = self.bounds();
+        let (Some(x0), Some(y0), Some(z0), Some(x1), Some(y1), Some(z1)) = (
+            bounds.min.x,
+            bounds.min.y,
+            bounds.min.z,
+            bounds.max.x,
+            bounds.max.y,
+            bounds.max.z,
+        ) else {
+            return Vec::new();
+        };
+        let (low, high) = ([x0, y0, z0], [x1, y1, z1]);
+        let size = (0..3).map(|i| high[i] - low[i]).fold(0.0, Real::max);
+        if !(size > 0.0) || !size.is_finite() {
+            return Vec::new();
+        }
+        let step = step.max(size / MAX_CELLS as Real);
+        // One cell beyond the bounds each way, so the surface closes.
+        let n: [usize; 3] =
+            std::array::from_fn(|i| ((high[i] - low[i]) / step).ceil() as usize + 2);
+        let at = |c: [usize; 3]| -> [Real; 3] {
+            std::array::from_fn(|i| low[i] - step + c[i] as Real * step)
+        };
+        let inside_at =
+            |p: [Real; 3]| self.contains(&Point::new(Some(p[0]), Some(p[1]), Some(p[2])));
+        let stride = |c: [usize; 3]| (c[0] * (n[1] + 1) + c[1]) * (n[2] + 1) + c[2];
+        let mut inside = vec![false; (n[0] + 1) * (n[1] + 1) * (n[2] + 1)];
+        for i in 0..=n[0] {
+            for j in 0..=n[1] {
+                for k in 0..=n[2] {
+                    inside[stride([i, j, k])] = inside_at(at([i, j, k]));
+                }
+            }
+        }
+        // Where the surface crosses from `a`, inside, to `b`.
+        let crossing = |a: [Real; 3], b: [Real; 3]| -> [Real; 3] {
+            let (mut t0, mut t1) = (0.0, 1.0);
+            for _ in 0..16 {
+                let t = 0.5 * (t0 + t1);
+                if inside_at(std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))) {
+                    t0 = t;
+                } else {
+                    t1 = t;
+                }
+            }
+            let t = 0.5 * (t0 + t1);
+            std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+        };
+        // A cube's six tetrahedra about its diagonal from corner 0 to 7,
+        // corners numbered by their offsets' bits (x 1, y 2, z 4).
+        const TETS: [[usize; 4]; 6] = [
+            [0, 1, 3, 7],
+            [0, 3, 2, 7],
+            [0, 2, 6, 7],
+            [0, 6, 4, 7],
+            [0, 4, 5, 7],
+            [0, 5, 1, 7],
+        ];
+        let mut facets = Vec::new();
+        for i in 0..n[0] {
+            for j in 0..n[1] {
+                for k in 0..n[2] {
+                    let corner = |b: usize| [i + (b & 1), j + ((b >> 1) & 1), k + ((b >> 2) & 1)];
+                    let flags: [bool; 8] = std::array::from_fn(|b| inside[stride(corner(b))]);
+                    if flags.iter().all(|f| *f) || flags.iter().all(|f| !*f) {
+                        continue;
+                    }
+                    for tet in TETS {
+                        let ins: Vec<usize> = tet.iter().copied().filter(|&b| flags[b]).collect();
+                        let outs: Vec<usize> = tet.iter().copied().filter(|&b| !flags[b]).collect();
+                        if ins.is_empty() || outs.is_empty() {
+                            continue;
+                        }
+                        let mut points = Vec::with_capacity(4);
+                        for &a in &ins {
+                            for &b in &outs {
+                                points.push(crossing(at(corner(a)), at(corner(b))));
+                            }
+                        }
+                        let inner: [Real; 3] = std::array::from_fn(|d| {
+                            ins.iter().map(|&b| at(corner(b))[d]).sum::<Real>() / ins.len() as Real
+                        });
+                        // Three crossings make a triangle; four a
+                        // quadrilateral in order a0b0, a0b1, a1b1, a1b0.
+                        let triangles: Vec<[[Real; 3]; 3]> = if points.len() == 3 {
+                            vec![[points[0], points[1], points[2]]]
+                        } else {
+                            vec![
+                                [points[0], points[1], points[3]],
+                                [points[0], points[3], points[2]],
+                            ]
+                        };
+                        for mut corners in triangles {
+                            let e1: [Real; 3] =
+                                std::array::from_fn(|d| corners[1][d] - corners[0][d]);
+                            let e2: [Real; 3] =
+                                std::array::from_fn(|d| corners[2][d] - corners[0][d]);
+                            let mut normal = [
+                                e1[1] * e2[2] - e1[2] * e2[1],
+                                e1[2] * e2[0] - e1[0] * e2[2],
+                                e1[0] * e2[1] - e1[1] * e2[0],
+                            ];
+                            let length = norm(normal);
+                            if length == 0.0 {
+                                continue;
+                            }
+                            let centroid: [Real; 3] = std::array::from_fn(|d| {
+                                (corners[0][d] + corners[1][d] + corners[2][d]) / 3.0
+                            });
+                            let towards: [Real; 3] =
+                                std::array::from_fn(|d| inner[d] - centroid[d]);
+                            if dot(normal, towards) > 0.0 {
+                                corners.swap(1, 2);
+                                normal = normal.map(|v| -v);
+                            }
+                            facets.push(crate::data::facets::Facet {
+                                corners,
+                                at: centroid,
+                                normal: normal.map(|v| v / length),
+                                shape: [[0.0; 3]; 3],
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        facets
+    }
+}
+
+fn norm_slice(v: &[Real]) -> Real {
+    v.iter().map(|x| x * x).sum::<Real>().sqrt()
 }
 
 #[cfg(test)]
@@ -1038,5 +1317,45 @@ mod tests {
         });
         assert!(close(rectangle.signed_distance(&Point::xz(1.0, 1.0)), -1.0));
         assert!(close(rectangle.signed_distance(&Point::xz(7.0, 6.0)), 5.0));
+    }
+
+    #[test]
+    fn offsets_and_shells_work_in_one_and_two_dimensions() {
+        let interval = Outline::Offset {
+            inner: Box::new(Outline::Interval {
+                start: 0.0,
+                end: 1.0,
+            }),
+            distance: 0.25,
+        };
+        let z = |z: Real| Point::new(None, None, Some(z));
+        assert!(interval.contains(&z(1.2)) && interval.contains(&z(-0.2)));
+        assert!(!interval.contains(&z(1.3)));
+        let rectangle = Outline::new(
+            &Shape::Box {
+                min: Point::xz(0.0, 0.0),
+                max: Point::xz(4.0, 2.0),
+                bevels: Vec::new(),
+            },
+            Dimension::Two,
+        )
+        .unwrap();
+        let wall = Outline::Shell {
+            inner: Box::new(rectangle.clone()),
+            out: 0.0,
+            into: 0.5,
+            open: Vec::new(),
+        };
+        assert!(wall.contains(&Point::xz(0.25, 1.0)));
+        assert!(!wall.contains(&Point::xz(1.0, 1.0)));
+        assert!(!wall.contains(&Point::xz(-0.1, 1.0)));
+        let shrunk = Outline::Offset {
+            inner: Box::new(rectangle),
+            distance: -0.5,
+        };
+        assert_eq!(shrunk.offset_refusal(), None);
+        assert!(shrunk.contains(&Point::xz(0.5, 0.5)));
+        assert!(!shrunk.contains(&Point::xz(0.4, 1.0)));
+        assert!(!shrunk.is_empty_offset());
     }
 }

@@ -148,6 +148,31 @@ impl Operation {
     }
 }
 
+/// Where a shell's wall lies along its child's surface.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellSide {
+    /// Inside: the child's outer sizes stay.
+    In,
+    /// Outside: the child's inner sizes stay.
+    Out,
+    /// Half of it each way.
+    Centered,
+}
+
+impl ShellSide {
+    /// How far the wall reaches out of the child's surface, and into it,
+    /// for `thickness`.
+    pub fn reach(self, thickness: crate::Real) -> (crate::Real, crate::Real) {
+        match self {
+            ShellSide::In => (0.0, thickness),
+            ShellSide::Out => (thickness, 0.0),
+            ShellSide::Centered => (thickness / 2.0, thickness / 2.0),
+        }
+    }
+}
+
 /// What a node is, with its own fields. `F` is the field type: sources in
 /// requests, fields in saved projects, values for clients.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -200,6 +225,27 @@ pub enum NodeKind<F> {
         start_angle: Option<F>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         end_angle: Option<F>,
+    },
+    /// Its one child grown by `distance`, or shrunk when negative: the
+    /// points within `distance` of it, or at least −`distance` inside it.
+    /// Growing rounds its convex edges. Filled with `material`; inside a
+    /// boolean, an operand without one.
+    Offset {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialId>,
+        distance: F,
+    },
+    /// A wall of `thickness` along its one child's surface, on `side` of
+    /// it; `open` names the child's flat faces or caps left without one,
+    /// the wall flush with them. Filled with `material`; inside a boolean,
+    /// an operand without one.
+    Shell {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        material: Option<MaterialId>,
+        thickness: F,
+        side: ShellSide,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open: Vec<String>,
     },
     /// Its contents on a lattice: one to three directions, each a count
     /// and a step; copy (i, j, k) moves by i, j and k steps.
@@ -312,6 +358,12 @@ pub static AT: FieldSpec = FieldSpec::constant("at", Quantity::Length).per_copy(
 pub static HEIGHT: FieldSpec = FieldSpec::constant("height", Quantity::Length)
     .positive()
     .per_copy();
+/// How far an offset grows its child; shrinks when negative.
+pub static DISTANCE: FieldSpec = FieldSpec::constant("distance", Quantity::Length).per_copy();
+/// A shell's wall thickness.
+pub static WALL: FieldSpec = FieldSpec::constant("thickness", Quantity::Length)
+    .positive()
+    .per_copy();
 /// A sheet's metal thickness, for its conductance.
 pub static THICKNESS: FieldSpec = FieldSpec::constant("thickness", Quantity::Length)
     .positive()
@@ -346,6 +398,8 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 })
                 .collect(),
             NodeKind::Object { shape, .. } => shape.fields(),
+            NodeKind::Offset { distance, .. } => vec![("distance".to_owned(), &DISTANCE, distance)],
+            NodeKind::Shell { thickness, .. } => vec![("thickness".to_owned(), &WALL, thickness)],
             NodeKind::Extrude { height, taper, .. } => {
                 let mut fields = vec![("height".to_owned(), &HEIGHT, height)];
                 if let Some(taper) = taper {
@@ -443,6 +497,21 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 operation,
                 material,
                 bevels: bevels.into_iter().map(|bevel| bevel.map(f)).collect(),
+            },
+            NodeKind::Offset { material, distance } => NodeKind::Offset {
+                material,
+                distance: f(&DISTANCE, distance),
+            },
+            NodeKind::Shell {
+                material,
+                thickness,
+                side,
+                open,
+            } => NodeKind::Shell {
+                material,
+                thickness: f(&WALL, thickness),
+                side,
+                open,
             },
             NodeKind::Extrude {
                 material,
@@ -573,6 +642,8 @@ impl NodeKind<ExpressionValue> {
             | NodeKind::Boolean { .. }
             | NodeKind::Extrude { .. }
             | NodeKind::Revolve { .. }
+            | NodeKind::Offset { .. }
+            | NodeKind::Shell { .. }
             | NodeKind::Sheet { .. }
             | NodeKind::Wire { .. }
             | NodeKind::Board { .. }
@@ -650,6 +721,8 @@ impl<F> NodeKind<F> {
             NodeKind::Boolean { .. } => "boolean",
             NodeKind::Extrude { .. } => "extrude",
             NodeKind::Revolve { .. } => "revolve",
+            NodeKind::Offset { .. } => "offset",
+            NodeKind::Shell { .. } => "shell",
             NodeKind::Array { .. } => "array",
             NodeKind::Mirror { .. } => "mirror",
             NodeKind::Polar { .. } => "polar",
@@ -683,6 +756,8 @@ impl<F> NodeKind<F> {
             | NodeKind::Boolean { material, .. }
             | NodeKind::Extrude { material, .. }
             | NodeKind::Revolve { material, .. }
+            | NodeKind::Offset { material, .. }
+            | NodeKind::Shell { material, .. }
             | NodeKind::Sheet { material, .. } => *material,
             NodeKind::Wire { material, .. }
             | NodeKind::Mesh { material, .. }
@@ -718,6 +793,11 @@ impl<F> NodeKind<F> {
     /// revolve.
     pub fn sweeps(&self) -> bool {
         matches!(self, NodeKind::Extrude { .. } | NodeKind::Revolve { .. })
+    }
+
+    /// Whether it wraps one child, offset or shelled.
+    pub fn wraps(&self) -> bool {
+        matches!(self, NodeKind::Offset { .. } | NodeKind::Shell { .. })
     }
 
     /// Whether other nodes may be put in it.
@@ -1314,6 +1394,16 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         }
         NodeKind::Extrude { .. } => {}
         NodeKind::Revolve { origin, .. } => check_origin(origin)?,
+        NodeKind::Offset { .. } => {}
+        NodeKind::Shell { open, .. } => {
+            for (k, name) in open.iter().enumerate() {
+                if name.trim().is_empty() || open[..k].iter().any(|n| n.trim() == name.trim()) {
+                    return Err(invalid(format!(
+                        "open[{k}]: '{name}' is empty or named twice; open names faces of the                          shell's child, as z_max or end"
+                    )));
+                }
+            }
+        }
         NodeKind::Array { steps, cells } => {
             if let Some(cells) = cells
                 && cells.mask.is_some() == cells.states.is_some()

@@ -51,7 +51,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(board_view, reimport_board))
         .routes(routes!(import_mesh))
         .routes(routes!(mesh_view, reimport_mesh))
-        .routes(routes!(bevel_view))
+        .routes(routes!(surface_view))
         .routes(routes!(node, update_node, delete_node))
 }
 
@@ -877,17 +877,18 @@ async fn mesh_view(
 
 #[utoipa::path(
     get,
-    path = "/{project_id}/geometry/{node_id}/bevels",
+    path = "/{project_id}/geometry/{node_id}/surface",
     params(NodePath),
-    description = "A boolean's surface with its bevels, as the model would be built now, in the project's length \
-        unit: vertices as x, y, z in turn, triangles as three vertex indices each, and the issues its bevels have.",
+    description = "The surface the server makes of a boolean with bevels, an offset or a shell, as the model would \
+        be built now, in the project's length unit: vertices as x, y, z in turn, triangles as three vertex indices \
+        each, and the node's issues.",
     responses(
         (status = OK, body = BevelView, description = "The surface"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "The node is no boolean with bevels, or is not in the model"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The node is no boolean with bevels, offset or shell, or is not in the model"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
     ),
 )]
-async fn bevel_view(
+async fn surface_view(
     State(state): State<AppState>,
     Path(NodePath {
         project_id,
@@ -898,7 +899,7 @@ async fn bevel_view(
     let view = project
         .read()
         .await
-        .bevel_view(node_id)
+        .surface_view(node_id)
         .map_err(project_error)?;
     Ok(Json(view))
 }

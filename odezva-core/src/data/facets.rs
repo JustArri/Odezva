@@ -120,6 +120,9 @@ impl Outline {
     /// A solid's surface as triangles about `step` across, where it is;
     /// empty for a plane outline.
     pub fn facets(&self, step: Real) -> Vec<Facet> {
+        if let Outline::Offset { .. } | Outline::Shell { .. } = self {
+            return self.level_facets(step);
+        }
         if let Outline::Boolean { .. } = self {
             let leaves = self.leaves();
             let point = |at: [Real; 3]| Point {
@@ -1160,7 +1163,9 @@ fn boundary(profile: &Outline, step: Real) -> Vec<Segment> {
         Outline::Interval { .. }
         | Outline::Solid { .. }
         | Outline::Boolean { .. }
-        | Outline::Beveled { .. } => {}
+        | Outline::Beveled { .. }
+        | Outline::Offset { .. }
+        | Outline::Shell { .. } => {}
     }
     out
 }

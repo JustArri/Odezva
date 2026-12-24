@@ -95,6 +95,32 @@ impl ProjectDefinition {
         }
     }
 
+    /// An offset's or a shell's one child, and how far it moves the
+    /// child's surface out: the offset's distance, or how far its wall
+    /// reaches outside.
+    pub(crate) fn wrapped_child(
+        &self,
+        id: NodeId,
+        si: &impl Fn(Quantity) -> Real,
+    ) -> Option<(NodeId, Real)> {
+        let node = self.geometry.get(id)?;
+        if !node.kind().wraps() {
+            return None;
+        }
+        let reach = match field_values(node.kind(), &self.expressions, si) {
+            NodeKind::Offset { distance, .. } => distance.constant()?,
+            NodeKind::Shell {
+                thickness, side, ..
+            } => side.reach(thickness.constant()?).0,
+            _ => return None,
+        };
+        let children = self.order.children(Some(id), |id| self.geometry.parent(id));
+        let [child] = children[..] else {
+            return None;
+        };
+        Some((child, reach))
+    }
+
     pub(crate) fn solid_of(
         &self,
         id: NodeId,
@@ -115,6 +141,18 @@ impl ProjectDefinition {
         if let Some(shape) = node.shape() {
             let values = field_values(shape, &self.expressions, si);
             return Some((sampled(shape, values), Affine::IDENTITY));
+        }
+        // An offset's or a shell's are its child's, where the child stays
+        // in its frame.
+        if let Some((child, _)) = self.wrapped_child(id, si) {
+            let inner = self.geometry.get(child)?;
+            if inner.place().is_some() || inner.top_level() {
+                return None;
+            }
+            let values = field_values(inner.transform(), &self.expressions, si);
+            let map = Affine::of(&constant_transform(&values)?);
+            let (shape, frame) = self.solid_of(child, si)?;
+            return Some((shape, map.then_after(&frame)));
         }
         if !node.kind().sweeps() {
             return None;
@@ -168,6 +206,25 @@ fn mapped(feature: Feature, map: &Affine) -> Feature {
             corners: face.corners.into_iter().map(|c| map.apply(c)).collect(),
         }),
         ..feature
+    }
+}
+
+/// `feature` moved out along its normal by `by`: an offset's or a
+/// shell's, of its child's.
+fn pushed(feature: Feature, by: Option<&Real>) -> Feature {
+    match (by, feature.normal) {
+        (Some(by), Some(normal)) => Feature {
+            point: std::array::from_fn(|i| feature.point[i] + by * normal[i]),
+            face: feature.face.map(|face| Flat {
+                corners: face
+                    .corners
+                    .into_iter()
+                    .map(|c| std::array::from_fn(|i| c[i] + by * normal[i]))
+                    .collect(),
+            }),
+            ..feature
+        },
+        _ => feature,
     }
 }
 
@@ -760,7 +817,9 @@ impl Resolver<'_> {
                 .and_then(Option::as_ref)
                 .and_then(|shape| {
                     let outline = crate::data::shapes::Outline::new(shape, dimension).ok()?;
-                    let extent = corners(outline.bounds());
+                    let (low, high) = corners(outline.bounds());
+                    let by = self.placer.pushed.get(&id).copied().unwrap_or(0.0);
+                    let extent = (low.map(|v| v - by), high.map(|v| v + by));
                     Some(match self.placer.frames.get(&id) {
                         Some(frame) => moved_extent(extent, frame),
                         None => extent,
@@ -848,6 +907,9 @@ pub(crate) struct Placer {
     wires: BTreeMap<NodeId, WirePoints>,
     /// Every board's pads, in its own frame, in meters.
     boards: BTreeMap<NodeId, Result<Vec<Feature>, String>>,
+    /// How far offsets and shells move their child's features out along
+    /// their normals, m; nested ones add up.
+    pushed: BTreeMap<NodeId, Real>,
     /// Every node's bounds in its own frame, for its bounds anchors.
     extents: BTreeMap<NodeId, Option<Extent>>,
     paths: BTreeMap<NodeId, String>,
@@ -904,6 +966,7 @@ impl Placer {
         let mut wires = BTreeMap::new();
         let mut boards = BTreeMap::new();
         let mut paths = BTreeMap::new();
+        let mut pushed = BTreeMap::new();
         for id in nodes.ids() {
             let node = nodes.get(id).expect("listed");
             let solid = definition.solid_of(id, si);
@@ -913,6 +976,15 @@ impl Placer {
                 frames.insert(id, *frame);
             }
             shapes.insert(id, solid.and_then(|(shape, _)| constant_shape(&shape)));
+            let mut by = 0.0;
+            let mut at = id;
+            while let Some((child, reach)) = definition.wrapped_child(at, si) {
+                by += reach;
+                at = child;
+            }
+            if by != 0.0 {
+                pushed.insert(id, by);
+            }
             if let Some(layout) = definition
                 .stored_profile_of(id)
                 .and_then(crate::data::stretches::layout)
@@ -964,6 +1036,7 @@ impl Placer {
             layouts,
             wires,
             boards,
+            pushed,
             extents: BTreeMap::new(),
             paths,
         };
@@ -1076,7 +1149,7 @@ impl Placer {
             })?;
         let frame = self.frames.get(&id).unwrap_or(&Affine::IDENTITY);
         feature(shape, self.dimension, at, self.layouts.get(&id))
-            .map(|feature| mapped(feature, frame))
+            .map(|feature| pushed(mapped(feature, frame), self.pushed.get(&id)))
             .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]))
     }
 
@@ -1560,7 +1633,7 @@ impl ProjectDefinition {
             own.extend(
                 crate::data::anchors::named_features(shape, dimension, placer.layouts.get(&id))
                     .into_iter()
-                    .map(|feature| mapped(feature, frame)),
+                    .map(|feature| pushed(mapped(feature, frame), placer.pushed.get(&id))),
             );
         }
         // Then the bounds' anchors the node's own names leave free.
