@@ -52,6 +52,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(import_mesh))
         .routes(routes!(mesh_view, reimport_mesh))
         .routes(routes!(surface_view))
+        .routes(routes!(wire_to_tube))
         .routes(routes!(node, update_node, delete_node))
 }
 
@@ -579,6 +580,34 @@ async fn update_node(
     let mut project = project.write().await;
     project.update_node(node_id, patch).map_err(project_error)?;
     let info = project.node(node_id).expect("updated node exists");
+    publish_geometry(&state, project_id, &project, Vec::new());
+    Ok(Json(info))
+}
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/geometry/{node_id}/tube",
+    params(NodePath),
+    description = "Replaces a wire by an object with a tube of the same points, radius and material, for a wire too thick \
+        for its cells. The node keeps its id, name, place in the tree, transform and tags, so what refers to it still does. \
+        A wire along the axes gets its staircase corners as points, written from its points' coordinates.",
+    responses(
+        (status = OK, body = NodeInfo, description = "The node, now an object"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The node is not a wire, or a point of a wire along the axes has no value"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn wire_to_tube(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+) -> ApiResult<Json<NodeInfo>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    project.wire_to_tube(node_id).map_err(project_error)?;
+    let info = project.node(node_id).expect("converted node exists");
     publish_geometry(&state, project_id, &project, Vec::new());
     Ok(Json(info))
 }

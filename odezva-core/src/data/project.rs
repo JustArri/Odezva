@@ -1661,6 +1661,12 @@ impl ProjectDefinition {
         Ok(())
     }
 
+    fn wire_to_tube(&mut self, id: NodeId) -> Result<(), ProjectError> {
+        self.check_board_edit(Some(id), None, None)?;
+        self.geometry.wire_to_tube(id, &mut self.expressions)?;
+        Ok(())
+    }
+
     fn delete_node(&mut self, id: NodeId, with_contents: bool) -> Result<(), ProjectError> {
         if !self.geometry.contains(id) {
             return Err(ProjectError::NodeNotFound(id));
@@ -2957,6 +2963,15 @@ impl Project {
     pub fn update_node(&mut self, id: NodeId, patch: NodePatch) -> Result<(), ProjectError> {
         self.atomically(|definition| {
             definition.update_node(id, patch)?;
+            definition.check_placements()
+        })
+    }
+
+    /// Replaces a wire by an object of a tube on its points, of its radius
+    /// and material, keeping its id, name, place, transform and tags.
+    pub fn wire_to_tube(&mut self, id: NodeId) -> Result<(), ProjectError> {
+        self.atomically(|definition| {
+            definition.wire_to_tube(id)?;
             definition.check_placements()
         })
     }
@@ -8689,6 +8704,67 @@ mod tests {
                 .any(|issue| issue.target == IssueTarget::Node { id: ring }
                     && issue.code == IssueCode::InvalidShape)
         );
+    }
+
+    #[test]
+    fn a_wire_becomes_a_tube_on_its_points_and_its_staircase() {
+        use crate::data::{node::NodeKind, object::Vertex};
+
+        let mut project = Project::new(
+            "wires".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let v = |x: &str, y: &str, z: &str| {
+            Vertex::from(Point::new(Some(x.into()), Some(y.into()), Some(z.into())))
+        };
+        let wire = |name: &str, straight: bool| {
+            let mut input = NodeInput::new(
+                name,
+                NodeKind::Wire {
+                    material: PEC,
+                    path: vec![v("0", "0", "0"), v("a", "0", "0"), v("a", "a", "a")],
+                    radius: "0.1".into(),
+                    straight,
+                },
+            );
+            input.tags = vec!["feed".into()];
+            input
+        };
+        project
+            .create_parameter("a".into(), String::new(), "5".into())
+            .unwrap();
+        let axes = project.create_node(wire("axes", false)).unwrap();
+        let straight = project.create_node(wire("straight", true)).unwrap();
+        project.wire_to_tube(axes).unwrap();
+        project.wire_to_tube(straight).unwrap();
+        assert!(project.wire_to_tube(axes).is_err());
+        let points = |id: NodeId| {
+            let node = project.definition.geometry.get(id).unwrap();
+            assert_eq!(node.name(), if id == axes { "axes" } else { "straight" });
+            assert_eq!(node.tags(), ["feed"]);
+            let NodeKind::Object {
+                material: Some(PEC),
+                shape: Shape::Tube { points, .. },
+            } = crate::data::field::field_infos(node.kind(), &project.definition.expressions)
+            else {
+                panic!("not a tube");
+            };
+            points
+                .iter()
+                .map(|p| {
+                    [&p.x, &p.y, &p.z]
+                        .map(|c| c.as_ref().unwrap().expression.clone())
+                        .join(" ")
+                })
+                .collect::<Vec<_>>()
+        };
+        // Along x, then y, then z: one corner where y and z both move.
+        assert_eq!(points(axes), ["0 0 0", "a 0 0", "a a 0", "a a a"]);
+        assert_eq!(points(straight), ["0 0 0", "a 0 0", "a a a"]);
+        assert!(project.update_model().is_valid());
     }
 
     #[test]

@@ -360,6 +360,12 @@
             meshNotes = imported.notes;
         });
 
+    /** Replaces a wire by an object of a tube on its points; the node keeps its id. */
+    const makeTube = (wire: WireInfo) =>
+        attempt(async () => {
+            ok(await api.wireToTube(store.id, wire.id));
+        });
+
     const reimportBoard = (board: BoardInfo) =>
         attempt(async () => {
             const file = await pickBoardFile();
@@ -2631,6 +2637,23 @@
                 {:else}
                     {@const wire = target}
                     <section class="grid gap-3">
+                        <div class="flex items-center gap-1">
+                            <button
+                                type="button"
+                                class="btn btn-ghost"
+                                onclick={() => makeTube(wire)}>
+                                Make a tube
+                            </button>
+                            <Help title="Make a tube">
+                                <p>
+                                    Replaces the wire by an object with a tube of the same points,
+                                    radius and material, for a wire too thick for its cells. It
+                                    keeps its name, place, transform and tags, and what refers to
+                                    it.
+                                </p>
+                                <p>A wire along the axes gets its corners as points.</p>
+                            </Help>
+                        </div>
                         <div class="grid grid-cols-3 gap-3">
                             <ExprInput
                                 label="Radius"

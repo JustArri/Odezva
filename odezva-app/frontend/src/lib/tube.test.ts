@@ -38,7 +38,7 @@ test('flat ends cut square; round ends close in rings to a point', () => {
     const round = tubeStations(line, 1, false);
     expect(round[0].radius).toBeCloseTo(0, 12);
     expect(round[round.length - 1].radius).toBeCloseTo(0, 12);
-    expect(tubeStations(line, 1, true)).toHaveLength(2);
+    expect(tubeStations(line, 1, true).length).toBe(2);
 });
 
 test('an arc through a point, a closed ring, and lines refused', () => {
@@ -52,8 +52,8 @@ test('an arc through a point, a closed ring, and lines refused', () => {
         { at: [0, 0, 0] }
     ])!;
     expect(ring.closed).toBe(true);
-    expect(tubeLine([{ at: [0, 0, 0] }, { at: [0, 0, 0] }])).toBeNull();
+    expect(tubeLine([{ at: [0, 0, 0] }, { at: [0, 0, 0] }])).toBe(null);
     expect(
         tubeLine([{ at: [0, 0, 0] }, { at: [1, 0, 0], fillet: 5 }, { at: [1, 1, 0] }])
-    ).toBeNull();
+    ).toBe(null);
 });

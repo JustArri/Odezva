@@ -2381,6 +2381,109 @@ impl Nodes {
         Ok(changes)
     }
 
+    /// Replaces a wire by an object of a tube of the same points, radius
+    /// and material, keeping its id, name, place, transform and tags. A
+    /// wire along the axes gets its staircase corners as points, written
+    /// from its points' coordinates.
+    pub(crate) fn wire_to_tube(
+        &mut self,
+        id: NodeId,
+        engine: &mut Engine,
+    ) -> Result<ChangeSet, ProjectError> {
+        let path_name = self.path(id);
+        let node = self.get(id).ok_or(ProjectError::NodeNotFound(id))?;
+        let NodeKind::Wire {
+            material,
+            path,
+            radius,
+            straight,
+        } = field_infos(&node.kind, engine)
+        else {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{path_name}' is a {}, not a wire",
+                node.kind.name()
+            )));
+        };
+        let text = |info: &ExprInfo| info.expression.clone();
+        let source = |vertex: &Vertex<ExprInfo>| Vertex {
+            x: vertex.x.as_ref().map(text),
+            y: vertex.y.as_ref().map(text),
+            z: vertex.z.as_ref().map(text),
+            through: None,
+            fillet: None,
+            chamfer: None,
+            u: vertex.u.as_ref().map(|u| crate::data::object::Stretch {
+                from: u.from.as_ref().map(text),
+                to: u.to.as_ref().map(text),
+                segments: u.segments,
+            }),
+        };
+        let mut points: Vec<Vertex<String>> = Vec::new();
+        if straight {
+            points.extend(path.iter().map(source));
+        } else {
+            let value = |info: &Option<ExprInfo>, axis: &str, k: usize| match info
+                .as_ref()
+                .map(|info| &info.value)
+            {
+                Some(
+                    ExpressionValue::Value { value }
+                    | ExpressionValue::Varying { preview: value, .. },
+                ) => Ok(*value),
+                _ => Err(ProjectError::InvalidNode(format!(
+                    "'{path_name}': path[{k}].{axis} has no value, which the staircase \
+                     corners need"
+                ))),
+            };
+            let mut last: Option<([crate::Real; 3], Vertex<String>)> = None;
+            for (k, vertex) in path.iter().enumerate() {
+                let at = [
+                    value(&vertex.x, "x", k)?,
+                    value(&vertex.y, "y", k)?,
+                    value(&vertex.z, "z", k)?,
+                ];
+                let here = source(vertex);
+                if let Some((from, before)) = &last {
+                    // Along x, then y, then z: each corner only where the
+                    // wire turns there.
+                    let corner =
+                        |x: &Vertex<String>, y: &Vertex<String>, z: &Vertex<String>| Vertex {
+                            x: x.x.clone(),
+                            y: y.y.clone(),
+                            z: z.z.clone(),
+                            ..Vertex::from(Point::new(None, None, None))
+                        };
+                    let moves = [0, 1, 2].map(|i| at[i] != from[i]);
+                    if moves[0] && (moves[1] || moves[2]) {
+                        points.push(corner(&here, before, before));
+                    }
+                    if moves[1] && moves[2] {
+                        points.push(corner(&here, &here, before));
+                    }
+                    if !moves.iter().any(|&m| m) {
+                        last = Some((at, here));
+                        continue;
+                    }
+                }
+                points.push(here.clone());
+                last = Some((at, here));
+            }
+        }
+        let tube = NodeKind::Object {
+            material: Some(material),
+            shape: Shape::Tube {
+                points,
+                radius: radius.expression,
+                ends: crate::data::object::PathEnds::Round,
+            },
+        };
+        let node = self
+            .items
+            .get_mut(id)
+            .ok_or(ProjectError::NodeNotFound(id))?;
+        Ok(replace_fields(&mut node.kind, tube, engine)?)
+    }
+
     /// Deletes a node; the project checks that nothing is in it.
     pub(crate) fn delete(
         &mut self,
