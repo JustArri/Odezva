@@ -1,0 +1,613 @@
+<script lang="ts">
+    import Help from './Help.svelte';
+    import ExprInput from './ExprInput.svelte';
+    import OptionalExpr from './OptionalExpr.svelte';
+    import ShapeFields from './ShapeFields.svelte';
+    import TextCell from './TextCell.svelte';
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
+    import { boardView } from '$lib/boards.svelte';
+    import { intoXZ, inverse, renameAxes } from '$lib/planeFrame';
+    import { select, selectGroup } from '$lib/selection';
+    import { toSource } from '$lib/source';
+    import type { ProjectStore } from '$lib/state/project.svelte';
+    import type { BoardInfo } from '$lib/boards';
+    import type {
+        Anchor,
+        FootprintString,
+        NodeInfo,
+        NodeInput,
+        NodePatch,
+        PointExprInfo,
+        PointString,
+        ShapeExprInfo,
+        ShapeString
+    } from '$lib/generated/editor/models';
+
+    let {
+        store,
+        board,
+        node,
+        unit
+    }: {
+        store: ProjectStore;
+        /** The drawn board the node is or is in. */
+        board: BoardInfo;
+        /** The selected node: the board or one in it. */
+        node: NodeInfo;
+        unit: string;
+    } = $props();
+
+    const details = $derived(store.details!);
+    const view = $derived(boardView(details, board));
+    const frame = intoXZ(['x', 'y']);
+    const packages = ['0201', '0402', '0603', '0805', '1206'];
+
+    let error = $state<string | null>(null);
+
+    async function attempt(work: () => Promise<unknown>) {
+        error = null;
+        try {
+            await work();
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    const patch = (id: number, fields: NodePatch) => edits.nodes.update(store, id, fields);
+    const childrenOf = (id: number) =>
+        details.geometry.filter((entry) => entry.parent === id).sort((a, b) => a.index - b.index);
+    const parentOf = (entry: NodeInfo) =>
+        details.geometry.find((other) => other.id === entry.parent);
+
+    /** Its layers, top first, and its copper ones' names. */
+    const layers = $derived(childrenOf(board.id).filter((entry) => entry.kind === 'board_layer'));
+    const copperLayers = $derived(
+        layers.filter((entry) => entry.kind === 'board_layer' && entry.copper).map((l) => l.name)
+    );
+    const pec = $derived(details.materials.find((m) => m.kind.type === 'pec')?.id ?? 1);
+    const dielectric = $derived(
+        details.materials.find((m) => m.kind.type === 'normal' && /fr-?4/i.test(m.name))?.id ??
+            details.materials.find((m) => m.kind.type === 'normal')?.id ??
+            0
+    );
+
+    /** A name not yet taken among `id`'s children: `base`, then `base2`… */
+    function fresh(base: string, id: number) {
+        const taken = new Set(childrenOf(id).map((entry) => entry.name));
+        if (!taken.has(base)) return base;
+        for (let n = 2; ; n++) if (!taken.has(`${base}${n}`)) return `${base}${n}`;
+    }
+
+    /** Every name taken among the board's parts, for a new part's reference. */
+    function freshReference() {
+        const parts = childrenOf(board.id)
+            .filter((entry) => entry.kind === 'board_parts')
+            .flatMap((entry) => childrenOf(entry.id));
+        const taken = new Set(parts.map((entry) => entry.name));
+        for (let n = 1; ; n++) if (!taken.has(`R${n}`)) return `R${n}`;
+    }
+
+    const add = (parent: number, input: NodeInput) =>
+        attempt(async () =>
+            selectGroup(store.id, await edits.nodes.create(store, { ...input, parent }))
+        );
+
+    const remove = (entry: NodeInfo) =>
+        attempt(async () => {
+            await edits.nodes.remove(store, entry.id);
+            await select(store.id, 'geometry', null);
+        });
+
+    /** Whether a net is in the board's vias. */
+    const inVias = (entry: NodeInfo) => parentOf(entry)?.kind === 'board_vias';
+
+    /** The anchors a copper end or a point may sit on: pads, copper ends and vias. */
+    const anchorChoices = $derived.by(() => {
+        const choices: { key: string; label: string; anchor: Anchor }[] = [];
+        for (const footprint of view?.footprints ?? [])
+            for (const pad of footprint.pads)
+                choices.push({
+                    key: `${board.id}|${pad}`,
+                    label: `pad ${pad}`,
+                    anchor: { node: board.id, at: pad }
+                });
+        const visit = (id: number, path: string, depth: number) => {
+            if (depth > details.geometry.length) return;
+            for (const child of childrenOf(id)) {
+                const here = path ? `${path}/${child.name}` : child.name;
+                if (child.kind === 'copper' && child.shape.type === 'path')
+                    for (const at of ['start', 'end'])
+                        choices.push({
+                            key: `${child.id}|${at}`,
+                            label: `${here} ${at}`,
+                            anchor: { node: child.id, at }
+                        });
+                else if (child.kind === 'via')
+                    choices.push({
+                        key: `${child.id}|center`,
+                        label: here,
+                        anchor: { node: child.id, at: 'center' }
+                    });
+                visit(child.id, here, depth + 1);
+            }
+        };
+        visit(board.id, '', 0);
+        return choices;
+    });
+    const anchorKey = (anchor: Anchor | null | undefined) =>
+        anchor && typeof anchor.node === 'number' ? `${anchor.node}|${anchor.at ?? ''}` : '';
+    const anchorOf = (key: string) =>
+        anchorChoices.find((choice) => choice.key === key)?.anchor ?? null;
+
+    /** A point's source with `anchor` in place of its own. */
+    const pointWith = (point: PointExprInfo, anchor: Anchor | null): PointString => ({
+        x: point.x?.expression ?? '0',
+        y: point.y?.expression ?? '0',
+        ...(anchor ? { anchor } : {})
+    });
+    const pointAxis = (point: PointExprInfo, axis: 'x' | 'y', value: string): PointString => ({
+        ...pointWith(point, point.anchor ?? null),
+        [axis]: value
+    });
+
+    /**
+     * Puts a path's first or last point on `anchor`, its offsets from it
+     * 0, or frees it, keeping its numbers.
+     */
+    function anchorEnd(
+        copper: Extract<NodeInfo, { kind: 'copper' }>,
+        end: 'start' | 'end',
+        anchor: Anchor | null
+    ) {
+        if (!anchor) return patch(copper.id, { [end]: null });
+        const shape = toSource(copper.shape) as ShapeString;
+        if (shape.type !== 'path') return patch(copper.id, { [end]: anchor });
+        const points = [...shape.points];
+        const k = end === 'start' ? 0 : points.length - 1;
+        points[k] = { ...points[k], x: '0', y: '0' };
+        return patch(copper.id, { [end]: anchor, shape: { ...shape, points } });
+    }
+
+    const shapeOf = (shape: ShapeExprInfo) => renameAxes(shape, frame);
+    const shapeBack = (shape: ShapeString) => renameAxes(shape, inverse(frame));
+
+    /** A part's footprint as a request, with `change` applied. */
+    function footprintWith(
+        entry: Extract<NodeInfo, { kind: 'board_part' }>,
+        change: Partial<FootprintString>
+    ): FootprintString {
+        const own = entry.footprint!;
+        return {
+            package: own.package,
+            layer: own.layer,
+            position: pointWith(own.position, own.position.anchor ?? null),
+            ...(own.angle ? { angle: own.angle.expression } : {}),
+            pads: { ...(own.pads ?? {}) },
+            ...change
+        };
+    }
+
+    const kindHelp: Record<string, string> = {
+        board: 'A board drawn here: its outline, and in it the layers top down, the vias and the parts. Bottom copper sits at z = 0; copper takes no height of its own.',
+        board_layer:
+            'A layer of the stackup: copper holds nets, a dielectric is the outline extruded through its thickness.',
+        board_net: 'Copper of one net on its layer, or the vias of one net.',
+        board_vias: 'The board’s plated holes, by net.',
+        board_parts: 'The board’s footprints, by reference.',
+        board_part:
+            'A built-in chip footprint, its pads named by reference and number (R1.1). Add its element yourself, anchored on its pads.',
+        copper: 'A piece of copper on its net’s layer: a path’s ends may sit on pads, other copper ends or vias.',
+        via: 'A plated hole from one copper layer to another, with a pad on each.'
+    };
+</script>
+
+<div class="grid max-w-2xl gap-5 p-5">
+    <div class="flex flex-wrap items-end gap-3">
+        <div class="flex min-w-48 flex-1 flex-col gap-1">
+            <span class="label flex items-center gap-1">
+                Name
+                <Help title="Drawn board">
+                    <p>{kindHelp[node.kind] ?? ''}</p>
+                </Help>
+            </span>
+            <TextCell
+                boxed
+                label="Name"
+                value={node.name}
+                commit={(name) =>
+                    patch(node.id, {
+                        name: name.trim(),
+                        ...(node.kind === 'board_net' ? { net: name.trim() } : {})
+                    })} />
+        </div>
+        <button type="button" class="btn btn-danger" onclick={() => remove(node)}>Delete</button>
+    </div>
+    {#if error}
+        <p class="text-danger text-xs">{error}</p>
+    {/if}
+
+    {#if node.kind === 'board'}
+        <section class="grid gap-2">
+            <span class="label">Outline, x and y</span>
+            {#if node.outline}
+                {@const outline = node.outline}
+                <ShapeFields
+                    shape={shapeOf(outline)}
+                    {unit}
+                    axes={{ x: 'x', z: 'y' }}
+                    commit={(shape) => patch(node.id, { outline: shapeBack(shape) })} />
+            {/if}
+        </section>
+        <section class="grid gap-1">
+            <span class="label">Stackup, top first</span>
+            {#each view?.layers ?? [] as layer (layer.name)}
+                <p class="text-sm tabular-nums">
+                    {layer.name} · {layer.copper ? 'copper' : (layer.material ?? 'dielectric')} ·
+                    {layer.copper
+                        ? `at ${+layer.top.toPrecision(4)} ${unit}`
+                        : `${+(layer.top - layer.bottom).toPrecision(4)} ${unit}`}
+                </p>
+            {/each}
+            {#each view?.notes ?? [] as note, k (k)}
+                <p class="text-danger text-xs">{note}</p>
+            {/each}
+        </section>
+        <div class="flex flex-wrap gap-2">
+            <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() =>
+                    add(node.id, {
+                        kind: 'board_layer',
+                        name: fresh('L', node.id),
+                        material: pec,
+                        copper: true
+                    })}>
+                Add a copper layer
+            </button>
+            <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() =>
+                    add(node.id, {
+                        kind: 'board_layer',
+                        name: fresh('dielectric', node.id),
+                        material: dielectric,
+                        thickness: '1.6'
+                    })}>
+                Add a dielectric
+            </button>
+            {#if !childrenOf(node.id).some((entry) => entry.kind === 'board_vias')}
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => add(node.id, { kind: 'board_vias', name: 'vias' })}>
+                    Add vias
+                </button>
+            {/if}
+            {#if !childrenOf(node.id).some((entry) => entry.kind === 'board_parts')}
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() => add(node.id, { kind: 'board_parts', name: 'parts' })}>
+                    Add parts
+                </button>
+            {/if}
+        </div>
+    {:else if node.kind === 'board_layer'}
+        {@const layer = node}
+        <div class="grid grid-cols-3 items-end gap-3">
+            <label class="flex flex-col gap-1">
+                <span class="label">Material</span>
+                <select
+                    class="control"
+                    value={layer.material}
+                    onchange={(event) =>
+                        attempt(() =>
+                            patch(layer.id, { material: Number(event.currentTarget.value) })
+                        )}>
+                    {#each details.materials as material (material.id)}
+                        <option value={material.id}>{material.name}</option>
+                    {/each}
+                </select>
+            </label>
+            <label class="flex items-center gap-2 text-sm">
+                <input
+                    type="checkbox"
+                    checked={!!layer.copper}
+                    onchange={(event) =>
+                        attempt(() => patch(layer.id, { copper: event.currentTarget.checked }))} />
+                Copper
+            </label>
+            <OptionalExpr
+                label="Thickness"
+                {unit}
+                info={layer.thickness ?? undefined}
+                fallback={layer.copper ? 'none' : 'needed'}
+                initial={layer.copper ? '0.035' : '1.6'}
+                clearLabel="No thickness"
+                commit={(thickness) => patch(layer.id, { thickness: thickness ?? null })} />
+        </div>
+        {#if layer.copper}
+            <div>
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() =>
+                        add(layer.id, {
+                            kind: 'board_net',
+                            name: fresh('net', layer.id),
+                            net: fresh('net', layer.id)
+                        })}>
+                    Add a net
+                </button>
+            </div>
+        {/if}
+    {:else if node.kind === 'board_vias'}
+        <div>
+            <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() =>
+                    add(node.id, {
+                        kind: 'board_net',
+                        name: fresh('net', node.id),
+                        net: fresh('net', node.id)
+                    })}>
+                Add a net
+            </button>
+        </div>
+    {:else if node.kind === 'board_net'}
+        <div class="flex flex-wrap gap-2">
+            {#if inVias(node)}
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={copperLayers.length < 2}
+                    onclick={() =>
+                        add(node.id, {
+                            kind: 'via',
+                            name: fresh('via', node.id),
+                            position: { x: '0', y: '0' },
+                            drill: '0.3',
+                            size: '0.6',
+                            from: copperLayers[0],
+                            to: copperLayers[copperLayers.length - 1]
+                        })}>
+                    Add a via
+                </button>
+            {:else}
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() =>
+                        add(node.id, {
+                            kind: 'copper',
+                            name: fresh('trace', node.id),
+                            shape: {
+                                type: 'path',
+                                width: '1',
+                                points: [
+                                    { x: '0', y: '0' },
+                                    { x: '10', y: '0' }
+                                ]
+                            }
+                        })}>
+                    Add a trace
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() =>
+                        add(node.id, {
+                            kind: 'copper',
+                            name: fresh('copper', node.id),
+                            shape: {
+                                type: 'polygon',
+                                points: [
+                                    { x: '0', y: '0' },
+                                    { x: '5', y: '0' },
+                                    { x: '5', y: '5' },
+                                    { x: '0', y: '5' }
+                                ]
+                            }
+                        })}>
+                    Add a polygon
+                </button>
+            {/if}
+        </div>
+    {:else if node.kind === 'copper'}
+        {@const copper = node}
+        <ShapeFields
+            shape={shapeOf(copper.shape)}
+            {unit}
+            axes={{ x: 'x', z: 'y' }}
+            commit={(shape) => patch(copper.id, { shape: shapeBack(shape) })} />
+        {#if copper.shape.type === 'path'}
+            <div class="grid grid-cols-2 gap-3">
+                {#each ['start', 'end'] as const as end (end)}
+                    <label class="flex flex-col gap-1">
+                        <span class="label flex items-center gap-1">
+                            {end === 'start' ? 'First point on' : 'Last point on'}
+                            <Help title="Anchored ends">
+                                <p>
+                                    The point sits on the pad, copper end or via, moved by its own x
+                                    and y, and follows it when it moves. Anchoring it sets its x and
+                                    y to 0.
+                                </p>
+                            </Help>
+                        </span>
+                        <select
+                            class="control"
+                            value={anchorKey(copper[end])}
+                            onchange={(event) =>
+                                attempt(() =>
+                                    anchorEnd(copper, end, anchorOf(event.currentTarget.value))
+                                )}>
+                            <option value="">Nothing: coordinates</option>
+                            {#each anchorChoices.filter((choice) => choice.anchor.node !== copper.id) as choice (choice.key)}
+                                <option value={choice.key}>{choice.label}</option>
+                            {/each}
+                        </select>
+                    </label>
+                {/each}
+            </div>
+        {/if}
+    {:else if node.kind === 'via'}
+        {@const via = node}
+        <div class="grid grid-cols-3 gap-3">
+            <label class="flex flex-col gap-1">
+                <span class="label">On</span>
+                <select
+                    class="control"
+                    value={anchorKey(via.position.anchor)}
+                    onchange={(event) =>
+                        attempt(() =>
+                            patch(via.id, {
+                                position: pointWith(
+                                    via.position,
+                                    anchorOf(event.currentTarget.value)
+                                )
+                            })
+                        )}>
+                    <option value="">Nothing: coordinates</option>
+                    {#each anchorChoices.filter((choice) => choice.anchor.node !== via.id) as choice (choice.key)}
+                        <option value={choice.key}>{choice.label}</option>
+                    {/each}
+                </select>
+            </label>
+            {#each ['x', 'y'] as const as axis (axis)}
+                <ExprInput
+                    label={axis}
+                    {unit}
+                    info={via.position[axis] ?? undefined}
+                    commit={(value) =>
+                        patch(via.id, { position: pointAxis(via.position, axis, value) })} />
+            {/each}
+            <ExprInput
+                label="Drill"
+                {unit}
+                info={via.drill}
+                commit={(drill) => patch(via.id, { drill })} />
+            <ExprInput
+                label="Pad size"
+                {unit}
+                info={via.size}
+                commit={(size) => patch(via.id, { size })} />
+            <div></div>
+            {#each ['from', 'to'] as const as end (end)}
+                <label class="flex flex-col gap-1">
+                    <span class="label">{end === 'from' ? 'From' : 'To'}</span>
+                    <select
+                        class="control"
+                        value={via[end]}
+                        onchange={(event) =>
+                            attempt(() => patch(via.id, { [end]: event.currentTarget.value }))}>
+                        {#each copperLayers as layer (layer)}
+                            <option value={layer}>{layer}</option>
+                        {/each}
+                    </select>
+                </label>
+            {/each}
+        </div>
+    {:else if node.kind === 'board_parts'}
+        <div>
+            <button
+                type="button"
+                class="btn btn-sm"
+                disabled={!copperLayers.length}
+                onclick={() =>
+                    add(node.id, {
+                        kind: 'board_part',
+                        name: freshReference(),
+                        footprint: {
+                            package: '0402',
+                            layer: copperLayers[0],
+                            position: { x: '0', y: '0' },
+                            pads: {}
+                        }
+                    })}>
+                Add a part
+            </button>
+        </div>
+    {:else if node.kind === 'board_part' && node.footprint}
+        {@const part = node}
+        {@const footprint = node.footprint}
+        <div class="grid grid-cols-3 gap-3">
+            <label class="flex flex-col gap-1">
+                <span class="label">Footprint</span>
+                <select
+                    class="control"
+                    value={footprint.package}
+                    onchange={(event) =>
+                        attempt(() =>
+                            patch(part.id, {
+                                footprint: footprintWith(part, {
+                                    package: event.currentTarget.value
+                                })
+                            })
+                        )}>
+                    {#each packages as name (name)}
+                        <option value={name}>{name}</option>
+                    {/each}
+                </select>
+            </label>
+            <label class="flex flex-col gap-1">
+                <span class="label">Layer</span>
+                <select
+                    class="control"
+                    value={footprint.layer}
+                    onchange={(event) =>
+                        attempt(() =>
+                            patch(part.id, {
+                                footprint: footprintWith(part, {
+                                    layer: event.currentTarget.value
+                                })
+                            })
+                        )}>
+                    {#each copperLayers as layer (layer)}
+                        <option value={layer}>{layer}</option>
+                    {/each}
+                </select>
+            </label>
+            <ExprInput
+                label="Angle"
+                unit="°"
+                info={footprint.angle ?? undefined}
+                commit={(angle) => patch(part.id, { footprint: footprintWith(part, { angle }) })} />
+            {#each ['x', 'y'] as const as axis (axis)}
+                <ExprInput
+                    label={axis}
+                    {unit}
+                    info={footprint.position[axis] ?? undefined}
+                    commit={(value) =>
+                        patch(part.id, {
+                            footprint: footprintWith(part, {
+                                position: pointAxis(footprint.position, axis, value)
+                            })
+                        })} />
+            {/each}
+            <div></div>
+            {#each ['1', '2'] as pad (pad)}
+                <div class="flex flex-col gap-1">
+                    <span class="label">Pad {part.name}.{pad} net</span>
+                    <TextCell
+                        boxed
+                        label="Pad {pad} net"
+                        value={footprint.pads?.[pad] ?? ''}
+                        commit={(net) =>
+                            patch(part.id, {
+                                footprint: footprintWith(part, {
+                                    pads: { ...(footprint.pads ?? {}), [pad]: net.trim() }
+                                })
+                            })} />
+                </div>
+            {/each}
+        </div>
+        <p class="text-muted text-xs">
+            Its element is yours to add, from pad {part.name}.1 to {part.name}.2, as an R, L, C or a
+            block.
+        </p>
+    {/if}
+</div>

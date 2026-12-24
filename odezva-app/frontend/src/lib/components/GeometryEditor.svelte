@@ -41,6 +41,8 @@
     import outputIcon from '@iconify-icons/lucide/scan-line';
     import netIcon from '@iconify-icons/lucide/spline';
     import viasIcon from '@iconify-icons/lucide/circle-dot';
+    import copperIcon from '@iconify-icons/lucide/spline';
+    import viaIcon from '@iconify-icons/lucide/disc';
     import partsIcon from '@iconify-icons/lucide/component';
     import partIcon from '@iconify-icons/lucide/microchip';
     import { profileHolder, isSweep, sweptSheet, type LoftInfo, type SweepInfo } from '$lib/swept';
@@ -140,6 +142,8 @@
     import { boardError, boardView, loadBoards } from '$lib/boards.svelte';
     import {
         boardChild,
+        drawnBoardOf,
+        isDrawnBoard,
         isBoard,
         isBoardLeaf,
         isOfBoard,
@@ -164,6 +168,8 @@
     import OptionalExpr from './OptionalExpr.svelte';
     import Help from './Help.svelte';
     import BoardParts from './BoardParts.svelte';
+    import DrawnBoard from './DrawnBoard.svelte';
+    import { freshName } from '$lib/materials';
     import { modelState } from '$lib/partModels';
 
     let { store }: { store: ProjectStore } = $props();
@@ -224,7 +230,9 @@
         board_net: netIcon,
         board_vias: viasIcon,
         board_parts: partsIcon,
-        board_part: partIcon
+        board_part: partIcon,
+        copper: copperIcon,
+        via: viaIcon
     } as const;
     // 1D projects copy along z only: arrays and mirrors.
     const copyKinds = $derived<CopyKind[]>(
@@ -398,6 +406,31 @@
             boardDialog?.showModal();
         });
 
+    /** Adds a drawn board: a 20 × 10 outline, copper on both sides of a 1.6 core. */
+    const drawBoard = () =>
+        attempt(async () => {
+            const pec = details.materials.find((m) => m.kind.type === 'pec')?.id ?? 1;
+            const core =
+                details.materials.find((m) => m.kind.type === 'normal' && /fr-?4/i.test(m.name))
+                    ?.id ??
+                details.materials.find((m) => m.kind.type === 'normal')?.id ??
+                0;
+            const id = await edits.nodes.create(store, {
+                kind: 'board',
+                name: freshName('board', children(details, parent)),
+                parent,
+                outline: { type: 'box', min: { x: '0', y: '0' }, max: { x: '20', y: '10' } },
+                children: [
+                    { kind: 'board_layer', name: 'F.Cu', material: pec, copper: true },
+                    { kind: 'board_layer', name: 'core', material: core, thickness: '1.6' },
+                    { kind: 'board_layer', name: 'B.Cu', material: pec, copper: true },
+                    { kind: 'board_vias', name: 'vias' },
+                    { kind: 'board_parts', name: 'parts' }
+                ]
+            });
+            await select(store.id, 'geometry', id);
+        });
+
     /** The board a board's child is in. */
     function boardOf(node: NodeInfo): BoardInfo {
         let next: NodeInfo | undefined = node;
@@ -485,7 +518,9 @@
         const ends: { end: number; depth: number; loads: Load[] }[] = [];
         rows.forEach((row, index) => {
             const open =
-                row.kind === 'object' || isBoardLeaf(row.item) || !isCollapsed(folded, row.item);
+                row.kind === 'object' ||
+                isBoardLeaf(row.item, details) ||
+                !isCollapsed(folded, row.item);
             const loads = open ? shownLoadsIn(row.item.id) : [];
             if (!loads.length) return;
             let end = index;
@@ -1877,6 +1912,14 @@
                             class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
                     </span>
                 </button>
+                <button
+                    type="button"
+                    class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
+                    title="Draw a board here: an outline and a two-layer stackup to draw copper on"
+                    aria-label="Draw a board"
+                    onclick={drawBoard}>
+                    <Icon icon={boardIcon} class="size-3.5" />
+                </button>
                 <dialog
                     bind:this={boardDialog}
                     aria-label="Import a KiCad board"
@@ -2316,7 +2359,7 @@
                         style:padding-left="{0.25 + row.depth}rem"
                         onclick={(event) => choose(event, row)}
                         onkeydown={() => {}}>
-                        {#if isBoardLeaf(entry)}
+                        {#if isBoardLeaf(entry, details)}
                             <span class="size-5 shrink-0"></span>
                         {:else}
                             <button
@@ -2358,7 +2401,11 @@
                         {@render placeMarks(entry)}
                         {@render tagChips(ownTags(entry))}
                         <span class="text-muted ml-auto text-xs">
-                            {entry.enabled ? (isBoardLeaf(entry) ? '' : row.size) : 'disabled'}
+                            {entry.enabled
+                                ? isBoardLeaf(entry, details)
+                                    ? ''
+                                    : row.size
+                                : 'disabled'}
                         </span>
                         {@render rowToggles(entry.id, entry.enabled, true)}
                         {@render dropLine(row)}
@@ -2540,6 +2587,19 @@
                     center={space ? null : local && middle(local)}
                     commit={(transform) => patch(target.id, { transform })} />
                 {@render boxInfo(target.id)}
+            </div>
+        {:else if conductor && isDrawnBoard(conductor)}
+            {@const target = conductor}
+            <DrawnBoard {store} board={target as BoardInfo} node={target} {unit} />
+            <div class="grid max-w-2xl gap-5 px-5 pb-5">
+                <PlaceFields {details} {target} commit={(fields) => patch(target.id, fields)} />
+                <TransformFields
+                    transform={target.transform}
+                    {unit}
+                    {flat}
+                    {space}
+                    center={null}
+                    commit={(transform) => patch(target.id, { transform })} />
             </div>
         {:else if conductor}
             {@const target = conductor}
@@ -3032,6 +3092,8 @@
                     center={null}
                     commit={(transform) => patch(target.id, { transform })} />
             </div>
+        {:else if group && drawnBoardOf(details, group)}
+            <DrawnBoard {store} board={drawnBoardOf(details, group)!} node={group} {unit} />
         {:else if group && isOfBoard(group)}
             {@const target = group}
             {@const kindName = label(target.kind)}
