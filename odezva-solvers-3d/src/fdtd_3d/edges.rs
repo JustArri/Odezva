@@ -75,6 +75,18 @@ impl Edges {
             .collect()
     }
 
+    /// Whether a path crosses the plane at `at` normal to `axis`: its
+    /// device cannot then sit on the plane, its edges falling evenly on
+    /// either side, so the run cannot use it as a mirror plane.
+    pub fn cross(&self, axis: usize, at: f64, tolerance: f64) -> bool {
+        self.elements.list.iter().any(|element| {
+            element.end.is_some_and(|end| {
+                let (a, b) = (element.position[axis], end[axis]);
+                a.min(b) < at - tolerance && a.max(b) > at + tolerance
+            })
+        })
+    }
+
     /// Finds each path on the grid: holds its wire edges at 0 and checks its
     /// device edge can take the device: not held, not cut by a conductor's
     /// wall, not taking the general update, and no edge shared with another

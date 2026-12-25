@@ -24,6 +24,7 @@ mod source;
 mod space;
 pub mod subgrid;
 mod surfaces;
+mod symmetry;
 #[cfg(test)]
 mod tests;
 mod tilt;
@@ -822,6 +823,20 @@ fn mesh_settings() -> Vec<SettingSpec> {
                  share of their volume, so a thin film or substrate does not shorten the time \
                  step. 0 meshes every layer.",
             ),
+        SettingSpec::choice(
+            "symmetry",
+            "Symmetry",
+            &[
+                ("auto", "Auto: use mirror planes the model has"),
+                ("off", "Off: run the whole domain"),
+            ],
+        )
+        .grouped("Mesh")
+        .described(
+            "Along an axis whose two faces are alike, the mesher puts a line through the \
+             domain's middle and mirrors the lines about it where the model mirrors, so that a \
+             run may use the plane. Off meshes and runs the whole domain as it is.",
+        ),
         SettingSpec::integer("subpixel", "Subpixel samples", 4)
             .min(1.0, true)
             .max(16.0, true)
@@ -1130,6 +1145,9 @@ struct Problem<'a> {
     port_settings: (f64, usize, (f64, f64)),
     /// With subgridding, the coarse grid around `space`, the fine box.
     outer: Option<subgrid::coupling::Outer>,
+    /// What the grid mirrors through: a run whose drives all lie on a
+    /// plane steps the half below it.
+    planes: Vec<symmetry::Plane>,
     notes: Vec<String>,
 }
 
@@ -1394,6 +1412,52 @@ impl<'a> Problem<'a> {
             }
             faces
         };
+        // Lines that mirror where the model may: both faces alike, not
+        // periodic, symmetry not turned off, and the materials alike at
+        // points of the model's box and their images; the lines' own
+        // inputs are checked as they are made.
+        let mirror_axis = |axis: usize| {
+            let faces = &model.domain.boundaries;
+            let ends = [
+                faces.x_min.zip(faces.x_max),
+                faces.y_min.zip(faces.y_max),
+                Some((faces.z_min, faces.z_max)),
+            ][axis];
+            if settings.choice("symmetry") != "auto"
+                || !ends.is_some_and(|(low, high)| low == high && low != Boundary::Periodic)
+            {
+                return false;
+            }
+            let middle = (ranges[axis].0 + ranges[axis].1) / 2.0;
+            let span = |a: usize| {
+                let (start, end) = ranges[a];
+                let low = model_box[a].max(start);
+                let high = model_box[a + 3].min(end);
+                if high > low {
+                    (low, high)
+                } else {
+                    (start, end)
+                }
+            };
+            const SAMPLES: usize = 17;
+            // Offsets no structure lines up with.
+            let at = |a: usize, k: usize| {
+                let (low, high) = span(a);
+                let fraction = ((k as f64 + 0.5) / SAMPLES as f64 + 0.0137 * (a + 1) as f64) % 1.0;
+                low + fraction * (high - low)
+            };
+            (0..SAMPLES.pow(3)).all(|k| {
+                let point = [k % SAMPLES, k / SAMPLES % SAMPLES, k / SAMPLES / SAMPLES]
+                    .iter()
+                    .enumerate()
+                    .map(|(a, &k)| at(a, k))
+                    .collect::<Vec<_>>();
+                let point = [point[0], point[1], point[2]];
+                let mut image = point;
+                image[axis] = 2.0 * middle - point[axis];
+                materials.at(point) == materials.at(image)
+            })
+        };
         let lines = |axis: usize| {
             let (start, end) = ranges[axis];
             let mut breakpoints = Vec::new();
@@ -1569,6 +1633,23 @@ impl<'a> Problem<'a> {
                         &line_settings,
                     )
                 }
+                None if mirror_axis(axis)
+                    && !edges.cross(axis, (start + end) / 2.0, 1e-9 * (end - start))
+                    && odezva_fdtd::grid::mirrored(
+                        (start, end),
+                        &breakpoints,
+                        &required,
+                        &targets,
+                    ) =>
+                {
+                    odezva_fdtd::grid::mirrored_mesh_lines(
+                        (start, end),
+                        &breakpoints,
+                        &required,
+                        &targets,
+                        &line_settings,
+                    )
+                }
                 None => mesh_lines(
                     (start, end),
                     &breakpoints,
@@ -1716,6 +1797,13 @@ impl<'a> Problem<'a> {
                 mode_frequency / 1e9
             ));
         }
+        let planes = if ports && settings.choice("symmetry") == "auto" && outer.is_none() {
+            let (planes, why) = symmetry::planes(&space, &edges);
+            notes.extend(why);
+            planes
+        } else {
+            Vec::new()
+        };
         let samples = settings.integer("port_mode_samples").max(1) as usize;
         let ports = if ports {
             Ports::new(
@@ -1745,6 +1833,7 @@ impl<'a> Problem<'a> {
             edges,
             port_settings: (mode_frequency, samples, (start, end)),
             outer,
+            planes,
             notes,
         })
     }
@@ -1984,6 +2073,49 @@ impl<'a> Problem<'a> {
             drives,
             reference,
         }))
+    }
+
+    /// The planes a run steps below: those every drive, each a discrete
+    /// port's or a source's sheet, lies on, where its field is even.
+    /// Bloch-periodic runs, ferrites, a model with waveguide ports and,
+    /// on a GPU, nonlinear materials step the whole grid.
+    fn mirror(
+        &self,
+        drivers: &[Driver],
+        gpu: bool,
+        bloch: bool,
+        general: &General,
+    ) -> Option<symmetry::Mirror> {
+        if self.planes.is_empty()
+            || (gpu && general.nonlinear())
+            || bloch
+            || general.ferrite_points() > 0
+            || !self.ports.modes.is_empty()
+            || drivers.is_empty()
+        {
+            return None;
+        }
+        let planes: Vec<_> = self
+            .planes
+            .iter()
+            .filter(|plane| {
+                drivers.iter().all(|driver| match driver.launch {
+                    Launch::Sheet(sheet, _) => {
+                        let element = &self.edges.elements.list[sheet];
+                        let on = |at: f64| {
+                            let line = &self.space.lines[plane.axis];
+                            let length = line.nodes[line.nodes.len() - 1] - line.nodes[0];
+                            (at - plane.at).abs() <= 1e-9 * length
+                        };
+                        on(element.position[plane.axis])
+                            && element.end.is_some_and(|end| on(end[plane.axis]))
+                    }
+                    _ => false,
+                })
+            })
+            .map(|&plane| (plane, 1.0))
+            .collect();
+        (!planes.is_empty()).then(|| symmetry::Mirror::new(planes, self.space.layout))
     }
 
     /// A drive's plane wave, checked against the faces it enters through,
@@ -2499,6 +2631,20 @@ impl<'a> Problem<'a> {
         if general.ferrite_points() > 0 && opened.is_some() {
             return Err(failed("ferrites step on the CPU only".into()));
         }
+        let mirror = self
+            .mirror(&drivers, opened.is_some(), bloch.is_some(), &general)
+            .map(std::sync::Arc::new);
+        if let Some(mirror) = &mirror {
+            let name = match terminal {
+                Some(_) => format!("excitation '{}'", drivers[0].name),
+                None => "the simultaneous run".to_owned(),
+            };
+            warnings.push(format!(
+                "{name} stepped half the grid or less: it mirrors through {}",
+                mirror.describe(1e-3, "mm")
+            ));
+        }
+        fields.set_mirror(mirror.clone());
         let mut outer_run = match &self.outer {
             Some(outer) if opened.is_none() => Some(outer.run(
                 General::new(input, &outer.space, &self.materials).map_err(failed)?,
@@ -2617,6 +2763,7 @@ impl<'a> Problem<'a> {
                     &general,
                     &lumped,
                     bloch.as_ref().map(|(bloch, ..)| (bloch, &bloch_waves[..])),
+                    mirror.as_deref(),
                 )
                 .map_err(failed)?;
                 let mut gpu = gpu;
@@ -2637,6 +2784,7 @@ impl<'a> Problem<'a> {
                             first: Vec::new(),
                             varies: Vec::new(),
                         },
+                        None,
                         None,
                     )
                     .map_err(failed)?;

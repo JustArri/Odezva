@@ -353,6 +353,48 @@ impl Lumped {
         }
     }
 
+    /// Whether `other` holds the same, so that the two can be each
+    /// other's mirror images: resistors, inductors and capacitors of the
+    /// same values and discrete ports of the same impedance. Devices with
+    /// a direction (diodes, sources) or ports of their own (blocks,
+    /// circuits) are never taken for images.
+    pub fn mirrors(&self, other: &Lumped) -> bool {
+        let same = |a: &Option<Property>, b: &Option<Property>| match (a, b) {
+            (None, None) => true,
+            (Some(Property::Constant(a)), Some(Property::Constant(b))) => a == b,
+            (
+                Some(Property::Varying { output, scale }),
+                Some(Property::Varying {
+                    output: other,
+                    scale: other_scale,
+                }),
+            ) => output == other && scale == other_scale,
+            _ => false,
+        };
+        match (&self.kind, &other.kind) {
+            (
+                Kind::Rlc {
+                    topology,
+                    resistance,
+                    inductance,
+                    capacitance,
+                },
+                Kind::Rlc {
+                    topology: other_topology,
+                    resistance: other_resistance,
+                    inductance: other_inductance,
+                    capacitance: other_capacitance,
+                },
+            ) => {
+                topology == other_topology
+                    && same(resistance, other_resistance)
+                    && same(inductance, other_inductance)
+                    && same(capacitance, other_capacitance)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether it belongs to an excitation, whose books are not an
     /// element's.
     pub fn is_excitation(&self) -> bool {

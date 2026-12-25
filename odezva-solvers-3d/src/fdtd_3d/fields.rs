@@ -17,8 +17,10 @@
 use super::{
     general::General,
     space::{Component, Lattice, NONE, Space, span},
+    symmetry::Mirror,
     walls::WallState,
 };
+use std::sync::Arc;
 
 /// The precision the fields are kept and stepped in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -143,11 +145,19 @@ pub(super) struct Fields {
     size: usize,
     /// The straight thin wires' currents and charges.
     pub wires: super::oblique::WireState,
+    /// A half run's planes: it steps below them and reads its image above.
+    mirror: Option<Arc<Mirror>>,
 }
 
 /// One component's values, read in double precision.
 #[derive(Clone, Copy)]
-pub(super) enum Values<'a> {
+pub(super) struct Values<'a> {
+    data: Data<'a>,
+    mirror: Option<(&'a Mirror, Component)>,
+}
+
+#[derive(Clone, Copy)]
+enum Data<'a> {
     Double(&'a [f64]),
     Single(&'a [f32]),
 }
@@ -155,9 +165,13 @@ pub(super) enum Values<'a> {
 impl Values<'_> {
     #[inline]
     pub fn at(self, index: usize) -> f64 {
-        match self {
-            Values::Double(values) => values[index],
-            Values::Single(values) => values[index] as f64,
+        let (index, sign) = match self.mirror {
+            Some((mirror, component)) => mirror.fold(component, index),
+            None => (index, 1.0),
+        };
+        sign * match self.data {
+            Data::Double(values) => values[index],
+            Data::Single(values) => values[index] as f64,
         }
     }
 }
@@ -221,13 +235,28 @@ impl Fields {
             },
             size: space.layout.size(),
             wires: space.oblique.state(),
+            mirror: None,
         }
     }
 
-    /// The value at `index` in the array of all six components.
+    /// Makes this a half run below `mirror`'s planes, or a whole one.
+    pub fn set_mirror(&mut self, mirror: Option<Arc<Mirror>>) {
+        self.mirror = mirror;
+    }
+
+    /// The value at `index` in the array of all six components; above a
+    /// half run's planes, its image's.
     #[inline]
     pub fn get(&self, index: usize) -> f64 {
-        arrays!(&self.storage, arrays => arrays.f[index].wide())
+        let (index, sign) = match &self.mirror {
+            Some(mirror) => {
+                let component = Component::ALL[index / self.size];
+                let (folded, sign) = mirror.fold(component, index % self.size);
+                (component.index() * self.size + folded, sign)
+            }
+            None => (index, 1.0),
+        };
+        sign * arrays!(&self.storage, arrays => arrays.f[index].wide())
     }
 
     #[inline]
@@ -244,9 +273,12 @@ impl Fields {
     /// Component `component`'s values.
     pub fn component(&self, component: Component) -> Values<'_> {
         let range = component.index() * self.size..(component.index() + 1) * self.size;
-        match &self.storage {
-            Storage::Double(arrays) => Values::Double(&arrays.f[range]),
-            Storage::Single(arrays) => Values::Single(&arrays.f[range]),
+        Values {
+            data: match &self.storage {
+                Storage::Double(arrays) => Data::Double(&arrays.f[range]),
+                Storage::Single(arrays) => Data::Single(&arrays.f[range]),
+            },
+            mirror: self.mirror.as_deref().map(|mirror| (mirror, component)),
         }
     }
 
@@ -287,11 +319,13 @@ impl Fields {
     ) -> Result<(), String> {
         general.keep(space, self, false);
         space.walls.keep(walls, self);
-        arrays!(&mut self.storage, arrays => arrays.update(space, false));
+        let mirror = self.mirror.as_deref();
+        arrays!(&mut self.storage, arrays => arrays.update(space, false, mirror));
         then(self);
         space.walls.apply(walls, self);
         general.step(space, self, false)?;
-        arrays!(&mut self.storage, arrays => arrays.ghosts(space));
+        let mirror = self.mirror.as_deref();
+        arrays!(&mut self.storage, arrays => arrays.ghosts(space, mirror));
         Ok(())
     }
 
@@ -307,7 +341,8 @@ impl Fields {
         general.keep(space, self, true);
         let mut wires = std::mem::take(&mut self.wires);
         space.oblique.step_current(space.dt, self, &mut wires);
-        arrays!(&mut self.storage, arrays => arrays.update(space, true));
+        let mirror = self.mirror.as_deref();
+        arrays!(&mut self.storage, arrays => arrays.update(space, true, mirror));
         then(self);
         space.oblique.inject(space, space.dt, self, &mut wires);
         self.wires = wires;
@@ -336,7 +371,8 @@ impl Fields {
     /// cell, general points with their values as they are now and the
     /// energy of nonlinear ones.
     pub fn energy(&self, space: &Space, general: &General) -> f64 {
-        arrays!(&self.storage, arrays => arrays.energy(space, general))
+        let mirror = self.mirror.as_deref();
+        arrays!(&self.storage, arrays => arrays.energy(space, general, mirror))
             + space.oblique.energy(&self.wires)
     }
 }
@@ -363,9 +399,12 @@ impl<T: Real> Arrays<T> {
     /// CPML's ψ added after them where the row has any, and then its
     /// points, so that the loops have no branches and vectorize. The
     /// arithmetic is that of one point at a time, in the same order.
-    fn update(&mut self, space: &Space, electric: bool) {
+    fn update(&mut self, space: &Space, electric: bool, mirror: Option<&Mirror>) {
         let layout = space.layout;
-        let planes = layout.s[2];
+        // A half run's z planes end past its plane.
+        let planes = mirror
+            .and_then(|mirror| mirror.end(2, Lattice::Node))
+            .unwrap_or(layout.s[2]);
         let tasks = (space.pool.threads() * 2).min(planes).max(1);
         let f = Shared(self.f.as_mut_ptr());
         let psi: Vec<Shared<T>> = self
@@ -376,7 +415,7 @@ impl<T: Real> Arrays<T> {
         let coefficients = &self.coefficients;
         let rows: Vec<RowPlan<T>> = (if electric { Component::E } else { Component::H })
             .into_iter()
-            .map(|component| RowPlan::new(space, component, electric, &psi))
+            .map(|component| RowPlan::new(space, component, electric, &psi).below(mirror))
             .collect();
         let task = |k: usize| {
             let (z0, z1) = (k * planes / tasks, (k + 1) * planes / tasks);
@@ -471,9 +510,25 @@ impl<T: Real> Arrays<T> {
     /// stay 0 elsewhere. On a magnetic wall that is tangential H's image
     /// across it: the face's E is half a cell's dual, so 0 there gives
     /// the curl the mirrored ghost would give over a whole one.
-    fn ghosts(&mut self, space: &Space) {
+    ///
+    /// A half run's first cells above its planes take their images.
+    fn ghosts(&mut self, space: &Space, mirror: Option<&Mirror>) {
         let layout = space.layout;
         let size = layout.size();
+        if let Some(mirror) = mirror {
+            for component in Component::H {
+                let base = component.index() * size;
+                for (plane, _) in &mirror.planes {
+                    if component.lattice()[plane.axis] != Lattice::Cell {
+                        continue;
+                    }
+                    for (target, _) in plane_pairs(&layout, plane.axis, plane.p, plane.p) {
+                        let (source, sign) = mirror.fold(component, target);
+                        self.f[base + target] = T::of(sign) * self.f[base + source];
+                    }
+                }
+            }
+        }
         for component in Component::H {
             let lattice = component.lattice();
             for (axis, along) in lattice.into_iter().enumerate() {
@@ -514,7 +569,8 @@ impl<T: Real> Arrays<T> {
         }
     }
 
-    fn energy(&self, space: &Space, general: &General) -> f64 {
+    /// A half run's points each stand for their images too.
+    fn energy(&self, space: &Space, general: &General, mirror: Option<&Mirror>) -> f64 {
         let layout = space.layout;
         let size = layout.size();
         let planes = layout.s[2];
@@ -538,7 +594,11 @@ impl<T: Real> Arrays<T> {
                             if value == 0.0 {
                                 continue;
                             }
-                            let volume = space.volume(component, p);
+                            let volume = space.volume(component, p)
+                                * mirror.map_or(1.0, |mirror| mirror.weight(component, p));
+                            if volume == 0.0 {
+                                continue;
+                            }
                             let absolute = match general.at(component, i) {
                                 Some(point) => {
                                     sum += point.nonlinear_energy(value) * volume;
@@ -681,6 +741,7 @@ struct RowPlan<T> {
     electric: bool,
     /// The component's array.
     base: usize,
+    lattice: [Lattice; 3],
     x: std::ops::Range<usize>,
     y: std::ops::Range<usize>,
     z: std::ops::Range<usize>,
@@ -743,6 +804,7 @@ impl<T: Real> RowPlan<T> {
         Self {
             electric,
             base: component.index() * size,
+            lattice,
             x: span(lattice[0], n[0]),
             y: span(lattice[1], n[1]),
             z: span(lattice[2], n[2]),
@@ -750,6 +812,22 @@ impl<T: Real> RowPlan<T> {
             v: derivative(v, w),
             w: derivative(w, v),
         }
+    }
+
+    /// The plan with its spans ending at a half run's planes.
+    fn below(mut self, mirror: Option<&Mirror>) -> Self {
+        if let Some(mirror) = mirror {
+            let lattice = self.lattice;
+            for (axis, span) in [&mut self.x, &mut self.y, &mut self.z]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(end) = mirror.end(axis, lattice[axis]) {
+                    span.end = span.end.min(end);
+                }
+            }
+        }
+        self
     }
 
     /// Steps the row at (py, pz) over `xs`, `dv` and `dw` scratch rows.

@@ -365,7 +365,11 @@ Left from the [conversion results](conversion.md):
   excitation runs reduced, quarter and half turns, glide and screw
   symmetry, space–time symmetry of traveling-wave modulations, and
   bodies of revolution as a 2D solver of their own
-  ([2D FDTD](fdtd-2d.md#symmetries-later)).
+  ([2D FDTD](fdtd-2d.md#symmetries-later)). The 3D FDTD detects mirror
+  planes on its grid and steps half, a quarter or an eighth of it for
+  runs driven on them, on the CPU and the GPU (built); drives off the
+  planes, port pairs, waveguide ports and plane waves are next
+  ([Mirror planes in the 3D FDTD](fdtd-3d-symmetry.md)).
 - **Arrays**: lattices of a repeated group with index variables (`$i`,
   `$j`) in its expressions are built, as the geometry tree's array nodes,
   solved whole. Still to come for graded and space–time-coded
