@@ -1955,3 +1955,22 @@ in the tree printed one.
 **Fix.** While a board's new view loads, the views draw its last one;
 the 3D view says "Drawing the board…" only for a board never drawn, and
 a board's row names no material.
+
+
+## Undo that left a project unsaved
+
+**Symptom.** Undoing every edit since the last save still showed the
+project as unsaved.
+
+**Cause.** A project reads as unsaved when its fingerprint, a hash of
+the project as saved, differs from the one taken at the save. Undo
+sends the inverse edits, which give back the same content but not the
+same ids: a field added and cleared again, or a node created and
+deleted, left the expressions it took under new ids and the id
+counters moved on.
+
+**Fix.** The expression engine hands out the lowest free expression and
+parameter id and saves its counters as one past the highest id in use,
+so an edit undone gives its ids back. The fingerprint leaves out the
+node, material and signal counters, which never go back since clients
+hold on to those ids.

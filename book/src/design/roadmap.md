@@ -165,6 +165,10 @@ Left from the [conversion results](conversion.md):
   value ([design](units-rescale.md)).
 - **Colors**: done, as property variables in color expressions (`$eps_r`,
   `$sigma`), see [materials](../project/materials.md#preview-color).
+- **Save as** (asked 2026-12-25): to do. Saves an open project under a
+  new name or folder as a project of its own, which stays open in place
+  of the original; the original keeps its last saved state. On the
+  editor's API and in the project bar.
 
 ## 6. Solvers and jobs
 
@@ -225,6 +229,13 @@ Left from the [conversion results](conversion.md):
   Bloch-periodic cells for oblique plane waves. 3D projects take solids, six faces
   and rotations about any axis ([design](project-3d.md)); the GUI shows
   them in a three.js view and edits them in forms.
+- **Preempting jobs**: to do. A job submitted as *preempting* pauses the
+  job its service is running, saves its state and puts it back at the
+  head of the queue, then runs at once; the paused job resumes from where
+  it stopped once nothing preempting is left. Today's priorities only
+  order the queue. It needs each solver to save and restore a run's state
+  (fields, transforms and recorded signals) at a step, which also lets a
+  job survive a restart of its service.
 
 ## 7. After the 3D FDTD
 
