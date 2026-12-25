@@ -898,12 +898,39 @@ and holds the copper you draw.
   keep clear of. What cannot be drawn, such as a part on a layer
   the board lacks, is an issue on its node, and the rest still builds.
 - `GET …/geometry/{node}/board` gives a drawn board as it gives an
-  imported one, with its `file_name` empty.
+  imported one, with its `file_name` empty. Its copper and barrels name
+  the `node` they come from, and its `drawn` part gives each copper
+  path's line and width, the anchors of its copper and vias (`start`,
+  `end`, `center`, dropped as `end@B.Cu`) and its issues by node.
 - In the GUI, the geometry list's *Draw a board* adds a 20 × 10 board
   with copper on both sides of a 1.6 core. Each of its nodes has a form,
   with buttons for what it holds: layers, nets, traces, polygons, zones,
   vias, via fences and parts. A copper end anchored there gets its x and
   y set to 0.
+- The 3D view's *Layout view* button shows a drawn board from above
+  instead, to draw on. The current copper layer is drawn over the
+  others, dimmed; hiding a layer in the tree hides it here. Its tools,
+  each with a key:
+  - **Select** (Esc): click copper to select it; drag a point of the
+    selected trace, polygon or zone. Only points given as plain numbers
+    move: a formula or an anchor is changed in the form.
+  - **Trace** (T): click its points; click the last one again, or press
+    Enter, to end it. Its width is a number or a formula
+    (`microstrip_w(50, h, er)`).
+  - **Polygon** (P) and **zone** (Z): click the corners and the last one
+    again to close; *Fill the whole board* makes a zone without an
+    outline.
+  - **Via** (V), **via fence** (F, on the trace it follows) and **part**
+    (C, of the package chosen).
+
+  Points snap to the grid and, within 8 pixels, to pads, trace ends and
+  vias on the current layer; snapping to one writes an anchor, so the
+  trace follows it. A trace end that touches nothing is marked red, one
+  on copper of its net without an anchor amber; ends on the board's
+  edge, where a port goes, are left alone. While a trace is drawn or
+  selected, the largest clearance of another net's zone on its layer is
+  drawn around it. New copper goes in the net chosen beside the layer;
+  vias and fences go in the board's vias, in the net of that name.
 
 ## Triangle meshes
 

@@ -445,3 +445,18 @@ Phase 2, zones and via fences:
   by itself would help every coplanar and coupled line.
 - **Waveguide ports** refuse a copper sheet that ends exactly on their
   face (see the pitfalls), so these runs used discrete ports and TDR.
+
+Phase 3, the layout view:
+
+- **It replaces the 3D view** while it is on, rather than sharing the
+  page with it: a layout needs the room, and the 3D view is one click
+  away.
+- **Anchors are snapped to on ends only**, as the tree takes them: a
+  trace's first and last points, a via's or a part's position. A middle
+  point snaps to the same places but keeps numbers.
+- **When a pad and a trace end lie on one point**, snapping writes the
+  pad, which is what the trace means to follow.
+- **Drawing writes the same nodes** the forms and the API write; the
+  layout has no state of its own beyond the tool, the layer and the net.
+- **Not yet**: rubber-band selection, moving whole pieces, and editing
+  arcs (`through`) by dragging.
