@@ -822,6 +822,20 @@ fn mesh_settings() -> Vec<SettingSpec> {
                  share of their volume, so a thin film or substrate does not shorten the time \
                  step. 0 meshes every layer.",
             ),
+        SettingSpec::choice(
+            "symmetry",
+            "Symmetry",
+            &[
+                ("auto", "Auto: use mirror planes the model has"),
+                ("off", "Off: run the whole domain"),
+            ],
+        )
+        .grouped("Mesh")
+        .described(
+            "Along an axis whose two faces are alike, the mesher puts a line through the \
+             domain's middle and mirrors the lines about it where the model mirrors, so that a \
+             run may use the plane. Off meshes and runs the whole domain as it is.",
+        ),
         SettingSpec::integer("subpixel", "Subpixel samples", 4)
             .min(1.0, true)
             .max(16.0, true)
@@ -1394,6 +1408,52 @@ impl<'a> Problem<'a> {
             }
             faces
         };
+        // Lines that mirror where the model may: both faces alike, not
+        // periodic, symmetry not turned off, and the materials alike at
+        // points of the model's box and their images; the lines' own
+        // inputs are checked as they are made.
+        let mirror_axis = |axis: usize| {
+            let faces = &model.domain.boundaries;
+            let ends = [
+                faces.x_min.zip(faces.x_max),
+                faces.y_min.zip(faces.y_max),
+                Some((faces.z_min, faces.z_max)),
+            ][axis];
+            if settings.choice("symmetry") != "auto"
+                || !ends.is_some_and(|(low, high)| low == high && low != Boundary::Periodic)
+            {
+                return false;
+            }
+            let middle = (ranges[axis].0 + ranges[axis].1) / 2.0;
+            let span = |a: usize| {
+                let (start, end) = ranges[a];
+                let low = model_box[a].max(start);
+                let high = model_box[a + 3].min(end);
+                if high > low {
+                    (low, high)
+                } else {
+                    (start, end)
+                }
+            };
+            const SAMPLES: usize = 17;
+            // Offsets no structure lines up with.
+            let at = |a: usize, k: usize| {
+                let (low, high) = span(a);
+                let fraction = ((k as f64 + 0.5) / SAMPLES as f64 + 0.0137 * (a + 1) as f64) % 1.0;
+                low + fraction * (high - low)
+            };
+            (0..SAMPLES.pow(3)).all(|k| {
+                let point = [k % SAMPLES, k / SAMPLES % SAMPLES, k / SAMPLES / SAMPLES]
+                    .iter()
+                    .enumerate()
+                    .map(|(a, &k)| at(a, k))
+                    .collect::<Vec<_>>();
+                let point = [point[0], point[1], point[2]];
+                let mut image = point;
+                image[axis] = 2.0 * middle - point[axis];
+                materials.at(point) == materials.at(image)
+            })
+        };
         let lines = |axis: usize| {
             let (start, end) = ranges[axis];
             let mut breakpoints = Vec::new();
@@ -1563,6 +1623,23 @@ impl<'a> Problem<'a> {
                     fixed_mesh_lines(
                         lines,
                         kept,
+                        &breakpoints,
+                        &required,
+                        &targets,
+                        &line_settings,
+                    )
+                }
+                None if mirror_axis(axis)
+                    && !edges.cross(axis, (start + end) / 2.0, 1e-9 * (end - start))
+                    && odezva_fdtd::grid::mirrored(
+                        (start, end),
+                        &breakpoints,
+                        &required,
+                        &targets,
+                    ) =>
+                {
+                    odezva_fdtd::grid::mirrored_mesh_lines(
+                        (start, end),
                         &breakpoints,
                         &required,
                         &targets,
