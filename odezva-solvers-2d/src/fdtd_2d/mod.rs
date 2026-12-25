@@ -821,16 +821,19 @@ impl<'a> Problem<'a> {
         let edge_points = edges.breakpoints();
         let path_ends = crate::recording::path_ends(model);
         let lines = |axis: usize, (start, end): (f64, f64)| {
-            let mut breakpoints = if axis == 0 {
+            // Element, port and monitor path ends must lie on lines: a
+            // geometry breakpoint closer than the smallest cell gives way.
+            let mut required = if axis == 0 {
                 edge_points.0.clone()
             } else {
                 edge_points.1.clone()
             };
-            breakpoints.extend(
+            required.extend(
                 path_ends
                     .iter()
                     .filter_map(|point| if axis == 0 { point.x } else { point.z }),
             );
+            let mut breakpoints = Vec::new();
             breakpoints.extend(model.mask_planes.along(if axis == 0 { 0 } else { 2 }));
             let mut targets = vec![Target {
                 start,
@@ -874,9 +877,23 @@ impl<'a> Problem<'a> {
             let kept = input.mesh_lines.and_then(|kept| kept.axis(2 * axis));
             match kept {
                 Some(kept) => {
-                    fixed_mesh_lines((start, end), kept, &breakpoints, &targets, &line_settings)
+                    let lines = (start, end);
+                    fixed_mesh_lines(
+                        lines,
+                        kept,
+                        &breakpoints,
+                        &required,
+                        &targets,
+                        &line_settings,
+                    )
                 }
-                None => mesh_lines((start, end), &breakpoints, &targets, &line_settings),
+                None => mesh_lines(
+                    (start, end),
+                    &breakpoints,
+                    &required,
+                    &targets,
+                    &line_settings,
+                ),
             }
         };
         let lines_x = lines(0, extent_x)?;

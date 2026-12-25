@@ -168,6 +168,7 @@ impl Mesh {
             mesh_lines(
                 (scene.min[a], scene.max[a]),
                 &breakpoints,
+                &[],
                 &targets,
                 &LineSettings {
                     min_cell_size: floor,
