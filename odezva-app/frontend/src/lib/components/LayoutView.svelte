@@ -978,7 +978,7 @@
                     <span class="text-danger">✕</span>
                     short ·
                     <span class="text-warning">✕</span>
-                    under the board’s clearance
+                    under the board’s clearance or past its outline
                 </span>
             {/if}
             {#each (view?.drawn?.issues ?? []).slice(0, 3) as issue, k (k)}

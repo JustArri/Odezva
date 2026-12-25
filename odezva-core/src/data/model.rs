@@ -795,6 +795,9 @@ pub enum IssueCode {
     /// A drawn board's copper of two nets that touches, or comes closer
     /// than the board's clearance.
     Clearance,
+    /// A drawn board's copper that reaches past its outline, which a made
+    /// board cuts off.
+    PastOutline,
     /// A shape that is not a simple figure: a polygon whose edges cross or
     /// that has no area, or a ring whose inner radius is not below its
     /// outer.
@@ -2794,7 +2797,11 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             self.warnings.push(ModelIssue {
                 target: IssueTarget::Node { id: warning.node },
                 field: None,
-                code: IssueCode::Clearance,
+                code: if warning.past_outline {
+                    IssueCode::PastOutline
+                } else {
+                    IssueCode::Clearance
+                },
                 message: warning.message.clone(),
             });
         }

@@ -164,18 +164,20 @@ pub struct Drawn {
     /// What could not be drawn, by node: it is left out.
     pub issues: Vec<(NodeId, String)>,
     /// Copper of two nets that touches or comes closer than the board's
-    /// clearance, by node.
+    /// clearance, and copper past the outline, by node.
     pub warnings: Vec<Warning>,
 }
 
-/// A short or a gap under the board's clearance: on `node`, at `at` (m),
-/// where the two come closest.
+/// A short or a gap under the board's clearance, on `node`, at `at` (m)
+/// where the two come closest; or copper past the outline, at its farthest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Warning {
     pub node: NodeId,
     pub at: [Real; 2],
     /// Whether the two touch.
     pub short: bool,
+    /// Whether it is copper past the outline.
+    pub past_outline: bool,
     pub message: String,
 }
 
@@ -1476,13 +1478,63 @@ fn clearance_warnings(
                     node: a.node,
                     at,
                     short: gap <= 1e-9,
+                    past_outline: false,
                     message,
                 },
             )
         })
         .collect();
     warnings.sort_by(|x, y| x.0.total_cmp(&y.0));
-    warnings.into_iter().map(|(_, warning)| warning).collect()
+    let mut warnings: Vec<Warning> = warnings.into_iter().map(|(_, warning)| warning).collect();
+    // Copper past the outline: the milling cuts it off a real board, but a
+    // run keeps it. Zones and fences are made inside the board.
+    let board: Vec<Area> = drawn.outline.iter().flat_map(areas_of).collect();
+    let edges: Vec<[[Real; 2]; 2]> = board.iter().flat_map(|area| area.edges()).collect();
+    let past = |p: [Real; 2]| {
+        if board.iter().any(|area| area.contains(p)) {
+            return 0.0;
+        }
+        edges
+            .iter()
+            .map(|&[a, b]| {
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1])
+                    / (d[0] * d[0] + d[1] * d[1]).max(Real::MIN_POSITIVE))
+                .clamp(0.0, 1.0);
+                (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+            })
+            .fold(Real::INFINITY, Real::min)
+    };
+    let mut reported = std::collections::BTreeSet::new();
+    for item in items.iter().filter(|item| !item.made && !edges.is_empty()) {
+        let Some((far, at)) = item
+            .areas
+            .iter()
+            .flat_map(|area| area.edges())
+            .map(|[p, _]| (past(p), p))
+            .max_by(|x, y| x.0.total_cmp(&y.0))
+        else {
+            continue;
+        };
+        // A hair past counts as on the edge, as a flat end there is.
+        if far <= 1e-7 || !reported.insert(item.label.clone()) {
+            continue;
+        }
+        warnings.push(Warning {
+            node: item.node,
+            at,
+            short: false,
+            past_outline: true,
+            message: format!(
+                "{} of {} reaches {} past the board's outline on {}; a made board ends at the outline",
+                item.label,
+                net(item.net),
+                shown(far),
+                item.layer
+            ),
+        });
+    }
+    warnings
 }
 
 /// How far apart two areas are, with where they come closest: 0 where

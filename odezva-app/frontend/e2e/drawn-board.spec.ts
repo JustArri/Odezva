@@ -209,3 +209,27 @@ test('the layout adds nets, names parts by their kind and draws their elements',
         page.locator('a[aria-current="page"]').getByTitle('Unsaved changes')
     ).toBeVisible();
 });
+
+test('a trace past the outline shows a cross', async ({ page, request }) => {
+    const project = await boardWithNet(page, request);
+    const [net] = await nodes(request, project, 'board_net');
+    await call(request, 'POST', `/projects/${project}/geometry`, {
+        kind: 'copper',
+        name: 'over',
+        parent: net.id,
+        shape: {
+            type: 'path',
+            width: '1',
+            points: [
+                { x: '15', y: '5' },
+                { x: '20', y: '5' }
+            ]
+        }
+    });
+    await openLayout(page);
+    await expect(
+        page
+            .getByRole('application', { name: 'Layout of the board' })
+            .locator('g > title', { hasText: "past the board's outline" })
+    ).toHaveCount(1);
+});

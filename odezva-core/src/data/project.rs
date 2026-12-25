@@ -11590,9 +11590,46 @@ mod tests {
         model
             .warnings
             .iter()
-            .filter(|w| w.code == IssueCode::Clearance)
+            .filter(|w| matches!(w.code, IssueCode::Clearance | IssueCode::PastOutline))
             .map(|w| w.message.clone())
             .collect()
+    }
+
+    #[test]
+    fn copper_past_the_outline_is_a_warning_and_copper_up_to_it_none() {
+        let (mut project, _) = matching_network();
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        // The feed and the line end flat on the edge; these reach past it.
+        for (name, ends) in [("flat", "flat"), ("round", "round")] {
+            project
+                .create_node(node(serde_json::json!({
+                    "name": name, "kind": "copper", "parent": "match/F.Cu/RF_OUT",
+                    "shape": {"type": "path", "width": "1", "ends": ends,
+                              "points": [{"x": "19", "y": "5"}, {"x": "20.3", "y": "5"}]}
+                })))
+                .unwrap();
+        }
+        let model = project.update_model();
+        let past: Vec<_> = model
+            .warnings
+            .iter()
+            .filter(|w| w.code == IssueCode::PastOutline)
+            .map(|w| w.message.as_str())
+            .collect();
+        assert_eq!(past.len(), 2, "{past:#?}");
+        assert!(
+            past.contains(
+                &"'match/F.Cu/RF_OUT/flat' of net RF_OUT reaches 0.3 mm past the board's \
+                  outline on F.Cu; a made board ends at the outline"
+            ),
+            "{past:#?}"
+        );
+        assert!(
+            past.iter()
+                .any(|w| w.starts_with("'match/F.Cu/RF_OUT/round' of net RF_OUT reaches 0.")),
+            "{past:#?}"
+        );
     }
 
     #[test]
