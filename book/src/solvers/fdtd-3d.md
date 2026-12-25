@@ -74,7 +74,9 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
 `POST /api/jobs/mesh` gives its mesh without running.
 
 1. **Breakpoints** along each axis at every object's bounding box,
-   merged when closer than `min_cell_size`. A dielectric box (not
+   merged when closer than `min_cell_size`, the first kept; an
+   element's, port's or monitor path's end is always kept, and geometry
+   that close to it gives way. A dielectric box (not
    rotated, not beveled) thinner along an axis than `thin_layers` of the
    cell the targets allow at its middle puts none along it: a 50 µm film
    under a board's traces would otherwise make 50 µm cells, and the time

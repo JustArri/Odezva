@@ -476,3 +476,38 @@ Phase 4, footprints from files:
   file onto a drawn board and imported inside a `.kicad_pcb`, gives the
   same copper and barrels sampled on a 0.1 mm grid, and the same pad
   anchors; on `B.Cu` its pad 1 goes to +x.
+
+Phase 5, the KiCad export:
+
+- **The symbol's file goes with the footprint's** in one answer,
+  `symbol_file_name` and `symbol` beside `file_name` and `footprint`, so
+  the GUI saves both at once.
+- **A custom pad's anchor** is a 0.01 mm circle well inside its piece:
+  the middle of the widest run across the piece at its middle height.
+  KiCad draws a custom pad as its anchor joined with its primitives, so
+  a larger anchor would add copper.
+- **Pieces with holes** go out as one ring cut into each hole, as KiCad
+  writes its fills. Reading them back showed that our import took such
+  rings for crossing polygons, KiCad's own fills too; it now splits them
+  (see [pitfalls](pitfalls.md)).
+- **Part values** come from each part's element: its part number, or
+  its R, L and C with SI prefixes (`1pF`).
+- **No keepout gap**: the keepout covers the outline exactly, so a
+  board's pour stops at the block's edge and meets our pads there.
+- **Not yet**: net ties where two nets touch, blind vias (left out with
+  a note), and placing parts on `B.Cu` checked in KiCad.
+- **Tested**: a matching network (a fenced feed, a 0402 in series, a
+  line with an open stub, ground pours on both sides) exported, placed
+  in a `.kicad_pcb` by the parts list as KiCad would save it, and
+  imported, fills the same copper and barrels on a 0.1 mm grid, with
+  the same nets on the parts' pads
+  (`a_drawn_board_exported_and_placed_in_kicad_imports_as_the_same_copper`).
+  Run on the GPU (40 cells per wavelength, 1–6 GHz at 101 points), both
+  boards' S agree within 0.41 dB and 1.4° in S21 and 0.71 dB and 4.2° in
+  S11, short of the 0.5 dB and 2° hoped for, except at three
+  one-point spikes, at 2.00, 2.35 and 5.45 GHz, that both boards show
+  with different heights. Getting there took two fixes and a script
+  error found (see [pitfalls](pitfalls.md)): element ends now win
+  over nearby geometry in the mesh, and a custom pad's anchor inside
+  its primitives no longer imports as a speck that made the imported
+  board's cells 10 µm.

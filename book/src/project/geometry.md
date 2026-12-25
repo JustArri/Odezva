@@ -833,7 +833,10 @@ and holds the copper you draw.
   place heights come from. Bottom copper sits at z = 0, and copper takes
   no height: a dielectric's `thickness` is needed, and it is the outline
   extruded through it; a copper layer's (`copper: true`) is optional,
-  for a sheet's conductance σ·t.
+  for a sheet's conductance σ·t. Two copper layers with no dielectric
+  between them are refused. The GUI's *Add a copper layer* adds `F.Cu`,
+  then a dielectric and `B.Cu`, then `In1.Cu`, `In2.Cu`… each with a
+  dielectric under it, just above the bottom copper.
 - **Nets** go in a copper layer, or in the board's vias. Copper goes in a
   copper layer's net; a via goes in a net of the vias. A net is named by
   its `net`, which the GUI keeps equal to its node's name.
@@ -842,8 +845,8 @@ and holds the copper you draw.
   first point may sit on anchor `start` and its last on `end`: a pad
   (`{ node: board, at: "C1.1" }`), another path's end
   (`{ node: "match/F.Cu/RF/feed", at: "end" }`) or a via (`center`).
-  The point's own x and y then move it from there, and it follows when
-  that moves. Anchors that come back to themselves are an error on the
+  The point's own x and y then move it from there (`0`, `0` ends it on
+  the anchor), and it follows when that moves. Anchors that come back to themselves are an error on the
   copper.
 - **`zone`** is a copper fill in a copper layer's net: its `outline` (a
   plane shape, or the whole board when absent) less the copper of other
@@ -886,7 +889,12 @@ and holds the copper you draw.
   `position` and `angle` (degrees) place it, `layer` is its copper
   layer, and `pads` names each pad's net. Its pads are anchors as an
   imported board's are, `C1.1` and `C1.1@B.Cu`. A drawn part gets no
-  element by itself: add its R, L, C or block from pad to pad.
+  element by itself: its R, L, C or block goes from pad to pad, in the
+  part. The part's form has *Add its element*, which makes one across
+  its first two pads (an R, L or C by its reference's first letter, to
+  change in the element's form), and links to it once there. In an
+  anchor picker, choosing a part picks its board at its pad 1, and the
+  *At* list gives every pad.
 - **Footprint files**: `POST …/footprints { file_name, content }` reads
   a KiCad `.kicad_mod` and keeps it in the project's `footprints` under
   the name the file gives its footprint (`SOT-23`, a library prefix
@@ -903,6 +911,22 @@ and holds the copper you draw.
   each, and `DELETE …/footprints/{name}` removes one no part uses. In
   the GUI, *Read a footprint file…* sits under a part's footprint
   choice, and the parts node lists the files.
+- **Out to KiCad**: `GET …/geometry/{board}/kicad-footprint` gives a
+  drawn board as `{ file_name, footprint, symbol_file_name, symbol,
+  parts, notes }`, with the parameters' current values. The footprint,
+  in KiCad 8's format, holds each net's copper on an outer layer as
+  `smd` custom pads numbered by the net, one per piece, cut where a
+  part's pad lies, with no mask opening; vias through the board are
+  `thru_hole` pads of their net, and a keepout over the outline stops
+  the board's own pours. The board's origin is the footprint's anchor,
+  y down as KiCad's runs. Parts are footprints of their own: `parts`
+  gives each one's footprint, value, side, place and turn in the same
+  frame, and its pads' nets. The symbol has a pin per net, named and
+  numbered as the pads, so the block goes in the schematic and takes its
+  nets from its wires; it stays out of the BOM. Copper on an inner
+  layer, or an issue on a node, is refused; vias not through the board
+  are left out with a note. In the GUI, *Export to KiCad* on the board
+  saves both files and shows the parts to place.
 - **Anchors on copper** for ports, elements and outputs: a path's
   `start`, `end` and `corner 1`…, a via's `center`, `start` and `end`,
   and each of them dropped to another copper layer, as `start@B.Cu`. A
@@ -929,7 +953,8 @@ and holds the copper you draw.
   each with a key:
   - **Select** (Esc): click copper to select it; drag a point of the
     selected trace, polygon or zone. Only points given as plain numbers
-    move: a formula or an anchor is changed in the form.
+    move: a formula or an anchor is changed in the form. A trace's end
+    dropped on a pad or another end, on its own layer, is anchored there.
   - **Trace** (T): click its points; click the last one again, or press
     Enter, to end it. Its width is a number or a formula
     (`microstrip_w(50, h, er)`).
@@ -947,6 +972,8 @@ and holds the copper you draw.
   selected, the largest clearance of another net's zone on its layer is
   drawn around it. New copper goes in the net chosen beside the layer;
   vias and fences go in the board's vias, in the net of that name.
+  Disabled copper and vias are drawn faint, and in the tree a disabled
+  node's name is struck through.
 
 ## Triangle meshes
 

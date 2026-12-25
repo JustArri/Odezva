@@ -62,7 +62,9 @@ red.
 1. **Breakpoints** along each axis at every object's bounding box, every
    polygon corner (arcs, bevels and paths give their ends and turning
    points), and every element's, discrete port's and source's
-   position and end, merged when closer than `min_cell_size`.
+   position and end, merged when closer than `min_cell_size`: the first
+   is kept, but those ends always are, and geometry that close to one
+   gives way.
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box, at the highest
    frequency, from its largest index over the space it fills, the run's
