@@ -1404,7 +1404,9 @@ method, as the bare grid's end held too much charge; with it the dipole
 reads as Umashankar's did, within 0.1 %. Only materials change, so the
 update keeps its energy and its charge at any bend; each face takes the
 least w of its edges, so none is stiffer than free space for w ≤ 1, and
-past 1 (r > 0.135 Δ) the time step shrinks by √w. The helix is stable
+past 1 (r > 0.135 Δ) the time step shrank by √w (since 2026-12-26 the
+faces across the wire keep μ there and the next ring of axial edges takes
+ε w, as Taniguchi, Baba, Nagaoka and Ametani do, at the full step). The helix is stable
 over 200 ns and radiates as an axial helix, 11–13 dBi on its axis.
 Guarded by `a_staircased_wire_in_a_closed_box_keeps_its_energy` (10⁷
 over 60 ns before), and the dipole and monopole tests, which still hold.
@@ -2065,3 +2067,30 @@ the half dual length alone gives 2H/h. The half cell now steps as the
 whole period does, to rounding on the CPU and to 5·10⁻⁷ on the GPU
 (`a_magnetic_wall_on_a_plane_of_symmetry_leaves_the_fields_as_they_were`).
 The 2D solver already left its ghosts at 0.
+
+## A thin wire that read thicker than its radius
+
+Run as a thin wire, a metal post 0.3 mm in radius across WR-90 reflected
+|S11| 0.861 at 8 GHz, where Marcuvitz's shunt reactance and the meshed
+post both give 0.824: it read as a post of 0.40 mm. Thinner wires read
+worse, 1.8 times their radius at 0.1 mm and 2.5 times at 0.03 mm. The
+axis wire's weight, w = 2/ln(Δ/r), takes a bare line of held edges as a
+wire of e⁻²Δ = 0.135 Δ; the square lattice's own is 0.1985 Δ (its
+Green's function far out, as straight wires already took it), and the
+first ring of four faces holds a quarter of μ in its inductance, not
+the coax's 1/2π. A wave along a wire keeps its speed either way, since ε
+and μ scale together, so dipoles resonated where the moment method has
+them and hid it; a post across a guide reads the inductance alone.
+
+**Fix.** 1/w = 1 + (2/π) ln(0.1985 Δ/r): one at the bare line's radius,
+and the coax's ln(R0/r) added to the ring. The post reads within 0.002
+of Marcuvitz's at 0.3 mm and 0.003 at 0.1 mm (30 cells per wavelength).
+Baba, Nagaoka and Ametani (IEEE Trans. EMC, 2005) measure the bare
+line's near field as a wire of 0.23 Δ and scale σ with ε, as the ring
+does, so a via in a lossy substrate needs nothing more. Railton's own
+weight for cells that are not square, 2 atan(Δ⊥/Δ)(Δ/Δ⊥)/ln(Δ/r), read
+the post twice as far off (0.005); a cylinder whose cells across it are
+more than 3:1, where Taniguchi et al. (2008) find that weight drifting,
+is meshed as a solid instead. Guarded by
+`a_thin_wire_post_reflects_as_its_radius_says` and
+`a_thin_post_runs_as_a_wire_and_scatters_as_the_meshed_post`.

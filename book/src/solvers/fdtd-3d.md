@@ -35,6 +35,7 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `edge_refinement` | Mesh | a number ≥ 0: cells around conductors', sheets' and wires' faces are the largest cell near the model over this; 0 off | 0 |
 | `edge_cells` | Mesh | a number ≥ 0: refined cells reaching out on each side of a metal face | 3 |
 | `cells_per_radius` | Mesh | a number ≥ 0: cells across the smallest radius of each curved solid; 0 leaves curves to the wavelength | 4 |
+| `thin_cylinders` | Mesh | 0 to 0.36: a straight metal cylinder along an axis, such as a via's barrel, whose radius is below this share of the cell its surroundings ask for runs as a thin wire, with no fine cells across it; 0 meshes every cylinder | 0.3 |
 | `sheet_cells` | Mesh | a number ≥ 0: along a metal sheet's or flat conductor's normal, cells near it no larger than its narrowest width over this; 0 off | 2 |
 | `thin_layers` | Mesh | a number ≥ 0: a dielectric box thinner along an axis than this share of the cells around it gets no lines along it and is averaged into them; 0 meshes every layer | 0.5 |
 | `subpixel` | Mesh | 1 to 16: samples per axis over a dual cell where materials meet; 1 staircases | 4 |
@@ -102,7 +103,14 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
    extrusion of an ellipse or ring), also inside booleans and beveled
    ones, asks for cells no longer than its smallest radius over
    `cells_per_radius` across its bounding box, along the axes it curves
-   across: not along a cylinder's or a straight extrusion's axis.
+   across: not along a cylinder's or a straight extrusion's axis. A
+   straight metal cylinder along an axis whose radius is below
+   `thin_cylinders` of the cell the material around its middle asks for
+   (a via's barrel in its substrate) asks for nothing: it runs as a thin
+   wire on a line through its axis, its radius setting its inductance
+   ([wires](../project/geometry.md#sheets-and-wires)), and the run notes
+   it. Where the cells beside it come out under e times its radius, or
+   more than 3:1 across it, it is meshed as a solid after all. It keeps no surface currents of its own.
 6. Cells grade by `max_grading` at most between neighbors, away from
    the refined regions and from cells two close breakpoints make small,
    such as a thin substrate's.
