@@ -432,6 +432,16 @@ impl<'a> Compiler<'a> {
                 let input = self.compile(&arguments[0])?;
                 self.emit(Instruction::Square(input))
             }
+            AstNode::Function {
+                kind: MathFunction::Line(line),
+                arguments,
+            } => {
+                let mut registers = [Register(0); 5];
+                for (slot, argument) in registers.iter_mut().zip(arguments) {
+                    *slot = self.compile(argument)?;
+                }
+                self.emit(Instruction::Line(*line, registers, arguments.len() as u8))
+            }
             AstNode::Function { kind, arguments } => {
                 let first = self.compile(&arguments[0])?;
                 let second = if arguments.len() == 2 {
@@ -508,6 +518,7 @@ fn function_instruction(
         MathFunction::Max => Instruction::Max(first, second()),
         MathFunction::Pow => Instruction::Pow(first, second()),
         MathFunction::Log => Instruction::Log(first, second()),
+        MathFunction::Line(_) => unreachable!("line functions are compiled apart"),
     }
 }
 

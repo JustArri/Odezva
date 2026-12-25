@@ -267,6 +267,10 @@ fn bytecode_math_matches_interactive_engine_evaluation() {
         "max($x, $y)",
         "pow(abs($x) + 1, $y)",
         "log(abs($x) + 1, $y)",
+        "microstrip_z($y, 1.6, 4.5)",
+        "microstrip_w(50, 1.6 + $x, 4.5, 0.035)",
+        "cpwg_w(50, 0.25, $y, 4.5)",
+        "coupled_stripline_z_odd($x + 0.1, 0.2, $y, 4)",
     ];
     let expression_ids: Vec<_> = sources
         .iter()

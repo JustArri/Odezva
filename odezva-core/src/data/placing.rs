@@ -375,6 +375,19 @@ impl ProjectDefinition {
         loads
     }
 
+    /// The drawn board node `id` is in.
+    pub(crate) fn drawn_board_of_node(&self, id: NodeId) -> Option<NodeId> {
+        let mut at = self.geometry.parent(id);
+        while let Some(current) = at {
+            let node = self.geometry.get(current)?;
+            if let NodeKind::Board { .. } = node.kind() {
+                return crate::data::drawn_board::is_drawn(node.kind()).then_some(current);
+            }
+            at = self.geometry.parent(current);
+        }
+        None
+    }
+
     /// Checks an anchor of the point at `path` and stores its node by id.
     pub(crate) fn check_anchor(&self, anchor: &mut Anchor, path: &str) -> Result<(), ProjectError> {
         let id = self
@@ -387,11 +400,39 @@ impl ProjectDefinition {
                 return Ok(());
             }
             let node = self.geometry.get(id).expect("resolved");
+            // A drawn board's pads, copper and vias: checked when it draws,
+            // else left to the model to report.
+            let si = |q| self.units.si_factor(q);
+            if let NodeKind::Copper { .. } | NodeKind::Via { .. } = node.kind() {
+                let Some(board) = self.drawn_board_of_node(id) else {
+                    return Ok(());
+                };
+                if let Ok(drawn) = crate::data::drawn_board::evaluate(self, board, &si)
+                    && let Some(features) = drawn.features.get(&id)
+                    && !features.iter().any(|feature| feature.name == at.trim())
+                {
+                    let names: Vec<&str> = features.iter().map(|f| f.name.as_str()).collect();
+                    return Err(invalid(format!(
+                        "{path}: {} '{}' has no '{at}'; it has {}",
+                        node.kind().name(),
+                        self.geometry.path(id),
+                        names.join(", ")
+                    )));
+                }
+                return Ok(());
+            }
             if let NodeKind::Board { .. } = node.kind() {
-                let board = self
-                    .board_of(id)
-                    .map_err(|error| invalid(format!("{path}: {error}")))?;
-                let pads = crate::data::board::pad_features(&board);
+                let pads = if crate::data::drawn_board::is_drawn(node.kind()) {
+                    match crate::data::drawn_board::evaluate(self, id, &si) {
+                        Ok(drawn) => drawn.pads,
+                        Err(_) => return Ok(()),
+                    }
+                } else {
+                    let board = self
+                        .board_of(id)
+                        .map_err(|error| invalid(format!("{path}: {error}")))?;
+                    crate::data::board::pad_features(&board)
+                };
                 if pads.iter().any(|pad| pad.name == at.trim()) {
                     return Ok(());
                 }
@@ -479,9 +520,13 @@ impl ProjectDefinition {
                 )));
             }
             let id = self.geometry.resolve(&node)?;
-            let (shape, _) = self
-                .solid_of(id, &|_| 1.0)
-                .expect("checked with the anchor");
+            let Some((shape, _)) = self.solid_of(id, &|_| 1.0) else {
+                return Err(invalid(format!(
+                    "{path}: '{at}' of '{}' is no face of a solid; a gap spans the flat faces \
+                     of boxes, polygons and extrusions, and a board's pads are anchored as points",
+                    self.geometry.path(id)
+                )));
+            };
             let zeros = shape.clone().map(&mut |_, _| 0.0);
             let layout = self
                 .stored_profile_of(id)
@@ -895,6 +940,9 @@ impl Resolver<'_> {
                 let (low, high) = file.mesh.0.bounds();
                 Some((low.map(|v| v * scale), high.map(|v| v * scale)))
             }),
+            NodeKind::Board { .. } if crate::data::drawn_board::is_drawn(node.kind()) => {
+                self.placer.drawn_extents.get(&id).copied().flatten()
+            }
             NodeKind::Board { .. } => definition
                 .board_of(id)
                 .ok()
@@ -996,6 +1044,11 @@ pub(crate) struct Placer {
     wires: BTreeMap<NodeId, WirePoints>,
     /// Every board's pads, in its own frame, in meters.
     boards: BTreeMap<NodeId, Result<Vec<Feature>, String>>,
+    /// The anchors of drawn boards' copper and vias, in their board's
+    /// frame, in meters.
+    drawn: BTreeMap<NodeId, Vec<Feature>>,
+    /// Drawn boards' boxes, in their frames, in meters.
+    drawn_extents: BTreeMap<NodeId, Option<([Real; 3], [Real; 3])>>,
     /// How far offsets and shells move their child's features out along
     /// their normals, m; nested ones add up.
     pushed: BTreeMap<NodeId, Real>,
@@ -1054,6 +1107,8 @@ impl Placer {
         let mut layouts = BTreeMap::new();
         let mut wires = BTreeMap::new();
         let mut boards = BTreeMap::new();
+        let mut drawn = BTreeMap::new();
+        let mut drawn_extents = BTreeMap::new();
         let mut paths = BTreeMap::new();
         let mut pushed = BTreeMap::new();
         for id in nodes.ids() {
@@ -1106,7 +1161,18 @@ impl Placer {
                 let counts = crate::data::stretches::counts(path);
                 wires.insert(id, (points, *straight, counts));
             }
-            if let NodeKind::Board { .. } = node.kind() {
+            if crate::data::drawn_board::is_drawn(node.kind()) {
+                match crate::data::drawn_board::evaluate(definition, id, &|q| si(q)) {
+                    Ok(board) => {
+                        boards.insert(id, Ok(board.pads.clone()));
+                        drawn_extents.insert(id, board.extent());
+                        drawn.extend(board.features);
+                    }
+                    Err(error) => {
+                        boards.insert(id, Err(error));
+                    }
+                }
+            } else if let NodeKind::Board { .. } = node.kind() {
                 let pads = definition
                     .board_of(id)
                     .map(|board| crate::data::board::pad_features(&board));
@@ -1125,6 +1191,8 @@ impl Placer {
             layouts,
             wires,
             boards,
+            drawn,
+            drawn_extents,
             pushed,
             extents: BTreeMap::new(),
             paths,
@@ -1205,6 +1273,13 @@ impl Placer {
 
     /// The feature `at` of the node's own shape, points or pads.
     fn own_feature(&self, id: NodeId, at: &str) -> Result<Feature, String> {
+        if let Some(features) = self.drawn.get(&id) {
+            return features
+                .iter()
+                .find(|feature| feature.name == at.trim())
+                .cloned()
+                .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]));
+        }
         if let Some(pads) = self.boards.get(&id) {
             return pads
                 .as_ref()

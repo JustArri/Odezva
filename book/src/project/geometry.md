@@ -28,6 +28,15 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 │   ├── board_vias                               its plated holes, by net
 │   └── board_parts                              its footprints
 │       └── board_part                           one, named by reference
+├── board   { outline }                        a board drawn here, holding yours:
+│   ├── board_layer { material, copper?, thickness? }
+│   │   └── board_net { net }
+│   │       └── copper { shape, start?, end? }   copper on the layer: a plane shape
+│   ├── board_vias
+│   │   └── board_net { net }
+│   │       └── via { position, drill, size, from, to }
+│   └── board_parts
+│       └── board_part { footprint }
 └── mesh    { source, material, scale? }         a triangle mesh, such as an STL file
 
 shape
@@ -796,6 +805,175 @@ rf               board { source: "6f1c…" }
   names, and the copper and outline as loops.
 - A board is no operand of a boolean. Its copper needs a solver with
   `sheets`.
+
+## Drawn boards
+
+A board without a file is drawn in the project: its `outline` is a plane
+shape in x and y (a box or a polygon), and its children are yours to
+make, rename, move and delete. It has the tree of an imported board,
+and holds the copper you draw.
+
+```json
+{ "kind": "board", "name": "match", "outline": { "type": "box", "min": { "x": "0", "y": "0" }, "max": { "x": "L", "y": "20" } },
+  "children": [
+    { "kind": "board_layer", "name": "F.Cu", "material": 1, "copper": true, "children": [
+      { "kind": "board_net", "name": "RF", "net": "RF", "children": [
+        { "kind": "copper", "name": "feed", "shape": { "type": "path", "width": "microstrip_w(50, h, er)",
+          "points": [{ "x": "0", "y": "10" }, { "x": "0", "y": "0" }] },
+          "end": { "node": "match", "at": "C1.1" } } ] } ] },
+    { "kind": "board_layer", "name": "core", "material": 2, "thickness": "h" },
+    { "kind": "board_layer", "name": "B.Cu", "material": 1, "copper": true },
+    { "kind": "board_vias", "name": "vias" },
+    { "kind": "board_parts", "name": "parts", "children": [
+      { "kind": "board_part", "name": "C1", "footprint": { "package": "0402", "layer": "F.Cu",
+        "position": { "x": "12", "y": "10" }, "angle": "90", "pads": { "1": "RF", "2": "GND" } } } ] } ] }
+```
+
+- **Layers** come top down, as on an imported board, and are the one
+  place heights come from. Bottom copper sits at z = 0, and copper takes
+  no height: a dielectric's `thickness` is needed, and it is the outline
+  extruded through it; a copper layer's (`copper: true`) is optional,
+  for a sheet's conductance σ·t. Two copper layers with no dielectric
+  between them are refused. The GUI's *Add a copper layer* adds `F.Cu`,
+  then a dielectric and `B.Cu`, then `In1.Cu`, `In2.Cu`… each with a
+  dielectric under it, just above the bottom copper.
+- **Nets** go in a copper layer, or in the board's vias. Copper goes in a
+  copper layer's net; a via goes in a net of the vias. A net is named by
+  its `net`, which the GUI keeps equal to its node's name.
+- **`copper`** is a `path`, `polygon`, `box` or `circle` in x and y: a
+  sheet on its layer, of the layer's material and thickness. A path's
+  first point may sit on anchor `start` and its last on `end`: a pad
+  (`{ node: board, at: "C1.1" }`), another path's end
+  (`{ node: "match/F.Cu/RF/feed", at: "end" }`) or a via (`center`).
+  The point's own x and y then move it from there (`0`, `0` ends it on
+  the anchor), and it follows when that moves. Anchors that come back to themselves are an error on the
+  copper.
+- **`zone`** is a copper fill in a copper layer's net: its `outline` (a
+  plane shape, or the whole board when absent) less the copper of other
+  nets on its layer grown by `clearance`, their corners round. A zone
+  clears earlier zones of other nets on its layer, so the tree's order
+  is their priority. `connect` says how it meets its own net:
+  - `solid` (the default) fills up to its copper;
+  - `thermal` keeps `thermal_gap` (the clearance when absent) around its
+    net's pads and vias, crossed by four spokes `spoke_width` wide along
+    the pad's axes; its traces join it solid;
+  - `none` keeps its clearance from its own net too.
+
+  `min_width` drops the parts narrower than it, as a board maker's fill
+  does; absent, every part stays. A fill in pieces is one sheet each,
+  named `pour 1`, `pour 2`…
+- **`via`** is a plated hole of `drill` from copper layer `from` to
+  `to`, with a round pad of `size` on each. Its `position` may sit on an
+  anchor as copper's ends do.
+- **`via_fence`** goes in a net of the vias and places vias of `drill`,
+  `size`, `from` and `to` along copper path `along`: rows `offset` from
+  its line, on both sides or one (`rows`: `both`, `left` or `right`,
+  looking from its first point), every `pitch` or a little less so that
+  they reach both ends. A via inside a bend, nearer the line than
+  `offset`, is left out, as is one whose pad comes within `clearance`
+  (none when absent) of another net's copper or via on the layers it
+  crosses. It follows the line when the line changes. A fence that
+  places no via is an issue on its node. A fence's vias reach the line's
+  ends: a port on the domain's face needs the line to go on past the
+  fence, as a short piece of its own.
+
+```json
+{ "kind": "zone", "name": "pour", "clearance": "0.3", "connect": "thermal", "spoke_width": "0.3" }
+{ "kind": "via_fence", "name": "fence", "along": "match/F.Cu/RF/feed", "pitch": "1.5",
+  "offset": "1.5", "drill": "0.3", "size": "0.6", "from": "F.Cu", "to": "B.Cu", "clearance": "0.2" }
+```
+
+- **Parts** take a built-in chip footprint, `0201`, `0402`, `0603`,
+  `0805` or `1206` (two rectangular pads as KiCad's chip resistors have
+  them, pad 1 at −x), or a footprint file the project keeps.
+  `position` and `angle` (degrees) place it, `layer` is its copper
+  layer, and `pads` names each pad's net. Its pads are anchors as an
+  imported board's are, `C1.1` and `C1.1@B.Cu`. A drawn part gets no
+  element by itself: its R, L, C or block goes from pad to pad, in the
+  part. The part's form has *Add its element*, which makes one across
+  its first two pads (an R, L or C by its reference's first letter, to
+  change in the element's form), and links to it once there. In an
+  anchor picker, choosing a part picks its board at its pad 1, and the
+  *At* list gives every pad.
+- **Footprint files**: `POST …/footprints { file_name, content }` reads
+  a KiCad `.kicad_mod` and keeps it in the project's `footprints` under
+  the name the file gives its footprint (`SOT-23`, a library prefix
+  before `:` dropped), which a part's `package` then names. Reading a
+  file of a name already kept replaces it, and every part of it changes;
+  the chip sizes' names are taken. Only pads are read: `smd` pads are
+  copper on their side, `thru_hole` pads copper on each layer they list
+  (`*.Cu` all of them) with a plated barrel through the board, and pads
+  sharing a number share its net; unplated holes, pads without a number,
+  drawings and 3D models are left out, and the answer's `notes` say so.
+  A file's `F.Cu` is the part's own layer and `B.Cu` the outer layer
+  across the board; a part on the bottom is mirrored in x first, as
+  KiCad flips it. `GET …/footprints` lists them with the parts using
+  each, and `DELETE …/footprints/{name}` removes one no part uses. In
+  the GUI, *Read a footprint file…* sits under a part's footprint
+  choice, and the parts node lists the files.
+- **Out to KiCad**: `GET …/geometry/{board}/kicad-footprint` gives a
+  drawn board as `{ file_name, footprint, symbol_file_name, symbol,
+  parts, notes }`, with the parameters' current values. The footprint,
+  in KiCad 8's format, holds each net's copper on an outer layer as
+  `smd` custom pads numbered by the net, one per piece, cut where a
+  part's pad lies, with no mask opening; vias through the board are
+  `thru_hole` pads of their net, and a keepout over the outline stops
+  the board's own pours. The board's origin is the footprint's anchor,
+  y down as KiCad's runs. Parts are footprints of their own: `parts`
+  gives each one's footprint, value, side, place and turn in the same
+  frame, and its pads' nets. The symbol has a pin per net, named and
+  numbered as the pads, so the block goes in the schematic and takes its
+  nets from its wires; it stays out of the BOM. Copper on an inner
+  layer, or an issue on a node, is refused; vias not through the board
+  are left out with a note. In the GUI, *Export to KiCad* on the board
+  saves both files and shows the parts to place.
+- **Anchors on copper** for ports, elements and outputs: a path's
+  `start`, `end` and `corner 1`…, a via's `center`, `start` and `end`,
+  and each of them dropped to another copper layer, as `start@B.Cu`. A
+  discrete port goes from a line's end to the ground under it:
+  `position: { anchor: { node: "match/F.Cu/RF/feed", at: "start" } }`,
+  `end: { anchor: { …, at: "start@B.Cu" } }`.
+- Disabling a layer, a net, copper, a zone, a via, a fence, the parts or
+  a part leaves it out of the model, and out of what zones and fences
+  keep clear of. What cannot be drawn, such as a part on a layer
+  the board lacks, is an issue on its node, and the rest still builds.
+- `GET …/geometry/{node}/board` gives a drawn board as it gives an
+  imported one, with its `file_name` empty. Its copper and barrels name
+  the `node` they come from, and its `drawn` part gives each copper
+  path's line and width, the anchors of its copper and vias (`start`,
+  `end`, `center`, dropped as `end@B.Cu`) and its issues by node.
+- In the GUI, the geometry list's *Draw a board* adds a 20 × 10 board
+  with copper on both sides of a 1.6 core. Each of its nodes has a form,
+  with buttons for what it holds: layers, nets, traces, polygons, zones,
+  vias, via fences and parts. A copper end anchored there gets its x and
+  y set to 0.
+- The 3D view's *Layout view* button shows a drawn board from above
+  instead, to draw on. The current copper layer is drawn over the
+  others, dimmed; hiding a layer in the tree hides it here. Its tools,
+  each with a key:
+  - **Select** (Esc): click copper to select it; drag a point of the
+    selected trace, polygon or zone. Only points given as plain numbers
+    move: a formula or an anchor is changed in the form. A trace's end
+    dropped on a pad or another end, on its own layer, is anchored there.
+  - **Trace** (T): click its points; click the last one again, or press
+    Enter, to end it. Its width is a number or a formula
+    (`microstrip_w(50, h, er)`).
+  - **Polygon** (P) and **zone** (Z): click the corners and the last one
+    again to close; *Fill the whole board* makes a zone without an
+    outline.
+  - **Via** (V), **via fence** (F, on the trace it follows) and **part**
+    (C, of the package chosen).
+
+  Points snap to the grid and, within 8 pixels, to pads, trace ends and
+  vias on the current layer; snapping to one writes an anchor, so the
+  trace follows it. A trace end that touches nothing is marked red, one
+  on copper of its net without an anchor amber; ends on the board's
+  edge, where a port goes, are left alone. While a trace is drawn or
+  selected, the largest clearance of another net's zone on its layer is
+  drawn around it. New copper goes in the net chosen beside the layer;
+  vias and fences go in the board's vias, in the net of that name.
+  Disabled copper and vias are drawn faint, and in the tree a disabled
+  node's name is struck through.
 
 ## Triangle meshes
 

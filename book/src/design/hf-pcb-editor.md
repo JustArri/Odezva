@@ -132,19 +132,28 @@ board "lna match"                    no source: drawn here
 ### Widths from impedance
 
 Expression functions give a line's width for an impedance, and its
-impedance for a width. They are closed-form, as KiCad's calculator is:
+impedance for a width. They are closed-form, as KiCad's calculator is,
+one pair per kind of line:
 
-| Function | Line |
-|---|---|
-| `microstrip_w(z0, h, er, t?)`, `microstrip_z(w, h, er, t?)` | Hammerstad–Jensen, with thickness |
-| `cpwg_w(z0, gap, h, er, t?)`, `cpwg_z(…)` | grounded coplanar waveguide, by conformal mapping |
-| `stripline_w(z0, b, er, t?)`, `stripline_z(…)` | centered stripline, Cohn |
-| `eps_eff_microstrip(w, h, er)` | for lengths in degrees: `lambda_g = c0 / (f √εeff)` |
+| Line | Functions | Model |
+|---|---|---|
+| Microstrip | `microstrip_w(z0, h, er, t?)`, `microstrip_z(w, h, er, t?)` | Hammerstad–Jensen, with thickness |
+| Coplanar waveguide (CPW), no ground below | `cpw_w(z0, gap, h, er, t?)`, `cpw_z(w, gap, h, er, t?)` | conformal mapping on a substrate of finite height |
+| Grounded CPW (CPWG) | `cpwg_w(z0, gap, h, er, t?)`, `cpwg_z(…)` | conformal mapping with the ground below |
+| Stripline, centered | `stripline_w(z0, b, er, t?)`, `stripline_z(…)` | Cohn, with thickness |
+| Stripline, offset | `stripline_offset_w(z0, h1, h2, er, t?)`, `…_z(…)` | Wheeler's parallel-plate split |
+| Edge-coupled microstrip | `coupled_microstrip_w(z_diff, s, h, er, t?)`, `…_z_odd`, `…_z_even` | Kirschning–Jansen |
+| Edge-coupled stripline | `coupled_stripline_w(z_diff, s, b, er, t?)`, `…_z_odd`, `…_z_even` | Cohn |
+| Any of them | `eps_eff_microstrip(w, h, er)`, `eps_eff_cpw(…)`, `eps_eff_cpwg(…)` | for lengths in degrees: `lambda_g = c0 / (f √εeff)` |
 
 They are functions like any others, so a width can follow `pcb_h` while
 a sweep or the optimizer changes the substrate. The run then says what
 the line really is. In the GUI a width field gets a **From impedance…**
-helper that writes the expression from the layer below.
+helper: pick the kind of line, and it writes the expression from the
+layers around it. For CPW and CPWG it writes the gap too, as the
+clearance of the ground zone beside the line (phase 2), and for a
+CPWG it offers a via fence along it. A coupled pair is two paths at the
+spacing `s`, the second anchored beside the first.
 
 ### Ports on a drawn board
 
@@ -176,6 +185,54 @@ canvas of one board, in the GUI.
 - The 3D view and the tree stay as they are. The layout view is one more
   way to see the same nodes, and an agent does all of it through the
   API.
+
+## Footprints from files
+
+Phase 4. A part takes a `.kicad_mod` file's pads as it takes a chip
+size's, so an SMA edge connector, a SOT-23 or an LNA's QFN goes on a
+drawn board.
+
+```
+POST /api/projects/{id}/footprints        { file_name, content }
+→ { name: "SOT-23", pads: ["1", "2", "3"] }
+
+board_part "U1" { footprint: { package: "SOT-23", layer: "F.Cu",
+                               position, angle,
+                               pads: { "1": "RF_IN", "2": "GND", "3": "RF_OUT" } } }
+```
+
+- **Read into the project, by its footprint's name.** The file is kept
+  in the project's `footprints` under the name the file gives its
+  footprint (`SOT-23`), as boards and meshes keep theirs, and `package`
+  names it as it names a chip size. A name says what the part is, to
+  people and agents, where a hash says nothing. Reading a file of a name
+  already kept replaces it, so every part of that package changes; the
+  GUI asks first. The chip sizes' names are taken. A footprint still in
+  use can't be removed.
+- **What is read**: the pads, nothing else. `smd` pads are copper on
+  their layer; `thru_hole` pads are copper on every copper layer they
+  list (`*.Cu` is all of them) with a plated barrel through the board,
+  as a via's; `np_thru_hole` holes, silkscreen, courtyard, fab, mask,
+  paste and 3D models are left out, with a note per kind. Pad shapes are
+  the ones the board import reads: rectangles, rounded rectangles,
+  ovals, circles, trapezoids and custom pads, turned by their own angle.
+- **Pads share numbers**: every pad numbered `2` (a SOT-89's tab and its
+  pin) is on the net `pads` gives `2`. A pad without a number has no net
+  to be on and is left out, with a note.
+- **On the bottom** (`layer: "B.Cu"`) the footprint is mirrored in x, as
+  KiCad flips it, and its `F.` pads go to `B.Cu`.
+- **Anchors and elements** are a chip size's: `U1.3` at its pad's
+  center, `U1.3@B.Cu` dropped, and the part's element by value, part
+  number, diode or multiport block, its pads named by the file's
+  numbers.
+- **Units**: the file's millimeters, into the project's units.
+- **The GUI**: *Read a footprint file* beside the package choice, which
+  lists the chip sizes and the project's footprints.
+- **Tests**: a SOT-23 file of our own (not KiCad's library), read and
+  placed, a trace anchored to its pad 1; a `.kicad_pcb` holding the same
+  footprint, imported, gives the same pads and anchors; a footprint on
+  `B.Cu` mirrored; a thru-hole connector's barrel and its pads on both
+  layers.
 
 ## Out to KiCad
 
@@ -214,6 +271,42 @@ A drawn board's names (nets, references) match the pad numbers and
 parts in the export, so a board that places the footprint and is
 imported back here sees the same nets.
 
+### The export in detail
+
+Phase 5 builds the above, with these choices:
+
+- **The answer** is JSON: `{ file_name, footprint, parts, notes }`, the
+  `.kicad_mod` text, the parts and what was left out. The GUI saves the
+  footprint as `<board>.kicad_mod` and shows the parts in a table to
+  copy.
+- **Frame**: the board's own x and y are the footprint's, its origin the
+  footprint's anchor, y turned over as KiCad's runs down. A part's
+  position is given in the same frame, so it is placed by entering it
+  relative to the footprint.
+- **Values are fixed at export**: the current parameter values, as for a
+  run. After an optimization, export again.
+- **Part pads stay with the parts.** Copper reaching a part's pad stops
+  under it; KiCad joins pads of one net that overlap.
+- **Solder mask**: the pads have no mask opening, so the lines lie under
+  the mask, as traces do. The mask isn't simulated (see below).
+- **Format**: KiCad 8's footprint format, which KiCad 8 and 9 read.
+- **Nets in KiCad**: a `board_only` footprint's pads take their nets in
+  the PCB editor, by hand. With the footprint the export writes a
+  **symbol** (`.kicad_sym`), one pin per net, named and numbered as the
+  pads are, so the block goes in the schematic, takes its nets from its
+  wires, and stays in step through *Update PCB from Schematic*. The
+  footprint is then left out of the BOM but not `board_only`.
+- **A net in pieces** that don't touch on a layer gives a pad per piece,
+  numbered alike: a custom pad is one piece, and KiCad allows pads of
+  one number. Copper on inner layers is refused, saying so.
+- **The test, end to end**: a matching network drawn here (a line, a
+  stub, a 0402 and a fenced ground) is exported; the test writes a
+  `.kicad_pcb` with the same stackup that places the footprint and the
+  part, as KiCad would save it, imports it, and runs both: S of the
+  imported board within 0.5 dB and 2° of the drawn one's to 6 GHz. The
+  footprint and symbol are also opened in KiCad by hand, once, and what
+  KiCad's DRC says is recorded.
+
 ## Where it can mislead
 
 - **The formulas are approximate**: about 1% for microstrip in their
@@ -225,18 +318,24 @@ imported back here sees the same nets.
 - **A footprint's pad is one net.** A block that joins two nets, such as
   a ground split, needs `net_tie_pad_groups` in the export. It is given
   when two nets of the board touch.
+- **The solder mask** isn't in the model. Over a microstrip it lowers
+  the impedance by a few percent (more for coupled lines); a mask layer
+  as a thin dielectric on a drawn board waits for a use.
 
 ## Phases
 
 1. **Drawn boards**: a board without a source; layers, nets, `copper`,
    `via` and parts with built-in chip footprints, anchors on ends and
-   pads, the impedance functions. API and tree forms. Tests: a drawn
+   pads, the impedance functions for every kind of line. API and tree
+   forms. Tests: a drawn
    microstrip line matched to a port, its S11 low and its impedance by
    TDR near `microstrip_z`; a drawn board and the same board written as
    a `.kicad_pcb` and imported give the same model.
 2. **Zones and fences**: fills with clearance, thermal spokes and
-   `min_width`; `via_fence`. Tests: a grounded CPW drawn with a zone and
-   a fence, against `cpwg_z`; a thermal connection's spokes.
+   `min_width`; `via_fence`. Tests: a CPW and a grounded CPW drawn with
+   zones (the CPWG with a fence) against `cpw_z` and `cpwg_z`; an
+   edge-coupled pair's odd and even impedances; a thermal connection's
+   spokes.
 3. **The layout view** in the GUI: layers, tools, snapping to anchors,
    open ends flagged.
 4. **Footprints from files**: `.kicad_mod` read into the project, its
@@ -274,3 +373,141 @@ Accepted as written on 2026-12-24:
    the 3D view.
 4. **The export is custom pads per net** with the fill fixed, outer
    layers first.
+
+Accepted as written on 2026-12-25:
+
+5. **Footprint files are kept by their footprint's name**, which
+   `package` names as it names a chip size; only pads are read.
+6. **The export writes a symbol** with one pin per net beside the
+   footprint, so the block takes its nets from the schematic.
+
+## As built
+
+Phase 1, drawn boards and the line functions:
+
+- **Anchors** sit on a path's ends only, `start` and `end` on copper,
+  and on a via's or a part's `position`; a polygon's points take
+  numbers. A path's ends are where a line joins a pad or another line,
+  and one way of joining is enough. The drop to another layer is there
+  for copper as for pads (`feed.start@B.Cu`), so a port needs nothing
+  more.
+- **A drawn part gets no element by itself**: there is no value or part
+  number to give it one, so it is added from pad to pad, as any element.
+- **Copper is a sheet** with its layer's thickness for σ·t. Copper as a
+  solid of the layer's thickness waits for a use, as it does for
+  imported boards.
+- **The coupled lines' functions take no thickness.** The coupled
+  microstrip is Garg and Bahl's, not Kirschning and Jansen's: checked
+  against a quasi-static solve of the pair, it is within 5 % to a gap of
+  2h, and fades to the single line past it. The offset stripline is two
+  centered striplines in parallel.
+- **The tests**: a drawn 50 Ω microstrip on 1.524 mm, εr 3.66, between
+  discrete ports from its ends to the ground under them, gives 48.0 Ω
+  at 1 GHz from its S11 and S21 (|S11| −28 dB), and the same line drawn
+  for 30 Ω gives 29.0 Ω; a drawn board and the same board in a
+  `.kicad_pcb` fill the same points.
+- **The GUI** has forms per node and a *Draw a board* button; drawing in
+  a layout view is phase 3.
+
+Phase 2, zones and via fences:
+
+- **A zone's fill is computed here**, by clipping plane regions in a
+  module of our own: its outline (or the board's) less other nets'
+  copper grown by the clearance, a stadium along each edge so the
+  corners come out round, then `min_width` as an opening (shrunk by half
+  of it and grown back), then the spokes. A fill in pieces is a sheet
+  per piece. Islands of the fill that touch none of its net's copper
+  stay; dropping them, as KiCad does by default, waits for a use.
+- **Zones on one layer** clear the zones of other nets before them in the
+  tree: the tree's order is KiCad's priority.
+- **Thermal spokes** go to pads and vias only, four along the pad's axes,
+  a via's along x and y; traces join a thermal zone solid.
+- **Disabled copper** is nothing a zone or a fence keeps clear of.
+- **A fence reaches its line's ends.** A port on the domain's face needs
+  the line to go on past the fence, as a short piece anchored to it.
+  Margins at the ends wait for a use.
+- **The tests**: the pour clears its 0.3 mm beside a line, follows the
+  line when it widens, stops clearing a disabled one, and joins a
+  capacitor's pads by spokes; a fence puts its rows 1.5 mm off the line
+  and says so when its clearance leaves no via. On the GPU, by TDR from
+  a pulse to 10 GHz on 76 mm lines, flat between the ports:
+
+  | Line | Drawn for | Formula | Quasi-static | FDTD, gap ½ cell | FDTD, gap 4 cells |
+  |---|---|---|---|---|---|
+  | CPWG, gap 0.3, fenced | 50 Ω | 50 | 49.9 | 41.8 | 47.3 |
+  | CPW, gap 0.3 | 50 Ω | 50 | | | 47.6 |
+  | coupled microstrip, odd | 100 Ω diff. | 50.0 | 49.8 | 34.1 | 47.1 |
+  | coupled microstrip, even | | 87.5 | 86.0 | 77.3 | 84.8 |
+
+  The formulas hold; what is left is the mesh. A gap of 0.3 mm in cells
+  of 0.5 mm reads 15–30 % low, and needs a mesh rule on the line
+  (`edge_step` 0.075 mm here). Refining narrow gaps between conductors
+  by itself would help every coplanar and coupled line.
+- **Waveguide ports** refuse a copper sheet that ends exactly on their
+  face (see the pitfalls), so these runs used discrete ports and TDR.
+
+Phase 3, the layout view:
+
+- **It replaces the 3D view** while it is on, rather than sharing the
+  page with it: a layout needs the room, and the 3D view is one click
+  away.
+- **Anchors are snapped to on ends only**, as the tree takes them: a
+  trace's first and last points, a via's or a part's position. A middle
+  point snaps to the same places but keeps numbers.
+- **When a pad and a trace end lie on one point**, snapping writes the
+  pad, which is what the trace means to follow.
+- **Drawing writes the same nodes** the forms and the API write; the
+  layout has no state of its own beyond the tool, the layer and the net.
+- **Not yet**: rubber-band selection, moving whole pieces, and editing
+  arcs (`through`) by dragging.
+
+Phase 4, footprints from files:
+
+- **The file is kept whole**, as a board's is, and read again when the
+  model is built (once per text), so a project carries what it was made
+  from and a newer reader reads more of it.
+- **A part's other side** is the outer copper layer across the board
+  from its own: a file's `B.Cu` pads on a part on `F.Cu` go to the
+  bottom layer, whatever the stack's layers are named.
+- **A plated pad's barrel** spans the board's outer copper layers, with
+  the pad's larger side as its size, and is drawn as a via's.
+- **Tested** against the board import: the same footprint, one rounded
+  pad, one turned pad, one plated pad and an unplated hole, read from a
+  file onto a drawn board and imported inside a `.kicad_pcb`, gives the
+  same copper and barrels sampled on a 0.1 mm grid, and the same pad
+  anchors; on `B.Cu` its pad 1 goes to +x.
+
+Phase 5, the KiCad export:
+
+- **The symbol's file goes with the footprint's** in one answer,
+  `symbol_file_name` and `symbol` beside `file_name` and `footprint`, so
+  the GUI saves both at once.
+- **A custom pad's anchor** is a 0.01 mm circle well inside its piece:
+  the middle of the widest run across the piece at its middle height.
+  KiCad draws a custom pad as its anchor joined with its primitives, so
+  a larger anchor would add copper.
+- **Pieces with holes** go out as one ring cut into each hole, as KiCad
+  writes its fills. Reading them back showed that our import took such
+  rings for crossing polygons, KiCad's own fills too; it now splits them
+  (see [pitfalls](pitfalls.md)).
+- **Part values** come from each part's element: its part number, or
+  its R, L and C with SI prefixes (`1pF`).
+- **No keepout gap**: the keepout covers the outline exactly, so a
+  board's pour stops at the block's edge and meets our pads there.
+- **Not yet**: net ties where two nets touch, blind vias (left out with
+  a note), and placing parts on `B.Cu` checked in KiCad.
+- **Tested**: a matching network (a fenced feed, a 0402 in series, a
+  line with an open stub, ground pours on both sides) exported, placed
+  in a `.kicad_pcb` by the parts list as KiCad would save it, and
+  imported, fills the same copper and barrels on a 0.1 mm grid, with
+  the same nets on the parts' pads
+  (`a_drawn_board_exported_and_placed_in_kicad_imports_as_the_same_copper`).
+  Run on the GPU (40 cells per wavelength, 1–6 GHz at 101 points), both
+  boards' S agree within 0.41 dB and 1.4° in S21 and 0.71 dB and 4.2° in
+  S11, short of the 0.5 dB and 2° hoped for, except at three
+  one-point spikes, at 2.00, 2.35 and 5.45 GHz, that both boards show
+  with different heights. Getting there took two fixes and a script
+  error found (see [pitfalls](pitfalls.md)): element ends now win
+  over nearby geometry in the mesh, and a custom pad's anchor inside
+  its primitives no longer imports as a speck that made the imported
+  board's cells 10 µm.

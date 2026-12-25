@@ -1470,13 +1470,15 @@ impl<'a> Problem<'a> {
                 }
             }
             targets.extend(rules.targets(axis, (start, end)));
-            breakpoints.extend(edges.breakpoints(axis));
-            breakpoints.extend(model.mask_planes.along(axis));
-            breakpoints.extend(
+            // Element, port and monitor path ends must lie on lines: a
+            // geometry breakpoint closer than the smallest cell gives way.
+            let mut required = edges.breakpoints(axis);
+            required.extend(
                 path_ends
                     .iter()
                     .filter_map(|point| [point.x, point.y, point.z][axis]),
             );
+            breakpoints.extend(model.mask_planes.along(axis));
             for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
                 if !ignored {
                     breakpoints.push(sheet.bounds[axis]);
@@ -1557,9 +1559,23 @@ impl<'a> Problem<'a> {
             }
             match input.mesh_lines.and_then(|kept| kept.axis(axis)) {
                 Some(kept) => {
-                    fixed_mesh_lines((start, end), kept, &breakpoints, &targets, &line_settings)
+                    let lines = (start, end);
+                    fixed_mesh_lines(
+                        lines,
+                        kept,
+                        &breakpoints,
+                        &required,
+                        &targets,
+                        &line_settings,
+                    )
                 }
-                None => mesh_lines((start, end), &breakpoints, &targets, &line_settings),
+                None => mesh_lines(
+                    (start, end),
+                    &breakpoints,
+                    &required,
+                    &targets,
+                    &line_settings,
+                ),
             }
         };
         let boundaries = &model.domain.boundaries;

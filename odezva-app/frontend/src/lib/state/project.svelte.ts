@@ -220,6 +220,9 @@ export class ProjectStore {
             case 'PartModels':
                 details.part_models = change.data.part_models;
                 break;
+            case 'Footprints':
+                details.footprints = change.data.footprints;
+                break;
             case 'Model':
                 this.model = change.data.model;
                 details.model_revision = change.data.model.revision;

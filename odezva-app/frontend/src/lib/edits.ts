@@ -6,6 +6,7 @@
 
 import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
+import { drawnBoardOf } from '$lib/boards';
 import type {
     NodeRef,
     CreateParameter,
@@ -15,6 +16,7 @@ import type {
     ElementPatch,
     CellsString,
     LatticeStepString,
+    FootprintString,
     PointString,
     CircuitString,
     ExcitationInput,
@@ -252,22 +254,75 @@ function nodeFields(info: NodeInfo): NodeInput {
             return {
                 ...common,
                 kind: 'board',
-                source: info.source
+                ...(info.source ? { source: info.source } : {}),
+                ...(info.outline ? { outline: toSource(info.outline) as ShapeString } : {})
             };
-        // A board's import makes these; they come back with it.
+        // A KiCad board's import makes these, and they come back with it; a
+        // drawn board's come back as its children.
         case 'board_layer':
             return {
                 ...common,
                 kind: 'board_layer',
                 material: info.material,
+                copper: !!info.copper,
                 ...(info.thickness ? { thickness: info.thickness.expression } : {})
             };
         case 'board_net':
             return { ...common, kind: 'board_net', net: info.net };
         case 'board_vias':
         case 'board_parts':
-        case 'board_part':
             return { ...common, kind: info.kind };
+        case 'board_part':
+            return {
+                ...common,
+                kind: 'board_part',
+                ...(info.footprint
+                    ? { footprint: toSource(info.footprint) as FootprintString }
+                    : {})
+            };
+        case 'copper':
+            return {
+                ...common,
+                kind: 'copper',
+                shape: toSource(info.shape) as ShapeString,
+                ...(info.start ? { start: info.start } : {}),
+                ...(info.end ? { end: info.end } : {})
+            };
+        case 'via':
+            return {
+                ...common,
+                kind: 'via',
+                position: toSource(info.position) as PointString,
+                drill: info.drill.expression,
+                size: info.size.expression,
+                from: info.from,
+                to: info.to
+            };
+        case 'zone':
+            return {
+                ...common,
+                kind: 'zone',
+                ...(info.outline ? { outline: toSource(info.outline) as ShapeString } : {}),
+                clearance: info.clearance.expression,
+                ...(info.connect && info.connect !== 'solid' ? { connect: info.connect } : {}),
+                ...(info.spoke_width ? { spoke_width: info.spoke_width.expression } : {}),
+                ...(info.thermal_gap ? { thermal_gap: info.thermal_gap.expression } : {}),
+                ...(info.min_width ? { min_width: info.min_width.expression } : {})
+            };
+        case 'via_fence':
+            return {
+                ...common,
+                kind: 'via_fence',
+                along: info.along,
+                pitch: info.pitch.expression,
+                offset: info.offset.expression,
+                ...(info.rows && info.rows !== 'both' ? { rows: info.rows } : {}),
+                drill: info.drill.expression,
+                size: info.size.expression,
+                from: info.from,
+                to: info.to,
+                ...(info.clearance ? { clearance: info.clearance.expression } : {})
+            };
         case 'mesh':
             return {
                 ...common,
@@ -281,9 +336,9 @@ function nodeFields(info: NodeInfo): NodeInput {
 
 /** A node and what it holds, to create them again. */
 function nodeTree(details: ProjectDetails, info: NodeInfo, depth = 0): NodeInput {
-    // A board makes its children again from its file.
+    // A KiCad board makes its children again from its file.
     const children =
-        depth > details.geometry.length || info.kind === 'board'
+        depth > details.geometry.length || (info.kind === 'board' && info.source)
             ? []
             : details.geometry
                   .filter((entry) => entry.parent === info.id)
@@ -299,7 +354,7 @@ function nodeTree(details: ProjectDetails, info: NodeInfo, depth = 0): NodeInput
 }
 
 /** A patch that sets a node back to `info`. */
-function nodePatch(info: NodeInfo): NodePatch {
+function nodePatch(info: NodeInfo, details: ProjectDetails | null): NodePatch {
     const fields: Partial<NodeInput> = nodeFields(info);
     delete fields.kind;
     if (info.kind === 'board') {
@@ -308,7 +363,7 @@ function nodePatch(info: NodeInfo): NodePatch {
         delete board.source;
         return board as NodePatch;
     }
-    if (info.kind.startsWith('board_')) {
+    if (info.kind.startsWith('board_') && !(details && drawnBoardOf(details, info))) {
         // Its import names and places it: only these change.
         return {
             enabled: info.enabled,
@@ -317,6 +372,29 @@ function nodePatch(info: NodeInfo): NodePatch {
                 ? { material: info.material, thickness: info.thickness?.expression ?? null }
                 : {})
         };
+    }
+    if (info.kind === 'copper') {
+        const copper = fields as Partial<Extract<NodeInput, { kind: 'copper' }>>;
+        return { ...copper, start: copper.start ?? null, end: copper.end ?? null } as NodePatch;
+    }
+    if (info.kind === 'zone') {
+        const zone = fields as Partial<Extract<NodeInput, { kind: 'zone' }>>;
+        return {
+            ...zone,
+            outline: zone.outline ?? null,
+            connect: zone.connect ?? 'solid',
+            spoke_width: zone.spoke_width ?? null,
+            thermal_gap: zone.thermal_gap ?? null,
+            min_width: zone.min_width ?? null
+        } as NodePatch;
+    }
+    if (info.kind === 'via_fence') {
+        const fence = fields as Partial<Extract<NodeInput, { kind: 'via_fence' }>>;
+        return {
+            ...fence,
+            rows: fence.rows ?? 'both',
+            clearance: fence.clearance ?? null
+        } as NodePatch;
     }
     if (info.kind === 'mesh') {
         // A mesh's triangles change by re-import only.
@@ -354,7 +432,7 @@ export const nodes = {
         const project = target.id;
         // Taken first: the change event may arrive before the answer.
         const info = target.details?.geometry.find((entry) => entry.id === id);
-        const before = info && nodePatch(info);
+        const before = info && nodePatch(info, target.details);
         ok(await api.updateNode(project, id, withParent(project, patch)));
         if (!info) return;
         record(project, {

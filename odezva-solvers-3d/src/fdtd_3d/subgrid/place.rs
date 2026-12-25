@@ -238,8 +238,8 @@ pub(in super::super) fn boxed(
             end: box_high,
             size: last_cell,
         });
-        let below = mesh_lines((start, box_low), &[], &targets, settings)?;
-        let above = mesh_lines((box_high, end), &[], &targets, settings)?;
+        let below = mesh_lines((start, box_low), &[], &[], &targets, settings)?;
+        let above = mesh_lines((box_high, end), &[], &[], &targets, settings)?;
         let mut outer: Vec<f64> = below[..below.len() - 1].to_vec();
         origin[a] = line.first + outer.len();
         extent[a] = grouped.len() - 1;

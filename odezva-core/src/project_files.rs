@@ -454,6 +454,7 @@ mod tests {
         keys.push("masks".into());
         keys.push("optimizations".into());
         keys.push("part_models".into());
+        keys.push("footprints".into());
         let mut properties: Vec<_> = schema["properties"]
             .as_object()
             .unwrap()

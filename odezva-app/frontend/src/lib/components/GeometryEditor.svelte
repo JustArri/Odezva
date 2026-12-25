@@ -1,6 +1,7 @@
 <script lang="ts">
     import { drawn, entryStarts, linearInU } from '$lib/stretches';
     import Icon from '@iconify/svelte';
+    import { tick, untrack } from 'svelte';
     import { nodeBox } from '$lib/nodeBounds';
     import boxIcon from '@iconify-icons/lucide/box';
     import anchorIcon from '@iconify-icons/lucide/anchor';
@@ -41,6 +42,10 @@
     import outputIcon from '@iconify-icons/lucide/scan-line';
     import netIcon from '@iconify-icons/lucide/spline';
     import viasIcon from '@iconify-icons/lucide/circle-dot';
+    import copperIcon from '@iconify-icons/lucide/spline';
+    import viaIcon from '@iconify-icons/lucide/disc';
+    import zoneIcon from '@iconify-icons/lucide/paint-bucket';
+    import fenceIcon from '@iconify-icons/lucide/fence';
     import partsIcon from '@iconify-icons/lucide/component';
     import partIcon from '@iconify-icons/lucide/microchip';
     import { profileHolder, isSweep, sweptSheet, type LoftInfo, type SweepInfo } from '$lib/swept';
@@ -109,6 +114,7 @@
         children,
         groupContentBounds,
         isCollapsed,
+        unfoldedTo,
         isInside,
         middle,
         shapeBounds,
@@ -140,6 +146,8 @@
     import { boardError, boardView, loadBoards } from '$lib/boards.svelte';
     import {
         boardChild,
+        drawnBoardOf,
+        isDrawnBoard,
         isBoard,
         isBoardLeaf,
         isOfBoard,
@@ -164,6 +172,8 @@
     import OptionalExpr from './OptionalExpr.svelte';
     import Help from './Help.svelte';
     import BoardParts from './BoardParts.svelte';
+    import DrawnBoard from './DrawnBoard.svelte';
+    import { freshName } from '$lib/materials';
     import { modelState } from '$lib/partModels';
 
     let { store }: { store: ProjectStore } = $props();
@@ -224,7 +234,11 @@
         board_net: netIcon,
         board_vias: viasIcon,
         board_parts: partsIcon,
-        board_part: partIcon
+        board_part: partIcon,
+        copper: copperIcon,
+        zone: zoneIcon,
+        via: viaIcon,
+        via_fence: fenceIcon
     } as const;
     // 1D projects copy along z only: arrays and mirrors.
     const copyKinds = $derived<CopyKind[]>(
@@ -398,6 +412,31 @@
             boardDialog?.showModal();
         });
 
+    /** Adds a drawn board: a 20 × 10 outline, copper on both sides of a 1.6 core. */
+    const drawBoard = () =>
+        attempt(async () => {
+            const pec = details.materials.find((m) => m.kind.type === 'pec')?.id ?? 1;
+            const core =
+                details.materials.find((m) => m.kind.type === 'normal' && /fr-?4/i.test(m.name))
+                    ?.id ??
+                details.materials.find((m) => m.kind.type === 'normal')?.id ??
+                0;
+            const id = await edits.nodes.create(store, {
+                kind: 'board',
+                name: freshName('board', children(details, parent)),
+                parent,
+                outline: { type: 'box', min: { x: '0', y: '0' }, max: { x: '20', y: '10' } },
+                children: [
+                    { kind: 'board_layer', name: 'F.Cu', material: pec, copper: true },
+                    { kind: 'board_layer', name: 'core', material: core, thickness: '1.6' },
+                    { kind: 'board_layer', name: 'B.Cu', material: pec, copper: true },
+                    { kind: 'board_vias', name: 'vias' },
+                    { kind: 'board_parts', name: 'parts' }
+                ]
+            });
+            await select(store.id, 'geometry', id);
+        });
+
     /** The board a board's child is in. */
     function boardOf(node: NodeInfo): BoardInfo {
         let next: NodeInfo | undefined = node;
@@ -485,7 +524,9 @@
         const ends: { end: number; depth: number; loads: Load[] }[] = [];
         rows.forEach((row, index) => {
             const open =
-                row.kind === 'object' || isBoardLeaf(row.item) || !isCollapsed(folded, row.item);
+                row.kind === 'object' ||
+                isBoardLeaf(row.item, details) ||
+                !isCollapsed(folded, row.item);
             const loads = open ? shownLoadsIn(row.item.id) : [];
             if (!loads.length) return;
             let end = index;
@@ -750,6 +791,33 @@
         if (!next.delete(id)) next.add(id);
         collapsed = next;
     }
+
+    // What is picked in a view, the tree unfolds to and scrolls to.
+    let revealed: string | null = null;
+    $effect(() => {
+        const key = load ? `${load.section}/${load.id}` : `${selectedGroup()}/${selectedId()}`;
+        if (key === revealed) return;
+        revealed = key;
+        const lists = {
+            elements: details.elements,
+            excitations: details.excitations,
+            outputs: details.outputs
+        };
+        const parent = load
+            ? lists[load.section].find((entry) => entry.id === load.id)?.parent
+            : nodeOf(details, selectedGroup() ?? selectedId())?.parent;
+        if (typeof parent !== 'number') return;
+        untrack(() => {
+            const next = unfoldedTo(details, collapsed, parent);
+            if (next.size !== collapsed.size || [...next].some((id) => !collapsed.has(id)))
+                collapsed = next;
+        });
+        tick().then(() =>
+            document
+                .querySelector('[role="listbox"][aria-label="Geometry"] [aria-selected="true"]')
+                ?.scrollIntoView({ block: 'nearest' })
+        );
+    });
 
     /** The details with stretches sampled, for sizes. */
     const sampled = $derived(drawn(details));
@@ -1877,6 +1945,14 @@
                             class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
                     </span>
                 </button>
+                <button
+                    type="button"
+                    class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
+                    title="Draw a board here: an outline and a two-layer stackup to draw copper on"
+                    aria-label="Draw a board"
+                    onclick={drawBoard}>
+                    <Icon icon={boardIcon} class="size-3.5" />
+                </button>
                 <dialog
                     bind:this={boardDialog}
                     aria-label="Import a KiCad board"
@@ -2273,15 +2349,18 @@
                                         : conductorIcons[entry.kind]}
                                     class="size-3" />
                             </span>
-                            <span class="truncate" class:text-muted={!entry.enabled}>
+                            <span
+                                class="truncate"
+                                class:text-muted={!entry.enabled}
+                                class:line-through={!entry.enabled}
+                                title={entry.enabled
+                                    ? undefined
+                                    : `${entry.name}: disabled, left out of the model`}>
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                             {@render placeMarks(entry)}
                             {@render tagChips(entry.tags ?? [])}
-                            {#if !entry.enabled}
-                                <span class="text-muted ml-auto text-xs">disabled</span>
-                            {/if}
                             {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
@@ -2316,7 +2395,7 @@
                         style:padding-left="{0.25 + row.depth}rem"
                         onclick={(event) => choose(event, row)}
                         onkeydown={() => {}}>
-                        {#if isBoardLeaf(entry)}
+                        {#if isBoardLeaf(entry, details)}
                             <span class="size-5 shrink-0"></span>
                         {:else}
                             <button
@@ -2353,12 +2432,20 @@
                         {:else}
                             <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
                         {/if}
-                        <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
+                        <span
+                            class="truncate"
+                            class:text-muted={!entry.enabled}
+                            class:line-through={!entry.enabled}
+                            title={entry.enabled
+                                ? undefined
+                                : `${entry.name}: disabled, left out of the model`}>
+                            {entry.name}
+                        </span>
                         {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                         {@render placeMarks(entry)}
                         {@render tagChips(ownTags(entry))}
                         <span class="text-muted ml-auto text-xs">
-                            {entry.enabled ? (isBoardLeaf(entry) ? '' : row.size) : 'disabled'}
+                            {entry.enabled && !isBoardLeaf(entry, details) ? row.size : ''}
                         </span>
                         {@render rowToggles(entry.id, entry.enabled, true)}
                         {@render dropLine(row)}
@@ -2396,15 +2483,18 @@
                                 ]}
                                 style:background={material ? cssColor(material) : undefined}>
                             </span>
-                            <span class="truncate" class:text-muted={!entry.enabled}>
+                            <span
+                                class="truncate"
+                                class:text-muted={!entry.enabled}
+                                class:line-through={!entry.enabled}
+                                title={entry.enabled
+                                    ? undefined
+                                    : `${entry.name}: disabled, left out of the model`}>
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                             {@render placeMarks(entry)}
                             {@render tagChips(entry.tags ?? [])}
-                            {#if !entry.enabled}
-                                <span class="text-muted ml-auto text-xs">disabled</span>
-                            {/if}
                             {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
@@ -2540,6 +2630,19 @@
                     center={space ? null : local && middle(local)}
                     commit={(transform) => patch(target.id, { transform })} />
                 {@render boxInfo(target.id)}
+            </div>
+        {:else if conductor && isDrawnBoard(conductor)}
+            {@const target = conductor}
+            <DrawnBoard {store} board={target as BoardInfo} node={target} {unit} />
+            <div class="grid max-w-2xl gap-5 px-5 pb-5">
+                <PlaceFields {details} {target} commit={(fields) => patch(target.id, fields)} />
+                <TransformFields
+                    transform={target.transform}
+                    {unit}
+                    {flat}
+                    {space}
+                    center={null}
+                    commit={(transform) => patch(target.id, { transform })} />
             </div>
         {:else if conductor}
             {@const target = conductor}
@@ -3032,6 +3135,8 @@
                     center={null}
                     commit={(transform) => patch(target.id, { transform })} />
             </div>
+        {:else if group && drawnBoardOf(details, group)}
+            <DrawnBoard {store} board={drawnBoardOf(details, group)!} node={group} {unit} />
         {:else if group && isOfBoard(group)}
             {@const target = group}
             {@const kindName = label(target.kind)}

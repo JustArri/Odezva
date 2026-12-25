@@ -173,6 +173,13 @@ pub(super) fn evaluate_scalar_program(
             Instruction::Min(left, right) => register!(left).min(register!(right)),
             Instruction::Max(left, right) => register!(left).max(register!(right)),
             Instruction::Log(value, base) => register!(value).log(register!(base)),
+            Instruction::Line(line, inputs, count) => {
+                let mut values = [0.0; 5];
+                for (value, input) in values.iter_mut().zip(&inputs[..usize::from(count)]) {
+                    *value = register!(input);
+                }
+                line.evaluate(&values[..usize::from(count)])
+            }
             Instruction::Lookup(index, input) => {
                 let table = &program.lookups()[usize::from(index)];
                 match checked_lookup(table.kind, register!(input), &table.keys, &table.values) {
@@ -400,6 +407,24 @@ pub(super) fn evaluate_field_program(
                 }
                 Instruction::Log(value, base) => {
                     binary!(value, base, value, base => value.log(base))
+                }
+                Instruction::Line(line, inputs, count) => {
+                    let count = usize::from(count);
+                    for offset in 0..chunk_len {
+                        let mut values = [0.0; 5];
+                        for (value, input) in values.iter_mut().zip(&inputs[..count]) {
+                            *value = registers[usize::from(input.0) * chunk_len + offset];
+                        }
+                        let value = line.evaluate(&values[..count]);
+                        if !value.is_finite() {
+                            return Err(ProgramError {
+                                instruction: instruction_index,
+                                coordinate: Some(start + offset),
+                                source: instruction.numerical_error(),
+                            });
+                        }
+                        registers[destination + offset] = value;
+                    }
                 }
                 Instruction::Lookup(index, input) => {
                     let table = &program.lookups()[usize::from(index)];

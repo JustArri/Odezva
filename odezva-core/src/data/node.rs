@@ -32,7 +32,7 @@ use crate::{
             create_fields, delete_fields, field_ids, field_infos, field_infos_at, field_specs,
             field_values, replace_fields,
         },
-        geometry::{Axis, Point},
+        geometry::{Anchor, Axis, Point},
         material::MaterialId,
         object::{Shape, Vertex},
         project::ProjectError,
@@ -325,18 +325,28 @@ pub enum NodeKind<F> {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         straight: bool,
     },
-    /// 3D: a KiCad board, its file kept in the project's `boards` under
-    /// `source`, its hash ([`crate::data::board`]). Its children, which
-    /// its import makes, are its layers, its vias and its parts.
-    Board { source: String },
+    /// 3D: a board. A KiCad board has its file kept in the project's
+    /// `boards` under `source`, its hash ([`crate::data::board`]), and its
+    /// import makes its children: its layers, its vias and its parts. A
+    /// drawn board has no file but an `outline`, a plane shape in x and y,
+    /// and its children are drawn ([`crate::data::drawn_board`]).
+    Board {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        outline: Option<Shape<F>>,
+    },
     /// A board's layer, named as KiCad names it: a copper layer's copper,
     /// as sheets of `material`, holding its nets; or a dielectric layer,
     /// the outline extruded through it, filled with `material`.
-    /// `thickness` takes the place of the file's.
+    /// `thickness` takes the place of the file's; a drawn board's layers
+    /// need it, and say whether they are `copper`.
     BoardLayer {
         material: MaterialId,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         thickness: Option<F>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        copper: bool,
     },
     /// The copper of net `net`, as KiCad names it, on the copper layer it
     /// is in; or its plated holes, in a board's vias.
@@ -347,8 +357,70 @@ pub enum NodeKind<F> {
     /// A board's footprints.
     BoardParts,
     /// A footprint of a board, named by its reference; a two-pad
-    /// resistor, inductor or capacitor has its lumped element on it.
-    BoardPart,
+    /// resistor, inductor or capacitor has its lumped element on it. A
+    /// drawn board's part gives its `footprint`.
+    BoardPart {
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        footprint: Option<Footprint<F>>,
+    },
+    /// Drawn copper of the net it is in: a plane shape in x and y, as a
+    /// sheet on its layer. A path's first point may sit on anchor `start`
+    /// and its last on `end`, each moved by its own x and y: a pad, or
+    /// another copper's end.
+    Copper {
+        shape: Shape<F>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Anchor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Anchor>,
+    },
+    /// A drawn plated hole of the net it is in, at `position` (x and y),
+    /// from copper layer `from` to `to`: a rod of copper `drill` across,
+    /// with a pad `size` across on both layers.
+    Via {
+        position: Point<F>,
+        drill: F,
+        size: F,
+        from: String,
+        to: String,
+    },
+    /// A drawn copper fill of the net it is in: its `outline` (the board's
+    /// when absent) less the copper of other nets on its layer grown by
+    /// `clearance`, rounded as a board maker rounds it. `connect` says how
+    /// it joins its own net's copper; `thermal_gap` (the clearance when
+    /// absent) and `spoke_width` shape a thermal joint, and parts narrower
+    /// than `min_width` are dropped.
+    Zone {
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        outline: Option<Shape<F>>,
+        clearance: F,
+        #[serde(default, skip_serializing_if = "ZoneConnect::is_solid")]
+        connect: ZoneConnect,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        spoke_width: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        thermal_gap: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        min_width: Option<F>,
+    },
+    /// Drawn vias of the net it is in along copper path `along`: rows at
+    /// `offset` from its line on both sides or one (`rows`), every
+    /// `pitch` or a little less, from end to end, each as a via of
+    /// `drill`, `size`, `from` and `to` would be. A via whose pad comes
+    /// within `clearance` of another net's copper is left out.
+    ViaFence {
+        along: NodeRef,
+        pitch: F,
+        offset: F,
+        #[serde(default, skip_serializing_if = "FenceRows::is_both")]
+        rows: FenceRows,
+        drill: F,
+        size: F,
+        from: String,
+        to: String,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        clearance: Option<F>,
+    },
     /// 3D: a closed triangle mesh of `material`, its triangles kept in the
     /// project's `meshes` under `source`, their hash
     /// ([`crate::data::mesh`]). `scale` is the project's length units per
@@ -360,6 +432,96 @@ pub enum NodeKind<F> {
         scale: Option<F>,
     },
 }
+
+/// A drawn board's part: a footprint `package` placed with its pad 1 to
+/// the left, at `position` (x and y), turned `angle` degrees counterclockwise,
+/// on copper layer `layer`; `pads` names each pad's net by its number,
+/// and a pad not named is of no net.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Footprint<F> {
+    pub package: String,
+    pub position: Point<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub angle: Option<F>,
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pads: std::collections::BTreeMap<String, String>,
+}
+
+/// How a zone joins its own net's copper: `solid`, by `thermal` spokes
+/// to pads and vias (traces solid), or not at all, keeping its clearance.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneConnect {
+    #[default]
+    Solid,
+    Thermal,
+    None,
+}
+
+impl ZoneConnect {
+    fn is_solid(&self) -> bool {
+        *self == ZoneConnect::Solid
+    }
+}
+
+/// Which sides of its line a via fence's rows run on, looking from its
+/// first point to its last.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FenceRows {
+    #[default]
+    Both,
+    Left,
+    Right,
+}
+
+impl FenceRows {
+    fn is_both(&self) -> bool {
+        *self == FenceRows::Both
+    }
+}
+
+/// A zone's or a via fence's clearance from other nets' copper.
+pub static CLEARANCE: FieldSpec = FieldSpec::constant("clearance", Quantity::Length)
+    .non_negative()
+    .per_copy();
+/// A thermal spoke's width.
+pub static SPOKE_WIDTH: FieldSpec = FieldSpec::constant("spoke_width", Quantity::Length)
+    .positive()
+    .per_copy();
+/// A thermal joint's gap around a pad.
+pub static THERMAL_GAP: FieldSpec = FieldSpec::constant("thermal_gap", Quantity::Length)
+    .positive()
+    .per_copy();
+/// The narrowest part of a zone kept.
+pub static MIN_WIDTH: FieldSpec = FieldSpec::constant("min_width", Quantity::Length)
+    .positive()
+    .per_copy();
+/// A via fence's spacing along its line.
+pub static PITCH: FieldSpec = FieldSpec::constant("pitch", Quantity::Length)
+    .positive()
+    .per_copy();
+/// A via fence's rows' distance from its line.
+pub static FENCE_OFFSET: FieldSpec = FieldSpec::constant("offset", Quantity::Length)
+    .positive()
+    .per_copy();
+
+/// A via's drill.
+pub static DRILL: FieldSpec = FieldSpec::constant("drill", Quantity::Length)
+    .positive()
+    .per_copy();
+/// A via's pad.
+pub static VIA_SIZE: FieldSpec = FieldSpec::constant("size", Quantity::Length)
+    .positive()
+    .per_copy();
+/// A footprint's turn, degrees.
+pub static FOOTPRINT_ANGLE: FieldSpec =
+    FieldSpec::constant("angle", Quantity::Dimensionless).per_copy();
 
 /// A board layer's thickness in place of its file's.
 pub static LAYER_THICKNESS: FieldSpec =
@@ -392,14 +554,91 @@ impl<F> FieldSet<F> for NodeKind<F> {
         let origin = origin_fields;
         match self {
             NodeKind::Group
-            | NodeKind::Board { .. }
+            | NodeKind::Board { outline: None, .. }
             | NodeKind::BoardLayer {
                 thickness: None, ..
             }
             | NodeKind::BoardNet { .. }
             | NodeKind::BoardVias
             | NodeKind::BoardParts
-            | NodeKind::BoardPart => Vec::new(),
+            | NodeKind::BoardPart { footprint: None } => Vec::new(),
+            NodeKind::Board {
+                outline: Some(outline),
+                ..
+            } => outline
+                .fields()
+                .into_iter()
+                .map(|(path, spec, value)| (format!("outline.{path}"), spec, value))
+                .collect(),
+            NodeKind::BoardPart {
+                footprint: Some(footprint),
+            } => {
+                let mut fields = footprint.position.prefixed_fields("footprint.position.");
+                if let Some(angle) = &footprint.angle {
+                    fields.push(("footprint.angle".to_owned(), &FOOTPRINT_ANGLE, angle));
+                }
+                fields
+            }
+            NodeKind::Copper { shape, .. } => shape
+                .fields()
+                .into_iter()
+                .map(|(path, spec, value)| (format!("shape.{path}"), spec, value))
+                .collect(),
+            NodeKind::Via {
+                position,
+                drill,
+                size,
+                ..
+            } => {
+                let mut fields = position.prefixed_fields("position.");
+                fields.push(("drill".to_owned(), &DRILL, drill));
+                fields.push(("size".to_owned(), &VIA_SIZE, size));
+                fields
+            }
+            NodeKind::Zone {
+                outline,
+                clearance,
+                spoke_width,
+                thermal_gap,
+                min_width,
+                ..
+            } => {
+                let mut fields: Vec<(String, &'static FieldSpec, &F)> = outline
+                    .iter()
+                    .flat_map(|outline| outline.fields())
+                    .map(|(path, spec, value)| (format!("outline.{path}"), spec, value))
+                    .collect();
+                fields.push(("clearance".to_owned(), &CLEARANCE, clearance));
+                for (name, spec, value) in [
+                    ("spoke_width", &SPOKE_WIDTH, spoke_width),
+                    ("thermal_gap", &THERMAL_GAP, thermal_gap),
+                    ("min_width", &MIN_WIDTH, min_width),
+                ] {
+                    if let Some(value) = value {
+                        fields.push((name.to_owned(), spec, value));
+                    }
+                }
+                fields
+            }
+            NodeKind::ViaFence {
+                pitch,
+                offset,
+                drill,
+                size,
+                clearance,
+                ..
+            } => {
+                let mut fields: Vec<(String, &'static FieldSpec, &F)> = vec![
+                    ("pitch".to_owned(), &PITCH, pitch),
+                    ("offset".to_owned(), &FENCE_OFFSET, offset),
+                    ("drill".to_owned(), &DRILL, drill),
+                    ("size".to_owned(), &VIA_SIZE, size),
+                ];
+                if let Some(clearance) = clearance {
+                    fields.push(("clearance".to_owned(), &CLEARANCE, clearance));
+                }
+                fields
+            }
             NodeKind::BoardLayer {
                 thickness: Some(thickness),
                 ..
@@ -640,18 +879,85 @@ impl<F> FieldSet<F> for NodeKind<F> {
                     straight,
                 }
             }
-            NodeKind::Board { source } => NodeKind::Board { source },
+            NodeKind::Board { source, outline } => NodeKind::Board {
+                source,
+                outline: outline.map(|outline| outline.map(f)),
+            },
             NodeKind::BoardLayer {
                 material,
                 thickness,
+                copper,
             } => NodeKind::BoardLayer {
                 material,
                 thickness: thickness.map(|value| f(&LAYER_THICKNESS, value)),
+                copper,
             },
             NodeKind::BoardNet { net } => NodeKind::BoardNet { net },
             NodeKind::BoardVias => NodeKind::BoardVias,
             NodeKind::BoardParts => NodeKind::BoardParts,
-            NodeKind::BoardPart => NodeKind::BoardPart,
+            NodeKind::BoardPart { footprint } => NodeKind::BoardPart {
+                footprint: footprint.map(|footprint| Footprint {
+                    package: footprint.package,
+                    position: footprint.position.map(f),
+                    angle: footprint.angle.map(|angle| f(&FOOTPRINT_ANGLE, angle)),
+                    layer: footprint.layer,
+                    pads: footprint.pads,
+                }),
+            },
+            NodeKind::Copper { shape, start, end } => NodeKind::Copper {
+                shape: shape.map(f),
+                start,
+                end,
+            },
+            NodeKind::Via {
+                position,
+                drill,
+                size,
+                from,
+                to,
+            } => NodeKind::Via {
+                position: position.map(f),
+                drill: f(&DRILL, drill),
+                size: f(&VIA_SIZE, size),
+                from,
+                to,
+            },
+            NodeKind::Zone {
+                outline,
+                clearance,
+                connect,
+                spoke_width,
+                thermal_gap,
+                min_width,
+            } => NodeKind::Zone {
+                outline: outline.map(|outline| outline.map(f)),
+                clearance: f(&CLEARANCE, clearance),
+                connect,
+                spoke_width: spoke_width.map(|v| f(&SPOKE_WIDTH, v)),
+                thermal_gap: thermal_gap.map(|v| f(&THERMAL_GAP, v)),
+                min_width: min_width.map(|v| f(&MIN_WIDTH, v)),
+            },
+            NodeKind::ViaFence {
+                along,
+                pitch,
+                offset,
+                rows,
+                drill,
+                size,
+                from,
+                to,
+                clearance,
+            } => NodeKind::ViaFence {
+                along,
+                pitch: f(&PITCH, pitch),
+                offset: f(&FENCE_OFFSET, offset),
+                rows,
+                drill: f(&DRILL, drill),
+                size: f(&VIA_SIZE, size),
+                from,
+                to,
+                clearance: clearance.map(|v| f(&CLEARANCE, v)),
+            },
             NodeKind::Mesh {
                 source,
                 material,
@@ -689,7 +995,11 @@ impl NodeKind<ExpressionValue> {
             | NodeKind::BoardNet { .. }
             | NodeKind::BoardVias
             | NodeKind::BoardParts
-            | NodeKind::BoardPart
+            | NodeKind::BoardPart { .. }
+            | NodeKind::Copper { .. }
+            | NodeKind::Via { .. }
+            | NodeKind::Zone { .. }
+            | NodeKind::ViaFence { .. }
             | NodeKind::Mesh { .. } => return None,
             NodeKind::Array { steps, .. } => steps
                 .iter()
@@ -773,7 +1083,11 @@ impl<F> NodeKind<F> {
             NodeKind::BoardNet { .. } => "board_net",
             NodeKind::BoardVias => "board_vias",
             NodeKind::BoardParts => "board_parts",
-            NodeKind::BoardPart => "board_part",
+            NodeKind::BoardPart { .. } => "board_part",
+            NodeKind::Copper { .. } => "copper",
+            NodeKind::Via { .. } => "via",
+            NodeKind::Zone { .. } => "zone",
+            NodeKind::ViaFence { .. } => "via_fence",
             NodeKind::Mesh { .. } => "mesh",
         }
     }
@@ -816,8 +1130,9 @@ impl<F> NodeKind<F> {
         matches!(self, NodeKind::Sheet { .. } | NodeKind::Wire { .. })
     }
 
-    /// Whether it is part of a board, made by its import: a layer, a net,
-    /// its vias, its parts or a part.
+    /// Whether it is part of a board: a layer, a net, its vias, its parts
+    /// or a part, which an import makes or a drawn board holds; or drawn
+    /// copper or a via.
     pub fn of_board(&self) -> bool {
         matches!(
             self,
@@ -825,7 +1140,11 @@ impl<F> NodeKind<F> {
                 | NodeKind::BoardNet { .. }
                 | NodeKind::BoardVias
                 | NodeKind::BoardParts
-                | NodeKind::BoardPart
+                | NodeKind::BoardPart { .. }
+                | NodeKind::Copper { .. }
+                | NodeKind::Via { .. }
+                | NodeKind::Zone { .. }
+                | NodeKind::ViaFence { .. }
         )
     }
 
@@ -848,8 +1167,11 @@ impl<F> NodeKind<F> {
                 | NodeKind::Sheet { .. }
                 | NodeKind::Wire { .. }
                 | NodeKind::Mesh { .. }
-                | NodeKind::BoardNet { .. }
-                | NodeKind::BoardPart
+                | NodeKind::BoardPart { .. }
+                | NodeKind::Copper { .. }
+                | NodeKind::Via { .. }
+                | NodeKind::Zone { .. }
+                | NodeKind::ViaFence { .. }
         )
     }
 }
@@ -1101,6 +1423,57 @@ pub struct NodePatch {
     /// A wire's: straight from each point to the next rather than along
     /// x, then y, then z.
     pub straight: Option<bool>,
+    /// A drawn board's, or a zone's; `null` gives a zone the board's.
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub outline: Option<Option<Shape<String>>>,
+    /// A drawn board's layer's: whether it is copper.
+    pub copper: Option<bool>,
+    /// A drawn board's part's; replaces it whole.
+    pub footprint: Option<Footprint<String>>,
+    /// A drawn board's net's.
+    pub net: Option<String>,
+    /// Drawn copper's anchor for a path's first point; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub start: Option<Option<Anchor>>,
+    /// Drawn copper's anchor for a path's last point; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub end: Option<Option<Anchor>>,
+    /// A via's.
+    pub position: Option<Point<String>>,
+    /// A via's.
+    pub drill: Option<String>,
+    /// A via's pad.
+    pub size: Option<String>,
+    /// A via's first copper layer.
+    pub from: Option<String>,
+    /// A via's last copper layer.
+    pub to: Option<String>,
+    /// A zone's or a via fence's; `null` clears a via fence's.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub clearance: Option<Option<String>>,
+    /// A zone's.
+    pub connect: Option<ZoneConnect>,
+    /// A zone's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub spoke_width: Option<Option<String>>,
+    /// A zone's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub thermal_gap: Option<Option<String>>,
+    /// A zone's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub min_width: Option<Option<String>>,
+    /// A via fence's copper path.
+    pub along: Option<NodeRef>,
+    /// A via fence's.
+    pub pitch: Option<String>,
+    /// A via fence's.
+    pub offset: Option<String>,
+    /// A via fence's.
+    pub rows: Option<FenceRows>,
     /// A mesh's; `null` clears it.
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
@@ -1491,8 +1864,21 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
             check_origin(origin)?;
         }
         NodeKind::Sheet { axis, profile, .. } => check_sheet(*axis, profile, dimension)?,
+        NodeKind::Copper { shape, .. } if dimension == Dimension::Three => {
+            check_sheet(Axis::Z, shape, dimension)?
+        }
+        NodeKind::Board {
+            outline: Some(outline),
+            ..
+        } if dimension == Dimension::Three => check_sheet(Axis::Z, outline, dimension)?,
         NodeKind::Wire { path, straight, .. } => check_wire(path, *straight, dimension)?,
-        NodeKind::Board { .. } | NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+        NodeKind::Board { .. }
+        | NodeKind::Mesh { .. }
+        | NodeKind::BoardLayer { .. }
+        | NodeKind::Copper { .. }
+        | NodeKind::Via { .. }
+        | NodeKind::Zone { .. }
+        | NodeKind::ViaFence { .. }
             if dimension != Dimension::Three =>
         {
             return Err(ProjectError::DimensionMismatch(format!(
@@ -1521,8 +1907,32 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         | NodeKind::BoardNet { .. }
         | NodeKind::BoardVias
         | NodeKind::BoardParts
-        | NodeKind::BoardPart
+        | NodeKind::BoardPart { .. }
+        | NodeKind::Copper { .. }
+        | NodeKind::Via { .. }
         | NodeKind::Mesh { .. } => {}
+        NodeKind::Zone {
+            outline,
+            connect,
+            spoke_width,
+            ..
+        } => {
+            if let Some(outline) = outline {
+                check_sheet(Axis::Z, outline, dimension)?;
+            }
+            if *connect == ZoneConnect::Thermal && spoke_width.is_none() {
+                return Err(invalid(
+                    "a zone that joins by thermal spokes needs their spoke_width".to_owned(),
+                ));
+            }
+        }
+        NodeKind::ViaFence { from, to, .. } => {
+            if from == to {
+                return Err(invalid(
+                    "a via fence's vias go from one copper layer to another".to_owned(),
+                ));
+            }
+        }
     }
     check_fields(kind)?;
     Ok(())
@@ -2112,7 +2522,31 @@ impl Nodes {
                     "board_layer",
                 ][..],
             ),
-            (patch.shape.is_some(), "shape", &["object"]),
+            (patch.shape.is_some(), "shape", &["object", "copper"]),
+            (patch.outline.is_some(), "outline", &["board", "zone"]),
+            (patch.copper.is_some(), "copper", &["board_layer"]),
+            (patch.net.is_some(), "net", &["board_net"]),
+            (patch.footprint.is_some(), "footprint", &["board_part"]),
+            (patch.start.is_some(), "start", &["copper"]),
+            (patch.end.is_some(), "end", &["copper"]),
+            (patch.position.is_some(), "position", &["via"]),
+            (patch.drill.is_some(), "drill", &["via", "via_fence"]),
+            (patch.size.is_some(), "size", &["via", "via_fence"]),
+            (patch.from.is_some(), "from", &["via", "via_fence"]),
+            (patch.to.is_some(), "to", &["via", "via_fence"]),
+            (
+                patch.clearance.is_some(),
+                "clearance",
+                &["zone", "via_fence"],
+            ),
+            (patch.connect.is_some(), "connect", &["zone"]),
+            (patch.spoke_width.is_some(), "spoke_width", &["zone"]),
+            (patch.thermal_gap.is_some(), "thermal_gap", &["zone"]),
+            (patch.min_width.is_some(), "min_width", &["zone"]),
+            (patch.along.is_some(), "along", &["via_fence"]),
+            (patch.pitch.is_some(), "pitch", &["via_fence"]),
+            (patch.offset.is_some(), "offset", &["via_fence"]),
+            (patch.rows.is_some(), "rows", &["via_fence"]),
             (patch.operation.is_some(), "operation", &["boolean"]),
             (patch.bevels.is_some(), "bevels", &["boolean"]),
             (patch.steps.is_some(), "steps", &["array"]),
@@ -2156,7 +2590,10 @@ impl Nodes {
                 return refuse(field);
             }
         }
-        if let Some(shape) = &patch.shape {
+        // Copper's plane shape is checked with its kind's fields below.
+        if let Some(shape) = &patch.shape
+            && matches!(node.kind, NodeKind::Object { .. })
+        {
             shape.check_axes(dimension)?;
             check_fields(shape)?;
         }
@@ -2173,6 +2610,12 @@ impl Nodes {
         {
             return refuse("empty material: it fills one");
         }
+        if matches!(node.kind, NodeKind::Board { .. }) && patch.outline == Some(None) {
+            return refuse("empty outline: a drawn board has one");
+        }
+        if matches!(node.kind, NodeKind::Zone { .. }) && patch.clearance == Some(None) {
+            return refuse("empty clearance: a zone keeps one");
+        }
         if node.kind.wraps() && patch.thickness == Some(None) {
             return refuse("empty thickness: a shell's wall has one");
         }
@@ -2180,7 +2623,15 @@ impl Nodes {
             || conductor
             || matches!(
                 node.kind,
-                NodeKind::Mesh { .. } | NodeKind::BoardLayer { .. }
+                NodeKind::Mesh { .. }
+                    | NodeKind::Board { .. }
+                    | NodeKind::BoardLayer { .. }
+                    | NodeKind::BoardNet { .. }
+                    | NodeKind::BoardPart { .. }
+                    | NodeKind::Copper { .. }
+                    | NodeKind::Via { .. }
+                    | NodeKind::Zone { .. }
+                    | NodeKind::ViaFence { .. }
             )
             || node.kind.sweeps()
             || matches!(node.kind, NodeKind::Loft { .. })
@@ -2376,12 +2827,131 @@ impl Nodes {
                 NodeKind::BoardLayer {
                     material,
                     thickness,
+                    copper,
                 } => {
                     if let Some(Some(new)) = patch.material {
                         *material = new;
                     }
                     if let Some(new) = patch.thickness.clone() {
                         *thickness = new;
+                    }
+                    if let Some(new) = patch.copper {
+                        *copper = new;
+                    }
+                }
+                NodeKind::Board { outline, .. } => {
+                    if let Some(Some(new)) = patch.outline.clone() {
+                        *outline = Some(new);
+                    }
+                }
+                NodeKind::Zone {
+                    outline,
+                    clearance,
+                    connect,
+                    spoke_width,
+                    thermal_gap,
+                    min_width,
+                } => {
+                    if let Some(new) = patch.outline.clone() {
+                        *outline = new;
+                    }
+                    if let Some(Some(new)) = patch.clearance.clone() {
+                        *clearance = new;
+                    }
+                    if let Some(new) = patch.connect {
+                        *connect = new;
+                    }
+                    if let Some(new) = patch.spoke_width.clone() {
+                        *spoke_width = new;
+                    }
+                    if let Some(new) = patch.thermal_gap.clone() {
+                        *thermal_gap = new;
+                    }
+                    if let Some(new) = patch.min_width.clone() {
+                        *min_width = new;
+                    }
+                }
+                NodeKind::ViaFence {
+                    along,
+                    pitch,
+                    offset,
+                    rows,
+                    drill,
+                    size,
+                    from,
+                    to,
+                    clearance,
+                } => {
+                    if let Some(new) = patch.along.clone() {
+                        *along = new;
+                    }
+                    if let Some(new) = patch.pitch.clone() {
+                        *pitch = new;
+                    }
+                    if let Some(new) = patch.offset.clone() {
+                        *offset = new;
+                    }
+                    if let Some(new) = patch.rows {
+                        *rows = new;
+                    }
+                    if let Some(new) = patch.drill.clone() {
+                        *drill = new;
+                    }
+                    if let Some(new) = patch.size.clone() {
+                        *size = new;
+                    }
+                    if let Some(new) = patch.from.clone() {
+                        *from = new;
+                    }
+                    if let Some(new) = patch.to.clone() {
+                        *to = new;
+                    }
+                    if let Some(new) = patch.clearance.clone() {
+                        *clearance = new;
+                    }
+                }
+                NodeKind::BoardNet { net } => {
+                    if let Some(new) = patch.net.clone() {
+                        *net = new;
+                    }
+                }
+                NodeKind::BoardPart { footprint } => {
+                    if let Some(new) = patch.footprint.clone() {
+                        *footprint = Some(new);
+                    }
+                }
+                NodeKind::Copper { shape, start, end } => {
+                    if let Some(new) = patch.shape.clone() {
+                        *shape = new;
+                    }
+                    if let Some(new) = patch.start.clone() {
+                        *start = new;
+                    }
+                    if let Some(new) = patch.end.clone() {
+                        *end = new;
+                    }
+                }
+                NodeKind::Via {
+                    position,
+                    drill,
+                    size,
+                    from,
+                    to,
+                } => {
+                    if let Some(new) = patch.position.clone() {
+                        *position = new;
+                    }
+                    if let Some(new) = patch.drill.clone() {
+                        *drill = new;
+                    }
+                    if let Some(new) = patch.size.clone() {
+                        *size = new;
+                    }
+                    if let Some(new) = patch.from.clone() {
+                        *from = new;
+                    }
+                    if let Some(new) = patch.to.clone() {
+                        *to = new;
                     }
                 }
                 _ => {}

@@ -9,10 +9,21 @@ export type GroupInfo = Extract<NodeInfo, { kind: 'group' }>;
 export type BooleanInfo = Extract<NodeInfo, { kind: 'boolean' }>;
 /** A node that copies what it holds: an array, a mirror, a polar or a symmetric node. */
 export type CopyInfo = Extract<NodeInfo, { kind: 'array' | 'mirror' | 'polar' | 'symmetric' }>;
-/** What a board's import makes in it: its layers, nets, vias and parts. */
+/** What is in a board: its layers, nets, vias and parts, and a drawn board's copper, zones, vias and fences. */
 export type BoardChildInfo = Extract<
     NodeInfo,
-    { kind: 'board_layer' | 'board_net' | 'board_vias' | 'board_parts' | 'board_part' }
+    {
+        kind:
+            | 'board_layer'
+            | 'board_net'
+            | 'board_vias'
+            | 'board_parts'
+            | 'board_part'
+            | 'copper'
+            | 'zone'
+            | 'via'
+            | 'via_fence';
+    }
 >;
 /** Its one child grown or shrunk, or walled: an offset or a shell. */
 export type WrapInfo = Extract<NodeInfo, { kind: 'offset' | 'shell' }>;
@@ -118,6 +129,10 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     board_vias: 'Vias',
     board_parts: 'Parts',
     board_part: 'Part',
+    copper: 'Copper',
+    zone: 'Zone',
+    via: 'Via',
+    via_fence: 'Via fence',
     mesh: 'Mesh'
 };
 

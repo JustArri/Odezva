@@ -442,12 +442,60 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
 }
 
 /// A piece of copper's profile; `None` for one of no size.
-fn copper_profile(shape: &Copper) -> Option<Shape<Real>> {
+/// A polygon KiCad fractured, as its zone fills are, back into its loops:
+/// a cut into a hole runs along an edge and back along its reverse, so
+/// each such pair of edges splits the ring in two.
+fn unfractured(ring: Vec<kicad::Vertex>) -> Vec<Vec<kicad::Vertex>> {
+    let same = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+    let n = ring.len();
+    for i in 0..n {
+        let (a, b) = (ring[i].at, ring[(i + 1) % n].at);
+        if same(a, b) || ring[i].through.is_some() {
+            continue;
+        }
+        for j in i + 1..n {
+            if same(ring[j].at, b) && same(ring[(j + 1) % n].at, a) && ring[j].through.is_none() {
+                // Turned to start at the cut: edge 0 goes in, edge k comes back.
+                let turned: Vec<_> = ring[i..].iter().chain(&ring[..i]).cloned().collect();
+                let k = j - i;
+                let inside = turned[1..k].to_vec();
+                let outside: Vec<_> = turned[..1]
+                    .iter()
+                    .chain(&turned[(k + 2).min(n)..])
+                    .cloned()
+                    .collect();
+                let mut loops = unfractured(outside);
+                loops.extend(unfractured(inside));
+                return loops;
+            }
+        }
+    }
+    vec![ring]
+}
+
+pub(crate) fn copper_profile(shape: &Copper) -> Option<Shape<Real>> {
     Some(match shape {
-        Copper::Polygon { points } if points.len() >= 3 => Shape::Polygon {
-            points: vertices(points),
-            holes: Vec::new(),
-        },
+        Copper::Polygon { points } if points.len() >= 3 => {
+            let mut loops = unfractured(points.clone());
+            loops.retain(|ring| ring.len() >= 3);
+            let area = |ring: &Vec<kicad::Vertex>| {
+                let n = ring.len();
+                (0..n)
+                    .map(|i| {
+                        let (a, b) = (ring[i].at, ring[(i + 1) % n].at);
+                        a[0] * b[1] - b[0] * a[1]
+                    })
+                    .sum::<f64>()
+                    .abs()
+            };
+            let outer =
+                (0..loops.len()).max_by(|&a, &b| area(&loops[a]).total_cmp(&area(&loops[b])))?;
+            let points = loops.swap_remove(outer);
+            Shape::Polygon {
+                points: vertices(&points),
+                holes: loops.iter().map(|hole| vertices(hole)).collect(),
+            }
+        }
         Copper::Polygon { .. } => return None,
         Copper::Circle { center, radius } if *radius > 0.0 => Shape::Circle {
             center: plane_point(*center),
@@ -716,6 +764,9 @@ pub struct CopperView {
     pub net: String,
     pub z: Real,
     pub outline: Vec<[Real; 2]>,
+    /// A drawn board's: the copper, zone, part or via it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::data::node::NodeId>,
 }
 
 /// A plated hole as the GUI draws it, project units.
@@ -727,6 +778,51 @@ pub struct BarrelView {
     pub bottom: Real,
     pub top: Real,
     pub net: String,
+    /// A drawn board's: the via or via fence it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::data::node::NodeId>,
+}
+
+/// A drawn board's copper paths and anchors as they resolve, for drawing
+/// on it, project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrawnView {
+    /// Each copper path's line, its anchored ends where they sit.
+    pub paths: Vec<PathView>,
+    /// The anchors of its copper and vias: `start`, `end`, `corner 1`,
+    /// `center`, each also dropped to other layers (`start@B.Cu`).
+    pub features: Vec<FeatureView>,
+    /// What could not be drawn, by node.
+    pub issues: Vec<NodeIssueView>,
+}
+
+/// A drawn copper path as it resolves, project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathView {
+    pub node: crate::data::node::NodeId,
+    pub layer: String,
+    pub net: String,
+    pub points: Vec<[Real; 2]>,
+    pub width: Real,
+}
+
+/// A drawn node's anchor and where it is, project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureView {
+    pub node: crate::data::node::NodeId,
+    pub name: String,
+    pub point: [Real; 3],
+}
+
+/// Why a drawn node was left out.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeIssueView {
+    pub node: crate::data::node::NodeId,
+    pub message: String,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -766,6 +862,9 @@ pub struct BoardView {
     pub anchors: Vec<AnchorView>,
     /// What the file had that the board leaves out, and why.
     pub notes: Vec<String>,
+    /// A drawn board's paths and anchors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<DrawnView>,
 }
 
 /// A board's named point, in the node's frame and project units.
@@ -836,7 +935,7 @@ fn polyline(points: &[kicad::Vertex], closed: bool) -> Vec<[f64; 2]> {
     out
 }
 
-fn circle(center: [f64; 2], radius: f64) -> Vec<[f64; 2]> {
+pub(crate) fn circle(center: [f64; 2], radius: f64) -> Vec<[f64; 2]> {
     (0..32)
         .map(|k| {
             let t = std::f64::consts::TAU * k as f64 / 32.0;
@@ -846,7 +945,7 @@ fn circle(center: [f64; 2], radius: f64) -> Vec<[f64; 2]> {
 }
 
 /// A segment of `width` with round ends, as a loop.
-fn stadium(a: [f64; 2], b: [f64; 2], width: f64) -> Vec<[f64; 2]> {
+pub(crate) fn stadium(a: [f64; 2], b: [f64; 2], width: f64) -> Vec<[f64; 2]> {
     let r = width / 2.0;
     let length = (b[0] - a[0]).hypot(b[1] - a[1]);
     if length < 1e-12 {
@@ -933,6 +1032,7 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                 net: piece.net.clone(),
                 z: z / length,
                 outline: outline.into_iter().map(to).collect(),
+                node: None,
             });
         }
     }
@@ -947,6 +1047,7 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                 bottom: from.min(to_z) / length,
                 top: from.max(to_z) / length,
                 net: barrel.net.clone(),
+                node: None,
             })
         })
         .collect();
@@ -986,12 +1087,44 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
             })
             .collect(),
         notes: board.notes.clone(),
+        drawn: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fractured_fill_comes_back_as_an_outline_and_its_hole() {
+        let v = |x: f64, y: f64| kicad::Vertex {
+            at: [x, y],
+            through: None,
+        };
+        // A 10 × 10 square with a 2 × 2 hole, cut in from its right side.
+        let ring = vec![
+            v(0.0, 0.0),
+            v(10.0, 0.0),
+            v(10.0, 5.0),
+            v(6.0, 5.0),
+            v(6.0, 4.0),
+            v(4.0, 4.0),
+            v(4.0, 6.0),
+            v(6.0, 6.0),
+            v(6.0, 5.0),
+            v(10.0, 5.0),
+            v(10.0, 10.0),
+            v(0.0, 10.0),
+        ];
+        let Some(Shape::Polygon { points, holes }) =
+            copper_profile(&Copper::Polygon { points: ring })
+        else {
+            panic!("a polygon");
+        };
+        assert_eq!((points.len(), holes.len()), (5, 1));
+        // The hole keeps the point the cut came in at.
+        assert_eq!(holes[0].len(), 5);
+    }
 
     const SAMPLE: &str = include_str!("kicad/sample.kicad_pcb");
 

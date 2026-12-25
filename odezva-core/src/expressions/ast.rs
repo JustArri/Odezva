@@ -468,6 +468,8 @@ pub enum MathFunction {
     Max,
     Pow,
     Log,
+    /// A board transmission line's ([`crate::expressions::lines`]).
+    Line(crate::expressions::lines::LineFunction),
 }
 
 impl MathFunction {
@@ -505,18 +507,27 @@ impl MathFunction {
             Self::Max => "max",
             Self::Pow => "pow",
             Self::Log => "log",
+            Self::Line(line) => line.as_str(),
         }
     }
 
-    pub fn argument_count(self) -> usize {
+    /// The fewest and the most arguments it takes.
+    pub fn argument_counts(self) -> (usize, usize) {
         match self {
-            Self::Atan2 | Self::Hypot | Self::Min | Self::Max | Self::Pow | Self::Log => 2,
-            _ => 1,
+            Self::Atan2 | Self::Hypot | Self::Min | Self::Max | Self::Pow | Self::Log => (2, 2),
+            Self::Line(line) => line.argument_counts(),
+            _ => (1, 1),
         }
+    }
+
+    /// Whether it takes `count` arguments.
+    pub fn takes(self, count: usize) -> bool {
+        let (fewest, most) = self.argument_counts();
+        (fewest..=most).contains(&count)
     }
 
     pub(crate) fn evaluate_unchecked(self, arguments: &[Real]) -> Real {
-        debug_assert_eq!(arguments.len(), self.argument_count());
+        debug_assert!(self.takes(arguments.len()));
 
         match self {
             Self::Abs => arguments[0].abs(),
@@ -551,6 +562,7 @@ impl MathFunction {
             Self::Max => arguments[0].max(arguments[1]),
             Self::Pow => arguments[0].powf(arguments[1]),
             Self::Log => arguments[0].log(arguments[1]),
+            Self::Line(line) => line.evaluate(arguments),
         }
     }
 }
@@ -598,7 +610,9 @@ impl FromStr for MathFunction {
             "max" => Ok(Self::Max),
             "pow" => Ok(Self::Pow),
             "log" => Ok(Self::Log),
-            _ => Err(UnknownFunction),
+            _ => crate::expressions::lines::LineFunction::from_name(name)
+                .map(Self::Line)
+                .ok_or(UnknownFunction),
         }
     }
 }

@@ -140,11 +140,15 @@ pub fn checked_function(
     function: MathFunction,
     arguments: &[Real],
 ) -> Result<Real, NumericalError> {
-    let expected = function.argument_count();
-    if arguments.len() != expected {
+    if !function.takes(arguments.len()) {
+        let (fewest, most) = function.argument_counts();
         return Err(NumericalError::FunctionArgumentCount {
             function,
-            expected,
+            expected: if arguments.len() < fewest {
+                fewest
+            } else {
+                most
+            },
             actual: arguments.len(),
         });
     }

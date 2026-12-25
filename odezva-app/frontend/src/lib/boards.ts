@@ -9,16 +9,45 @@ export type BoardLayerInfo = Extract<NodeInfo, { kind: 'board_layer' }>;
 
 export const isBoard = (node: NodeInfo): node is BoardInfo => node.kind === 'board';
 
-/** A board's child kinds: its layers, nets, vias, parts and a part. */
+/** Whether a board is drawn in the project: it has no file. */
+export const isDrawnBoard = (node: NodeInfo): boolean => node.kind === 'board' && !node.source;
+
+/** The drawn board a node is or is in, if it is in one. */
+export function drawnBoardOf(details: ProjectDetails, node: NodeInfo): BoardInfo | null {
+    let at: NodeInfo | undefined = node;
+    for (let depth = 0; at && depth <= details.geometry.length; depth++) {
+        if (at.kind === 'board') return at.source ? null : at;
+        const parent: number | null | undefined = at.parent;
+        at = details.geometry.find((entry) => entry.id === parent);
+    }
+    return null;
+}
+
+/** The board a node is or is in, drawn or read from a file. */
+export function boardOf(details: ProjectDetails, node: NodeInfo): BoardInfo | null {
+    let at: NodeInfo | undefined = node;
+    for (let depth = 0; at && depth <= details.geometry.length; depth++) {
+        if (isBoard(at)) return at;
+        const parent: number | null | undefined = at.parent;
+        at = details.geometry.find((entry) => entry.id === parent);
+    }
+    return null;
+}
+
+/** A board's child kinds: its layers, nets, vias, parts and a part, and drawn copper, zones, vias and fences. */
 export const boardChildKinds = [
     'board_layer',
     'board_net',
     'board_vias',
     'board_parts',
-    'board_part'
+    'board_part',
+    'copper',
+    'zone',
+    'via',
+    'via_fence'
 ] as const;
 
-/** Whether a node is made by a board's import, so it cannot be made, moved or renamed. */
+/** Whether a node is in a board: a KiCad board's import makes it, a drawn board's are yours. */
 export const isOfBoard = (node: NodeInfo) =>
     (boardChildKinds as readonly string[]).includes(node.kind);
 
@@ -33,9 +62,14 @@ export function ownTags(node: NodeInfo): string[] {
     return (node.tags ?? []).filter((tag) => tag !== given);
 }
 
-/** Whether a board's child holds no nodes: a net or a part. */
-export const isBoardLeaf = (node: NodeInfo) =>
-    node.kind === 'board_net' || node.kind === 'board_part';
+/** Whether a board's child holds no nodes: a part, copper, a zone, a via or a fence, or a KiCad board's net. */
+export const isBoardLeaf = (node: NodeInfo, details?: ProjectDetails) =>
+    node.kind === 'board_part' ||
+    node.kind === 'copper' ||
+    node.kind === 'zone' ||
+    node.kind === 'via' ||
+    node.kind === 'via_fence' ||
+    (node.kind === 'board_net' && !details?.geometry.some((entry) => entry.parent === node.id));
 
 /** The name a board's vias go by, as its node and as a layer of what it leaves out. */
 export const VIAS = 'vias';
@@ -108,15 +142,27 @@ export function boardSummary(view: BoardView | null, unit: string): string {
     if (!view) return 'reading…';
     const copper = view.layers.filter((layer) => layer.copper).length;
     const top = Math.max(...view.layers.map((layer) => layer.top), 0);
-    return `${view.file_name} · ${copper} copper layers · ${+top.toPrecision(4)} ${unit} thick`;
+    return `${view.file_name || 'drawn'} · ${copper} copper layers · ${+top.toPrecision(4)} ${unit} thick`;
 }
 
 /** Reads a file the user picks, as text. */
 export function pickBoardFile(): Promise<{ name: string; content: string } | null> {
+    return pickTextFile('.kicad_pcb');
+}
+
+/** The name a footprint file gives its footprint, without a library's prefix. */
+export function footprintName(content: string): string | null {
+    const found = /^\s*\((?:footprint|module)\s+(?:"((?:[^"\\]|\\.)*)"|([^\s()]+))/.exec(content);
+    const name = found?.[1] ?? found?.[2];
+    return name == null ? null : name.slice(name.indexOf(':') + 1);
+}
+
+/** A text file the user picks, of the kinds `accept` names. */
+export function pickTextFile(accept: string): Promise<{ name: string; content: string } | null> {
     return new Promise((resolve) => {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.kicad_pcb';
+        input.accept = accept;
         input.onchange = async () => {
             const file = input.files?.[0];
             resolve(file ? { name: file.name, content: await file.text() } : null);

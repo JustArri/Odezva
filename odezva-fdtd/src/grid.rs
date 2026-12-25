@@ -47,35 +47,59 @@ pub struct Target {
     pub size: f64,
 }
 
+/// The breakpoints inside `[start, end]`, sorted, with the ends: of two
+/// closer than `floor` the first is kept, unless the second is `required`
+/// and the first is not. Required points are where something must end on a
+/// line, such as an element's or a port's ends; geometry gives way to them.
+fn merged_breakpoints(
+    (start, end): (f64, f64),
+    breakpoints: &[f64],
+    required: &[f64],
+    floor: f64,
+) -> Vec<f64> {
+    let inside = |&p: &f64| p > start && p < end;
+    let mut points: Vec<(f64, bool)> = breakpoints
+        .iter()
+        .copied()
+        .filter(inside)
+        .map(|p| (p, false))
+        .chain(required.iter().copied().filter(inside).map(|p| (p, true)))
+        .collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut merged = vec![(start, true)];
+    for (p, required) in points {
+        let (last, last_required) = *merged.last().expect("starts with the start");
+        if p - last >= floor {
+            merged.push((p, required));
+        } else if required && !last_required {
+            // The one before the dropped one is at least `floor` below it.
+            merged.pop();
+            merged.push((p, true));
+        }
+    }
+    // The end stays exact; a breakpoint too close before it goes.
+    while merged.len() > 1 && end - merged.last().expect("not empty").0 < floor {
+        merged.pop();
+    }
+    merged.push((end, true));
+    merged.into_iter().map(|(p, _)| p).collect()
+}
+
 /// Mesh lines over `[start, end]`: through every breakpoint (merged when
-/// closer than the minimum cell size), with cells no larger than the
-/// targets allow, growing by at most the grading from one cell to the next.
+/// closer than the minimum cell size, the `required` ones kept), with cells
+/// no larger than the targets allow, growing by at most the grading from
+/// one cell to the next.
 pub fn mesh_lines(
     (start, end): (f64, f64),
     breakpoints: &[f64],
+    required: &[f64],
     targets: &[Target],
     settings: &LineSettings,
 ) -> Result<Vec<f64>, String> {
     if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
         return Err("the domain has no length along an axis".into());
     }
-    let mut points: Vec<f64> = breakpoints
-        .iter()
-        .copied()
-        .filter(|&p| p > start && p < end)
-        .collect();
-    points.sort_by(f64::total_cmp);
-    let mut merged = vec![start];
-    for p in points {
-        if p - merged.last().expect("starts with the start") >= settings.min_cell_size {
-            merged.push(p);
-        }
-    }
-    // The end stays exact; a breakpoint too close before it goes.
-    while merged.len() > 1 && end - merged.last().expect("not empty") < settings.min_cell_size {
-        merged.pop();
-    }
-    merged.push(end);
+    let merged = merged_breakpoints((start, end), breakpoints, required, settings.min_cell_size);
 
     let allowed = |targets: &[Target], x: f64| allowed(targets, settings, x);
     // Two breakpoints closer than the targets allow make a cell that small,
@@ -160,6 +184,7 @@ pub fn fixed_mesh_lines(
     (start, end): (f64, f64),
     fixed: &[f64],
     breakpoints: &[f64],
+    required: &[f64],
     targets: &[Target],
     settings: &LineSettings,
 ) -> Result<Vec<f64>, String> {
@@ -167,23 +192,7 @@ pub fn fixed_mesh_lines(
         return Err("the domain has no length along an axis".into());
     }
     let floor = settings.min_cell_size;
-    // The breakpoints as `mesh_lines` merges them.
-    let mut points: Vec<f64> = breakpoints
-        .iter()
-        .copied()
-        .filter(|&p| p > start && p < end)
-        .collect();
-    points.sort_by(f64::total_cmp);
-    let mut own = vec![start];
-    for p in points {
-        if p - own.last().expect("starts with the start") >= floor {
-            own.push(p);
-        }
-    }
-    while own.len() > 1 && end - own.last().expect("not empty") < floor {
-        own.pop();
-    }
-    own.push(end);
+    let own = merged_breakpoints((start, end), breakpoints, required, floor);
     // Kept lines clear of every breakpoint, by half their smaller cell.
     let near_own = |p: f64, clear: f64| {
         let at = own.partition_point(|&q| q < p);
@@ -228,7 +237,7 @@ pub fn fixed_mesh_lines(
             .map(size)
             .fold(0.0, f64::max);
         if b - a > largest * (1.0 + 1e-6) {
-            let filled = mesh_lines((a, b), &[], targets, settings)?;
+            let filled = mesh_lines((a, b), &[], &[], targets, settings)?;
             lines.extend_from_slice(&filled[1..]);
         } else {
             lines.push(b);
@@ -401,9 +410,16 @@ mod tests {
     fn a_fixed_mesh_of_the_same_geometry_is_the_mesh_itself() {
         let breakpoints = [2.0, 2.37, 6.1];
         let targets = block_targets(2.0, 2.37);
-        let first = mesh_lines((0.0, 10.0), &breakpoints, &targets, &settings()).unwrap();
-        let again =
-            fixed_mesh_lines((0.0, 10.0), &first, &breakpoints, &targets, &settings()).unwrap();
+        let first = mesh_lines((0.0, 10.0), &breakpoints, &[], &targets, &settings()).unwrap();
+        let again = fixed_mesh_lines(
+            (0.0, 10.0),
+            &first,
+            &breakpoints,
+            &[],
+            &targets,
+            &settings(),
+        )
+        .unwrap();
         assert_eq!(again, first);
     }
 
@@ -412,12 +428,13 @@ mod tests {
     #[test]
     fn a_fixed_mesh_changes_only_around_what_moved() {
         let targets = block_targets(2.0, 2.37);
-        let first = mesh_lines((0.0, 10.0), &[2.0, 2.37, 6.1], &targets, &settings()).unwrap();
+        let first = mesh_lines((0.0, 10.0), &[2.0, 2.37, 6.1], &[], &targets, &settings()).unwrap();
         let moved = [2.0, 2.4123, 6.1];
         let lines = fixed_mesh_lines(
             (0.0, 10.0),
             &first,
             &moved,
+            &[],
             &block_targets(2.0, 2.4123),
             &settings(),
         )
@@ -432,6 +449,7 @@ mod tests {
         let fresh = mesh_lines(
             (0.0, 10.0),
             &moved,
+            &[],
             &block_targets(2.0, 2.4123),
             &settings(),
         )
@@ -445,7 +463,7 @@ mod tests {
     #[test]
     fn a_fixed_mesh_leaves_no_sliver_beside_a_moved_edge() {
         let targets = block_targets(2.0, 2.37);
-        let first = mesh_lines((0.0, 10.0), &[2.0, 2.37, 6.1], &targets, &settings()).unwrap();
+        let first = mesh_lines((0.0, 10.0), &[2.0, 2.37, 6.1], &[], &targets, &settings()).unwrap();
         // Beside a kept line far from the block, where cells are large.
         let kept = *first.iter().find(|&&p| p > 4.0).expect("a line past 4");
         let cell = first
@@ -458,6 +476,7 @@ mod tests {
             (0.0, 10.0),
             &first,
             &[2.0, 2.37, 6.1, moved],
+            &[],
             &targets,
             &settings(),
         )
@@ -481,13 +500,21 @@ mod tests {
         let first = mesh_lines(
             (0.0, 10.0),
             &[2.0, 2.37],
+            &[],
             &block_targets(2.0, 2.37),
             &settings(),
         )
         .unwrap();
         let targets = block_targets(7.0, 7.37);
-        let lines =
-            fixed_mesh_lines((0.0, 10.0), &first, &[7.0, 7.37], &targets, &settings()).unwrap();
+        let lines = fixed_mesh_lines(
+            (0.0, 10.0),
+            &first,
+            &[7.0, 7.37],
+            &[],
+            &targets,
+            &settings(),
+        )
+        .unwrap();
         let inside = lines
             .windows(2)
             .filter(|pair| pair[0] >= 7.0 && pair[1] <= 7.37)
@@ -499,13 +526,35 @@ mod tests {
     }
 
     #[test]
+    fn a_required_breakpoint_wins_over_a_close_one() {
+        let targets = [Target {
+            start: 0.0,
+            end: 10.0,
+            size: 1.0,
+        }];
+        let settings = LineSettings {
+            min_cell_size: 0.25,
+            max_grading: 1.5,
+        };
+        // An element's end 0.11 past a pad's edge, the cells' floor 0.25:
+        // the edge gives way, before the end or after it.
+        for (edge, end) in [(4.89, 5.0), (5.11, 5.0)] {
+            let lines = mesh_lines((0.0, 10.0), &[edge], &[end], &targets, &settings).unwrap();
+            assert!(lines.contains(&end), "{lines:?}");
+            assert!(!lines.contains(&edge), "{lines:?}");
+        }
+        let lines = mesh_lines((0.0, 10.0), &[4.89], &[], &targets, &settings).unwrap();
+        assert!(lines.contains(&4.89), "{lines:?}");
+    }
+
+    #[test]
     fn lines_go_through_breakpoints_and_respect_the_targets() {
         let targets = [Target {
             start: 0.0,
             end: 1.0,
             size: 0.1,
         }];
-        let lines = mesh_lines((0.0, 1.0), &[0.25, 0.5], &targets, &settings()).unwrap();
+        let lines = mesh_lines((0.0, 1.0), &[0.25, 0.5], &[], &targets, &settings()).unwrap();
         assert!(lines.iter().any(|&x| (x - 0.25).abs() < 1e-12));
         assert!(lines.iter().any(|&x| (x - 0.5).abs() < 1e-12));
         assert_eq!(lines.first(), Some(&0.0));
@@ -528,7 +577,7 @@ mod tests {
                 size: 0.01,
             },
         ];
-        let lines = mesh_lines((0.0, 10.0), &[4.9, 5.1], &targets, &settings()).unwrap();
+        let lines = mesh_lines((0.0, 10.0), &[4.9, 5.1], &[], &targets, &settings()).unwrap();
         let h: Vec<f64> = lines.windows(2).map(|pair| pair[1] - pair[0]).collect();
         let worst = h
             .windows(2)
@@ -548,7 +597,7 @@ mod tests {
             end: 10.0,
             size: 1.0,
         }];
-        let lines = mesh_lines((0.0, 10.0), &[5.0, 5.02], &targets, &settings()).unwrap();
+        let lines = mesh_lines((0.0, 10.0), &[5.0, 5.02], &[], &targets, &settings()).unwrap();
         let h: Vec<f64> = lines.windows(2).map(|pair| pair[1] - pair[0]).collect();
         let worst = h
             .windows(2)

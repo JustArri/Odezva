@@ -411,8 +411,7 @@ export function useBoardAnchors(anchors: BoardAnchors) {
 /** A node's own named points: its shape's features, or a board's pads. */
 function ownFeatures(details: ProjectDetails, node: NodeInfo): Feature[] | null {
     if (node.kind === 'object') return features(node.shape, details.domain.dimension);
-    if (node.kind === 'board') return boardAnchors(details, node);
-    return null;
+    return boardAnchors(details, node);
 }
 
 /** The box names every node has on its bounds, for pickers before the bounds are known. */
@@ -718,7 +717,10 @@ export function offsetsFor(
 
 /** A node's anchors for pickers: its own features' names, then its bounds'. */
 export function anchorNames(details: ProjectDetails, node: NodeInfo): string[] {
-    const own = (ownFeatures(details, node) ?? []).map((f) => f.name);
+    const found = ownFeatures(details, node);
+    // A drawn board's copper and vias have their own anchors only.
+    if (found && node.kind !== 'object' && node.kind !== 'board') return found.map((f) => f.name);
+    const own = (found ?? []).map((f) => f.name);
     const taken = new Set(own.map(normalized));
     return own.concat(
         boundsNames(details.domain.dimension).filter((name) => !taken.has(normalized(name)))

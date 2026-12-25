@@ -126,6 +126,8 @@ pub struct ProjectDetails {
     pub optimizations: Vec<OptimizationInfo>,
     /// Networks makers measured, by part number, that elements run as.
     pub part_models: Vec<odezva_core::data::part_model::PartModelInfo>,
+    /// Footprint files drawn boards' parts take pads from, by name.
+    pub footprints: Vec<odezva_core::data::footprints::FootprintInfo>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -277,6 +279,7 @@ async fn project(
         sweeps: project.sweeps(),
         optimizations: project.optimizations(),
         part_models: project.part_models(),
+        footprints: project.footprints(),
     }))
 }
 

@@ -503,6 +503,39 @@ fn vertices(pts: Option<&Sexpr>) -> Vec<Vertex> {
     points
 }
 
+/// Whether the point lies on the shape, its arcs taken as chords.
+fn covers(shape: &Shape, p: [f64; 2]) -> bool {
+    match shape {
+        Shape::Circle { center, radius } => distance(*center, p) <= *radius,
+        Shape::Polygon { points } => {
+            let mut inside = false;
+            for (k, a) in points.iter().enumerate() {
+                let (a, b) = (a.at, points[(k + 1) % points.len()].at);
+                if (a[1] > p[1]) != (b[1] > p[1])
+                    && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+                {
+                    inside = !inside;
+                }
+            }
+            inside
+        }
+        Shape::Track { points, width } => points.iter().enumerate().any(|(k, a)| {
+            let b = points.get(k + 1).map_or(a.at, |b| b.at);
+            let (d, e) = (
+                [b[0] - a.at[0], b[1] - a.at[1]],
+                [p[0] - a.at[0], p[1] - a.at[1]],
+            );
+            let length = d[0] * d[0] + d[1] * d[1];
+            let t = if length > 0.0 {
+                ((e[0] * d[0] + e[1] * d[1]) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            distance([a.at[0] + t * d[0], a.at[1] + t * d[1]], p) <= width / 2.0
+        }),
+    }
+}
+
 fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
@@ -849,6 +882,117 @@ fn read_footprint(
     });
 }
 
+/// A pad of a footprint file, in the footprint's frame: mm, y down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilePad {
+    /// Empty for a pad without a number.
+    pub number: String,
+    pub center: [f64; 2],
+    pub size: [f64; 2],
+    /// Its own turn, degrees.
+    pub angle: f64,
+    /// Its copper layers: `F.Cu`, `B.Cu` or both.
+    pub layers: Vec<String>,
+    /// A plated hole's drill, for a `thru_hole` pad.
+    pub drill: Option<f64>,
+    /// Its copper, on each of its layers.
+    pub shapes: Vec<Shape>,
+}
+
+/// A footprint file (`.kicad_mod`): its footprint's name, its pads with
+/// copper, and what it has that is left out.
+pub fn read_footprint_file(text: &str) -> Result<(String, Vec<FilePad>, Vec<String>), String> {
+    let root = sexpr::parse(text)?;
+    if !matches!(root.head(), Some("footprint" | "module")) {
+        return Err("this is no KiCad footprint file: it does not start with (footprint …)".into());
+    }
+    let name = root
+        .text(0)
+        .filter(|name| !name.is_empty())
+        .ok_or("the footprint has no name")?;
+    // A library's name before the colon is no part of the footprint's.
+    let name = name.rsplit(':').next().unwrap_or(name).to_owned();
+    let mut pads = Vec::new();
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for pad in root.all("pad") {
+        let number = pad.text(0).unwrap_or("").to_owned();
+        let kind = pad.text(1).unwrap_or("");
+        let form = pad.text(2).unwrap_or("rect");
+        if kind == "np_thru_hole" {
+            *left.entry("unplated holes").or_default() += 1;
+            continue;
+        }
+        let mut layers = Vec::new();
+        for layer in pad.get("layers").map(Sexpr::texts).unwrap_or_default() {
+            match layer {
+                "*.Cu" | "F&B.Cu" => layers.extend(["F.Cu".to_owned(), "B.Cu".to_owned()]),
+                "F.Cu" | "B.Cu" => layers.push(layer.to_owned()),
+                _ => {}
+            }
+        }
+        layers.dedup();
+        if layers.is_empty() {
+            *left.entry("pads without copper").or_default() += 1;
+            continue;
+        }
+        if number.is_empty() {
+            *left.entry("pads without a number").or_default() += 1;
+            continue;
+        }
+        let at = pad.get("at");
+        let center = [
+            at.and_then(|a| a.number(0)).unwrap_or(0.0),
+            at.and_then(|a| a.number(1)).unwrap_or(0.0),
+        ];
+        let angle = at.and_then(|a| a.number(2)).unwrap_or(0.0);
+        let size = pad.get("size");
+        let (w, h) = (
+            size.and_then(|s| s.number(0)).unwrap_or(0.0),
+            size.and_then(|s| s.number(1)).unwrap_or(0.0),
+        );
+        let local = |p: [f64; 2]| {
+            let turned = turn(p, angle);
+            [center[0] + turned[0], center[1] + turned[1]]
+        };
+        let drill = pad.get("drill").and_then(|d| {
+            d.args()
+                .iter()
+                .filter_map(|a| a.atom()?.parse::<f64>().ok())
+                .next()
+        });
+        pads.push(FilePad {
+            number,
+            center,
+            size: [w, h],
+            angle,
+            layers,
+            drill: (kind == "thru_hole").then_some(drill).flatten(),
+            shapes: pad_shapes(form, pad, (w, h), center, &local),
+        });
+    }
+    for item in root.args() {
+        let Some(head) = item.head() else { continue };
+        let kind = match head {
+            "fp_text" | "property" => continue,
+            "model" => "3D models",
+            _ if head.starts_with("fp_") => "drawings (silkscreen, courtyard, fabrication)",
+            "zone" => "zones",
+            _ => continue,
+        };
+        *left.entry(kind).or_default() += 1;
+    }
+    if pads.is_empty() {
+        return Err(format!(
+            "footprint '{name}' has no numbered pad with copper"
+        ));
+    }
+    let notes = left
+        .into_iter()
+        .map(|(what, count)| format!("{count} {what} left out"))
+        .collect();
+    Ok((name, pads, notes))
+}
+
 /// A pad's copper, its corners through `local` (its frame on the board).
 fn pad_shapes(
     form: &str,
@@ -922,19 +1066,6 @@ fn pad_shapes(
         }
         "custom" => {
             let mut shapes = Vec::new();
-            let anchor = pad
-                .get("options")
-                .and_then(|o| o.get("anchor"))
-                .and_then(|a| a.text(0))
-                .unwrap_or("rect");
-            shapes.push(if anchor == "circle" {
-                Shape::Circle {
-                    center,
-                    radius: w / 2.0,
-                }
-            } else {
-                rectangle()
-            });
             for primitive in pad.get("primitives").map(Sexpr::args).unwrap_or_default() {
                 let Some(kind) = primitive.head().and_then(|h| h.strip_prefix("gr_")) else {
                     continue;
@@ -942,6 +1073,33 @@ fn pad_shapes(
                 if let Some(piece) = drawing(kind, primitive, local) {
                     shapes.push(piece.copper());
                 }
+            }
+            // The pad is its anchor joined with its primitives: an anchor
+            // inside one of them adds nothing, and as a piece of its own
+            // (ours are 0.01 mm) it would only ask the mesh for cells that
+            // small.
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+                .map(|[sx, sy]| local([sx * w / 2.0, sy * h / 2.0]));
+            let covered = shapes
+                .iter()
+                .any(|shape| corners.iter().all(|&corner| covers(shape, corner)));
+            if !covered {
+                let anchor = pad
+                    .get("options")
+                    .and_then(|o| o.get("anchor"))
+                    .and_then(|a| a.text(0))
+                    .unwrap_or("rect");
+                shapes.insert(
+                    0,
+                    if anchor == "circle" {
+                        Shape::Circle {
+                            center,
+                            radius: w / 2.0,
+                        }
+                    } else {
+                        rectangle()
+                    },
+                );
             }
             shapes
         }

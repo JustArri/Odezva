@@ -7,22 +7,37 @@
 import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
 import type { BoardView, ProjectDetails } from '$lib/generated/editor/models';
-import { isBoard, type BoardInfo } from '$lib/boards';
+import { drawnBoardOf, isBoard, type BoardInfo } from '$lib/boards';
 import { useBoardViews } from '$lib/conductors';
 import { useBoardAnchors } from '$lib/anchors';
 
 const views = $state<Record<string, BoardView | 'loading' | { error: string }>>({});
 
-// Its layers' thicknesses move them, so they are part of the key.
+/** Every node inside `id`, depth first. */
+function inside(details: ProjectDetails, id: number, depth = 0): ProjectDetails['geometry'] {
+    if (depth > details.geometry.length) return [];
+    return details.geometry
+        .filter((entry) => entry.parent === id)
+        .flatMap((entry) => [entry, ...inside(details, entry.id, depth + 1)]);
+}
+
+// Its layers' thicknesses move them, so they are part of the key; a drawn
+// board changes with anything in it.
 const key = (details: ProjectDetails, node: BoardInfo) =>
-    `${details.id}/${node.id}/${node.source}/${JSON.stringify(
-        details.geometry
-            .filter((child) => child.parent === node.id && child.kind === 'board_layer')
-            .map((child) => [
-                child.name,
-                child.kind === 'board_layer' ? (child.thickness?.value ?? null) : null
-            ])
-    )}`;
+    !node.source
+        ? `${details.id}/${node.id}/drawn/${JSON.stringify([
+              node.outline,
+              inside(details, node.id),
+              details.footprints.map((f) => [f.name, f.source])
+          ])}`
+        : `${details.id}/${node.id}/${node.source}/${JSON.stringify(
+              details.geometry
+                  .filter((child) => child.parent === node.id && child.kind === 'board_layer')
+                  .map((child) => [
+                      child.name,
+                      child.kind === 'board_layer' ? (child.thickness?.value ?? null) : null
+                  ])
+          )}`;
 
 /** Fetches the views of the project's boards not fetched yet. Call from an effect. */
 export function loadBoards(details: ProjectDetails) {
@@ -51,12 +66,23 @@ export function boardError(details: ProjectDetails, node: BoardInfo): string | n
 // Conductors draw boards' copper from these views.
 useBoardViews(boardView);
 // Anchors find boards' pads in them.
-useBoardAnchors((details, node) =>
-    isBoard(node)
-        ? (boardView(details, node)?.anchors.map(({ name, point }) => ({
-              name,
-              point: point as [number, number, number],
-              face: null
-          })) ?? null)
-        : null
-);
+// Anchors find boards' pads, and drawn copper's and vias' ends, in them.
+useBoardAnchors((details, node) => {
+    if (isBoard(node))
+        return (
+            boardView(details, node)?.anchors.map(({ name, point }) => ({
+                name,
+                point: point as [number, number, number],
+                face: null
+            })) ?? null
+        );
+    const board = drawnBoardOf(details, node);
+    if (!board) return null;
+    return (boardView(details, board)?.drawn?.features ?? [])
+        .filter((feature) => feature.node === node.id)
+        .map(({ name, point }) => ({
+            name,
+            point: point as [number, number, number],
+            face: null
+        }));
+});

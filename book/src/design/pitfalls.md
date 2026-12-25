@@ -1764,3 +1764,138 @@ or through Z when I + S is singular. Guarded by
 `ports_of_different_references_are_renormalized_to_the_first` and by
 `s_matrices_export_as_touchstone_files`, which reads a 50/75 Ω export
 back.
+
+## New node fields that a patch dropped without a word
+
+**Symptom.** Moving a drawn part, or changing a drawn line's shape, by
+the API answered 200 and changed nothing; a copper shape's change was
+refused as a solid's would be.
+
+**Cause.** `Nodes::update` lists, per field, the kinds that take it, and
+builds the new fields as sources only for the kinds it names. The new
+kinds' fields were in `NodePatch` and in the patch's `match`, but not in
+those lists, so the patch was applied to nothing. A patched `shape` was
+checked as an object's, where a path is no 3D shape.
+
+**Fix.** The drawn board's kinds and fields are in both lists, and a
+patched shape is checked as a solid's only on an object; copper's is
+checked with its kind. A new node field goes in `NodePatch`, the field
+table, the source patch and the GUI's `nodeFields`. Guarded by
+`a_drawn_board_builds_its_layers_copper_pads_and_vias`, which patches a
+part and a line.
+
+## A clearance's round corner that notched a fill at a port
+
+**Symptom.** A grounded CPW drawn with zones, its line ending on the
+domain's x faces, was refused by its waveguide ports: "the structure
+changes between the x_min face and the port's measuring plane". The
+fence's vias were well inside.
+
+**Cause.** Clearances were grown with circles drawn *around* the true
+circle, so that what kept clear of the polygon kept clear of the
+circle. Where a clearance's corner met a straight edge, as at the line's
+flat end on the board's edge, the polygon's corner pointing along the
+edge stood 0.6 µm past it. The fill got a notch there, the mesher put a
+line through it, and the face's plane differed from the one inside.
+
+**Fix.** Circles and stadium caps have their corners *on* the circle, so
+nothing reaches past a line that touches it; the fill then keeps clear
+by a hair less than the clearance (0.2 % of it at 48 corners a turn).
+`a_grown_square_has_round_corners_outside_it` checks the corners.
+The port still refuses a copper sheet that ends exactly on its face,
+fill or not: a line ending at the board's edge cannot meet a waveguide
+port there yet, and runs use discrete ports or TDR instead.
+
+## An element across a part's pads that the mesh lost
+
+**Symptom.** A drawn matching network with a 0402 capacitor between two
+lines, its element from pad `C1.1` to `C1.2`, was refused by the 3D
+solver: "element 'C1' has its device on an edge a conductor's wall
+cuts" on the drawn board, and "element 'C1' ends off the mesh lines" on
+the same board exported to KiCad and imported back.
+
+**Cause.** The lines were typed to end 0.11 mm short of the pads'
+centers, under the pads. Mesh breakpoints closer together than the
+smallest cell are merged, the first one kept, so a line end could take
+the place of the element's end; then the element had no mesh line to
+end on, or its middle edge, where the device goes, fell on a pad.
+
+**Fix.** Element, port and monitor path ends are now required
+breakpoints, in 2D and 3D: a geometry breakpoint closer to one than the
+smallest cell gives way to it, before it or after
+(`a_required_breakpoint_wins_over_a_close_one`). The imported board,
+whose pads and lines are separate pieces, still met it after the drawn
+one's traces were ended on the pads, anchored, as the layout view
+writes them.
+
+## A fill with holes that imported but could not run
+
+**Symptom.** A drawn board exported to KiCad and imported back built a
+valid model, but its setup was refused: "sheet 'board/F.Cu/GND/pad
+B1.GND 4': the polygon's edges 34–35 and 106–107 cross".
+
+**Cause.** A polygon with holes goes to KiCad as one ring with a cut
+from its outline into each hole and back along the same edge, as KiCad
+writes its own zone fills. The import kept that ring as a plain
+polygon, and the shape check, which refuses edges that touch as well as
+cross, found the cut's two ends meeting at one vertex. Any KiCad board
+whose fills have holes was caught by it.
+
+**Fix.** The import splits a ring at each edge followed later by its
+exact reverse, and keeps the largest loop as the outline and the rest
+as holes. `a_fractured_zone_fill_imports_with_its_hole` checks it.
+
+## A quick second edit that undid the first
+
+**Symptom.** On a part's form, typing a net into pad 1, pressing Tab and
+typing one into pad 2 kept only pad 2's: pad 1 went back to its old net.
+
+**Cause.** A part's footprint is sent whole, built from the part as the
+form last received it. The second edit went out before the first one's
+change came back, so it was built from the old pads and put pad 1's old
+net back.
+
+**Fix.** The form keeps each footprint it sends until the project's
+revision moves past it with nothing in flight, and builds the next edit
+on it; a change to one pad or one coordinate merges into that footprint
+rather than into the part's. Any form that sends a whole value made from
+several fields needs the same care.
+
+## A trace anchored to a pad that ended across the board
+
+**Symptom.** A drawn matching network run on the GPU gave |S11| = 1 and
+S21 near −35 dB, as if its 1 pF series capacitor were open, on the
+drawn board and on the same board exported to KiCad and imported back.
+
+**Cause.** The feed's last point was typed as the pad's coordinates,
+(14.49, 8), and its `end` anchored on pad `C1.1` at the same place. An
+anchored point's x and y are an offset from the anchor, so the feed
+ended at (28.98, 16); the line after the capacitor, anchored the same
+way, started off the board. Port 2 met only a stub. The export carried
+the same copper to KiCad, so both runs agreed and the comparison alone
+could not show it.
+
+**Fix.** Write `0`, `0` for a point that sits on its anchor, as the
+layout view does when it snaps an end to a pad. Look at the drawing, or
+the board's `start` and `end` anchors, before trusting a run.
+
+## An imported board that ran eleven times longer than the drawn one
+
+**Symptom.** A drawn board and the same board exported to KiCad and
+imported back gave similar S, but the imported one meshed to 4.5
+million cells down to 10 µm, against 1.7 million, and its run took
+1 h 54 min against 10 min.
+
+**Cause.** The export writes each custom pad with a 0.01 mm circle as
+its anchor, inside its primitives. The import made the anchor a copper
+piece of its own, and the mesh asks for cells near a flat conductor as
+fine as its narrowest width: five specks, five bands of 10 µm cells
+across the whole grid.
+
+**Fix.** A custom pad's anchor whose corners all lie in one of its
+primitives is left out on import: KiCad draws the pad as their union, so
+it adds nothing
+(`a_custom_pads_anchor_inside_its_primitives_is_no_piece_of_its_own`).
+The two boards now mesh within 3 % of each other's cells, with the same
+time step.
+

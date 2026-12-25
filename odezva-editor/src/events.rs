@@ -151,6 +151,10 @@ pub enum ProjectChangeKind {
     PartModels {
         part_models: Vec<odezva_core::data::part_model::PartModelInfo>,
     },
+    /// The footprint files after one was kept or removed, all of them.
+    Footprints {
+        footprints: Vec<odezva_core::data::footprints::FootprintInfo>,
+    },
     Model {
         model: Model,
     },

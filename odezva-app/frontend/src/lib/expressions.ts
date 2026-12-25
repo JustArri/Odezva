@@ -55,6 +55,29 @@ const oneArgument = [
 ];
 const twoArguments = ['atan2', 'hypot', 'min', 'max', 'pow', 'log'];
 
+/** Board transmission lines, by their arguments; `t`, a thickness, may be left out. */
+const lineFunctions: [string, string][] = [
+    ['microstrip_z', 'microstrip_z(w, h, er, t?): Ω'],
+    ['microstrip_w', 'microstrip_w(z0, h, er, t?): width'],
+    ['eps_eff_microstrip', 'eps_eff_microstrip(w, h, er, t?)'],
+    ['cpw_z', 'cpw_z(w, gap, h, er, t?): Ω, no ground below'],
+    ['cpw_w', 'cpw_w(z0, gap, h, er, t?): width, no ground below'],
+    ['eps_eff_cpw', 'eps_eff_cpw(w, gap, h, er, t?)'],
+    ['cpwg_z', 'cpwg_z(w, gap, h, er, t?): Ω, grounded'],
+    ['cpwg_w', 'cpwg_w(z0, gap, h, er, t?): width, grounded'],
+    ['eps_eff_cpwg', 'eps_eff_cpwg(w, gap, h, er, t?)'],
+    ['stripline_z', 'stripline_z(w, b, er, t?): Ω, centered'],
+    ['stripline_w', 'stripline_w(z0, b, er, t?): width, centered'],
+    ['stripline_offset_z', 'stripline_offset_z(w, h1, h2, er, t?): Ω'],
+    ['stripline_offset_w', 'stripline_offset_w(z0, h1, h2, er, t?): width'],
+    ['coupled_microstrip_z_odd', 'coupled_microstrip_z_odd(w, s, h, er): Ω'],
+    ['coupled_microstrip_z_even', 'coupled_microstrip_z_even(w, s, h, er): Ω'],
+    ['coupled_microstrip_w', 'coupled_microstrip_w(z_diff, s, h, er): width'],
+    ['coupled_stripline_z_odd', 'coupled_stripline_z_odd(w, s, b, er): Ω'],
+    ['coupled_stripline_z_even', 'coupled_stripline_z_even(w, s, b, er): Ω'],
+    ['coupled_stripline_w', 'coupled_stripline_w(z_diff, s, b, er): width']
+];
+
 /** Variables, in the project's units where a field allows them. */
 const variables: [string, string][] = [
     ['$t', 'time'],
@@ -92,6 +115,14 @@ const builtins: Completion[] = [
             kind: 'function',
             insert: `${label}(`,
             detail: label === 'log' ? 'log(x, base)' : `${label}(a, b)`
+        })
+    ),
+    ...lineFunctions.map(
+        ([label, detail]): Completion => ({
+            label,
+            kind: 'function',
+            insert: `${label}(`,
+            detail
         })
     ),
     ...['interp', 'spline'].map(
@@ -205,9 +236,12 @@ export function complete(
         if (label.includes(lower)) return 1;
         return -1;
     };
+    // A word that already names something is offered only longer names
+    // that start with it: Tab must not turn `er` into `interp(`.
+    const exact = candidates.some((item) => item.label === word);
     const items = candidates
         .map((item) => ({ item, rank: rank(item) }))
-        .filter(({ rank, item }) => rank >= 0 && item.label !== word)
+        .filter(({ rank, item }) => rank >= 0 && item.label !== word && !(exact && rank > 0))
         .sort((a, b) => a.rank - b.rank)
         .map(({ item }) => item)
         .slice(0, 12);

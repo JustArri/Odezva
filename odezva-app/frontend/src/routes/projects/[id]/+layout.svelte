@@ -10,6 +10,8 @@
     import Canvas2D from '$lib/components/Canvas2D.svelte';
     import { provideWorkspace } from '$lib/state/workspace';
     import { showsGeometry } from '$lib/sections';
+    import { viewSwitches } from '$lib/state/sharedView.svelte';
+    import { isDrawnBoard } from '$lib/boards';
 
     let { children } = $props();
 
@@ -28,7 +30,11 @@
 </script>
 
 {#snippet canvas()}
-    {#if store?.details?.domain.dimension === 'three'}
+    {#if store?.details?.domain.dimension === 'three' && page.params.section === 'geometry' && viewSwitches(store.id).layout && store.details.geometry.some(isDrawnBoard)}
+        {#await import('$lib/components/LayoutView.svelte') then { default: LayoutView }}
+            <LayoutView {store} />
+        {/await}
+    {:else if store?.details?.domain.dimension === 'three'}
         <!-- three.js loads only with a 3D project. -->
         {#await import('$lib/components/Canvas3D.svelte') then { default: Canvas3D }}
             <Canvas3D {store} />
