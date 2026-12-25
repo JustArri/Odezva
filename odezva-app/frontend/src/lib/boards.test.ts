@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { NodeInfo, ProjectDetails } from '$lib/generated/editor/models';
-import { boardSummary, drawnBoardOf, isBoardLeaf, isDrawnBoard } from './boards';
+import { boardSummary, drawnBoardOf, footprintName, isBoardLeaf, isDrawnBoard } from './boards';
 
 /** A node of `kind` with what the tree needs; the rest is not read. */
 const node = (id: number, kind: string, parent: number | null, extra = {}) =>
@@ -49,4 +49,10 @@ test('a drawn board says so in its summary', () => {
         ]
     } as unknown as Parameters<typeof boardSummary>[0];
     expect(boardSummary(view, 'mm')).toBe('drawn · 2 copper layers · 1.6 mm thick');
+});
+
+test('a footprint file names its footprint without its library', () => {
+    expect(footprintName('(footprint "Lib:SOT-23" (layer "F.Cu"))')).toBe('SOT-23');
+    expect(footprintName('  (module R_0402 (layer F.Cu))')).toBe('R_0402');
+    expect(footprintName('(kicad_pcb)')).toBe(null);
 });

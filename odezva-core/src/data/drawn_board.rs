@@ -14,10 +14,11 @@ use crate::{
         anchors::{Feature, features},
         domain::Dimension,
         field::{Quantity, field_values},
+        footprints::{LocalPad, Sides},
         geometry::{Anchor, Point},
         material::MaterialId,
         node::{NodeId, NodeKind, NodeRef},
-        object::{Shape, Vertex},
+        object::Shape,
         project::ProjectDefinition,
         shapes::constant_shape,
     },
@@ -223,57 +224,30 @@ pub fn fits<F, G>(
     })
 }
 
-/// A plane point turned by `angle` radians and moved to `at`.
-fn placed(point: [Real; 2], angle: Real, at: [Real; 2]) -> [Real; 2] {
-    let (sin, cos) = angle.sin_cos();
-    [
-        at[0] + cos * point[0] - sin * point[1],
-        at[1] + sin * point[0] + cos * point[1],
-    ]
-}
-
-fn plane_point(point: [Real; 2]) -> Point<Real> {
-    Point {
-        anchor: None,
-        x: Some(point[0]),
-        y: Some(point[1]),
-        z: None,
-    }
-}
-
-/// A rectangle of `size` centered at `center`, turned by `angle` about
-/// `at` after moving there, as a polygon.
-fn pad_shape(center: [Real; 2], size: [Real; 2], angle: Real, at: [Real; 2]) -> Shape<Real> {
-    let [w, h] = size.map(|v| v / 2.0);
-    let corners = [[-w, -h], [w, -h], [w, h], [-w, h]];
-    Shape::Polygon {
-        points: corners
-            .iter()
-            .map(|c| {
-                Vertex::from(plane_point(placed(
-                    [center[0] + c[0], center[1] + c[1]],
-                    angle,
-                    at,
-                )))
-            })
-            .collect(),
-        holes: Vec::new(),
-    }
-}
-
 /// What a node of the board resolves to.
 #[derive(Debug, Clone)]
 enum Resolved {
-    /// A part's pads: number, center (m), copper, net, and half its size
-    /// and its turn.
-    Part { layer: String, pads: Vec<PadOut> },
+    /// A part's pads.
+    Part { pads: Vec<PadOut> },
     /// Copper or a via, with its anchors.
     Drawn(Vec<Feature>),
 }
 
-/// A resolved pad: its number, center (m), copper, net, half its size and
-/// its turn.
-type PadOut = (String, [Real; 3], Shape<Real>, String, [Real; 2], Real);
+/// A part's pad placed on the board, m.
+#[derive(Debug, Clone)]
+struct PadOut {
+    number: String,
+    /// Its center, at its first copper's height.
+    center: [Real; 3],
+    net: String,
+    /// Half its size along its axes, and its turn in radians.
+    half: [Real; 2],
+    angle: Real,
+    /// Its copper by layer.
+    copper: Vec<(String, Shape<Real>)>,
+    /// A plated hole's drill and the pad's size across, through the board.
+    hole: Option<(Real, Real)>,
+}
 
 struct Resolver<'a> {
     definition: &'a ProjectDefinition,
@@ -353,8 +327,8 @@ impl Resolver<'_> {
                 unreachable!("a part")
             };
             pads.iter()
-                .find(|(own, ..)| own == number)
-                .map(|(_, center, ..)| [center[0], center[1]])
+                .find(|pad| pad.number == number)
+                .map(|pad| [pad.center[0], pad.center[1]])
                 .ok_or_else(|| format!("part '{reference}' has no pad '{number}'"))?
         } else {
             let mut ancestor = Some(target);
@@ -415,14 +389,25 @@ impl Resolver<'_> {
         else {
             return Err(format!("part '{}' has no footprint", self.path(id)));
         };
-        let package = package(&stored.package).ok_or_else(|| {
+        let local = self.footprint_pads(&stored.package).ok_or_else(|| {
+            let kept = self
+                .definition
+                .footprints
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
             format!(
-                "part '{}': there is no footprint '{}'; the built-in ones are {}",
+                "part '{}': there is no footprint '{}'; the built-in ones are {}{}",
                 self.path(id),
                 stored.package,
-                package_names()
+                package_names(),
+                if kept.is_empty() {
+                    String::new()
+                } else {
+                    format!(", and the project's {}", kept.join(", "))
+                }
             )
-        })?;
+        })??;
         let z = *self.heights.get(&stored.layer).ok_or_else(|| {
             format!(
                 "part '{}' sits on '{}', which is no copper layer of the board",
@@ -444,29 +429,71 @@ impl Resolver<'_> {
                 .ok_or("footprint.angle has no constant value")?
                 .to_radians(),
         };
-        let mm = 1e-3;
-        let pads = package
-            .pads()
+        // The outer copper layers: a part's other side is across the board.
+        let mut by_height: Vec<(&String, &Real)> = self.heights.iter().collect();
+        by_height.sort_by(|a, b| b.1.total_cmp(a.1));
+        let (top, bottom) = (
+            by_height[0].0.clone(),
+            by_height[by_height.len() - 1].0.clone(),
+        );
+        let mirrored = by_height.len() > 1 && stored.layer == bottom && stored.layer != top;
+        let other = if stored.layer == top { &bottom } else { &top };
+        let pads = local
             .iter()
-            .map(|(number, center, size)| {
-                let center = center.map(|v| v * mm);
-                let size = size.map(|v| v * mm);
-                let middle = placed(center, angle, at);
-                let net = stored.pads.get(*number).cloned().unwrap_or_default();
-                (
-                    (*number).to_owned(),
-                    [middle[0], middle[1], z],
-                    pad_shape(center, size, angle, at),
-                    net,
-                    size.map(|v| v / 2.0),
-                    angle,
-                )
+            .map(|pad| {
+                let pad = pad.placed(mirrored, angle, at);
+                let layers: Vec<String> = match pad.sides {
+                    Sides::Own => vec![stored.layer.clone()],
+                    Sides::Other => vec![other.clone()],
+                    Sides::All => by_height.iter().map(|(name, _)| (*name).clone()).collect(),
+                };
+                let first_z = self.heights[&layers[0]];
+                PadOut {
+                    number: pad.number.clone(),
+                    center: [
+                        pad.center[0],
+                        pad.center[1],
+                        if pad.sides == Sides::All { z } else { first_z },
+                    ],
+                    net: stored.pads.get(&pad.number).cloned().unwrap_or_default(),
+                    half: pad.half,
+                    angle: pad.angle,
+                    copper: layers
+                        .iter()
+                        .flat_map(|layer| {
+                            pad.shapes
+                                .iter()
+                                .map(move |shape| (layer.clone(), shape.clone()))
+                        })
+                        .collect(),
+                    hole: pad
+                        .drill
+                        .map(|drill| (drill, 2.0 * pad.half[0].max(pad.half[1]))),
+                }
             })
             .collect();
-        Ok(Resolved::Part {
-            layer: stored.layer.clone(),
-            pads,
-        })
+        Ok(Resolved::Part { pads })
+    }
+
+    /// The pads of footprint `name`: a built-in chip size's, or those of
+    /// the project's footprint file of that name; `None` for neither.
+    fn footprint_pads(&self, name: &str) -> Option<Result<Vec<LocalPad>, String>> {
+        if let Some(package) = package(name) {
+            let mm = 1e-3;
+            return Some(Ok(package
+                .pads()
+                .iter()
+                .map(|(number, center, size)| {
+                    LocalPad::rectangle(number, center.map(|v| v * mm), size.map(|v| v * mm))
+                })
+                .collect()));
+        }
+        let file = self.definition.footprints.get(name)?;
+        Some(
+            crate::data::footprints::read(&file.content.0)
+                .map(|read| read.1.iter().map(LocalPad::of).collect())
+                .map_err(|error| format!("footprint '{name}' ({}): {error}", file.file_name)),
+        )
     }
 
     /// The net and layer node of copper or a via `id`, and their names.
@@ -1082,26 +1109,46 @@ pub fn evaluate(
     };
     for (part, owners) in &part_ids {
         match resolver.resolve(*part) {
-            Ok(Resolved::Part { layer, pads }) => {
+            Ok(Resolved::Part { pads }) => {
                 let reference = nodes.get(*part).expect("listed").name();
-                for (number, center, shape, net, half, angle) in pads {
-                    let name = format!("{reference}.{number}");
-                    result.pads.push(Feature::at(name.clone(), center));
-                    for (other, &z) in &resolver.heights {
-                        result.pads.push(Feature::at(
-                            format!("{name}@{other}"),
-                            [center[0], center[1], z],
-                        ));
+                let mut by_height: Vec<(&String, &Real)> = resolver.heights.iter().collect();
+                by_height.sort_by(|a, b| b.1.total_cmp(a.1));
+                for pad in pads {
+                    let name = format!("{reference}.{}", pad.number);
+                    // Pads of one number share it; the first is its anchor.
+                    if !result.pads.iter().any(|feature| feature.name == name) {
+                        result.pads.push(Feature::at(name.clone(), pad.center));
+                        for (other, &z) in &resolver.heights {
+                            result.pads.push(Feature::at(
+                                format!("{name}@{other}"),
+                                [pad.center[0], pad.center[1], z],
+                            ));
+                        }
                     }
-                    result.copper.push(Piece {
-                        id: *part,
-                        owners: owners.clone(),
-                        name: format!("{name} pad"),
-                        layer: layer.clone(),
-                        net,
-                        shape,
-                        pad: Some(([center[0], center[1]], half, angle)),
-                    });
+                    for (layer, shape) in pad.copper {
+                        result.copper.push(Piece {
+                            id: *part,
+                            owners: owners.clone(),
+                            name: format!("{name} pad"),
+                            layer,
+                            net: pad.net.clone(),
+                            shape,
+                            pad: Some(([pad.center[0], pad.center[1]], pad.half, pad.angle)),
+                        });
+                    }
+                    if let Some((drill, size)) = pad.hole {
+                        result.holes.push(Hole {
+                            id: *part,
+                            owners: owners.clone(),
+                            name: format!("{name} hole"),
+                            net: pad.net.clone(),
+                            from: by_height[0].0.clone(),
+                            to: by_height[by_height.len() - 1].0.clone(),
+                            at: [pad.center[0], pad.center[1]],
+                            drill,
+                            size,
+                        });
+                    }
                 }
             }
             Ok(Resolved::Drawn(_)) => unreachable!("a part"),
@@ -1316,15 +1363,23 @@ pub fn view(
             else {
                 continue;
             };
-            let pads = package(&footprint.package)
-                .map(|package| {
-                    package
-                        .pads()
-                        .iter()
-                        .map(|(number, ..)| format!("{}.{number}", node.name()))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let numbers: Vec<String> = match package(&footprint.package) {
+                Some(package) => package
+                    .pads()
+                    .iter()
+                    .map(|(n, ..)| (*n).to_owned())
+                    .collect(),
+                None => definition
+                    .footprints
+                    .get(&footprint.package)
+                    .and_then(|file| crate::data::footprints::read(&file.content.0).ok())
+                    .map(|read| crate::data::footprints::pad_numbers(&read.1))
+                    .unwrap_or_default(),
+            };
+            let pads = numbers
+                .iter()
+                .map(|number| format!("{}.{number}", node.name()))
+                .collect();
             footprints.push(FootprintView {
                 reference: node.name().to_owned(),
                 value: footprint.package.clone(),
@@ -1478,7 +1533,10 @@ mod tests {
 
     #[test]
     fn a_turned_point_turns_about_its_place() {
-        let p = placed([1.0, 0.0], std::f64::consts::FRAC_PI_2, [2.0, 3.0]);
+        let pad = LocalPad::rectangle("1", [1.0, 0.0], [0.2, 0.2]);
+        let p = pad
+            .placed(false, std::f64::consts::FRAC_PI_2, [2.0, 3.0])
+            .center;
         assert!((p[0] - 2.0).abs() < 1e-12 && (p[1] - 4.0).abs() < 1e-12);
     }
 }

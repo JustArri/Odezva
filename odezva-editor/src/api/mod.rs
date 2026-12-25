@@ -23,6 +23,7 @@ use utoipa_scalar::{Scalar, Servable};
 mod domain;
 mod elements;
 mod excitations;
+mod footprints;
 mod geometry;
 mod masks;
 mod materials;
@@ -145,6 +146,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(tagged(sweeps::router(), "sweeps"))
                 .merge(tagged(optimizations::router(), "optimizations"))
                 .merge(tagged(part_models::router(), "part_models"))
+                .merge(tagged(footprints::router(), "footprints"))
                 .merge(tagged(touchstone_blocks::router(), "elements"))
                 .merge(tagged(model::router(), "model")),
         );
@@ -189,6 +191,7 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::TableNotFound(_)
         | ProjectError::OptimizationNotFound(_)
         | ProjectError::PartModelNotFound(_)
+        | ProjectError::FootprintNotFound(_)
         | ProjectError::Engine(
             EngineError::InvalidParameterId
             | EngineError::InvalidExpressionId

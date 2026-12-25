@@ -25,7 +25,11 @@ function inside(details: ProjectDetails, id: number, depth = 0): ProjectDetails[
 // board changes with anything in it.
 const key = (details: ProjectDetails, node: BoardInfo) =>
     !node.source
-        ? `${details.id}/${node.id}/drawn/${JSON.stringify([node.outline, inside(details, node.id)])}`
+        ? `${details.id}/${node.id}/drawn/${JSON.stringify([
+              node.outline,
+              inside(details, node.id),
+              details.footprints.map((f) => [f.name, f.source])
+          ])}`
         : `${details.id}/${node.id}/${node.source}/${JSON.stringify(
               details.geometry
                   .filter((child) => child.parent === node.id && child.kind === 'board_layer')

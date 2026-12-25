@@ -136,10 +136,22 @@ export function boardSummary(view: BoardView | null, unit: string): string {
 
 /** Reads a file the user picks, as text. */
 export function pickBoardFile(): Promise<{ name: string; content: string } | null> {
+    return pickTextFile('.kicad_pcb');
+}
+
+/** The name a footprint file gives its footprint, without a library's prefix. */
+export function footprintName(content: string): string | null {
+    const found = /^\s*\((?:footprint|module)\s+(?:"((?:[^"\\]|\\.)*)"|([^\s()]+))/.exec(content);
+    const name = found?.[1] ?? found?.[2];
+    return name == null ? null : name.slice(name.indexOf(':') + 1);
+}
+
+/** A text file the user picks, of the kinds `accept` names. */
+export function pickTextFile(accept: string): Promise<{ name: string; content: string } | null> {
     return new Promise((resolve) => {
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.kicad_pcb';
+        input.accept = accept;
         input.onchange = async () => {
             const file = input.files?.[0];
             resolve(file ? { name: file.name, content: await file.text() } : null);

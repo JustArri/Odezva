@@ -7,6 +7,9 @@
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import { boardView } from '$lib/boards.svelte';
+    import { footprintName, pickTextFile } from '$lib/boards';
+    import * as api from '$lib/generated/editor/api';
+    import { ok } from '$lib/api/fetch';
     import { intoXZ, inverse, renameAxes } from '$lib/planeFrame';
     import { select, selectGroup } from '$lib/selection';
     import { toSource } from '$lib/source';
@@ -41,7 +44,35 @@
     const details = $derived(store.details!);
     const view = $derived(boardView(details, board));
     const frame = intoXZ(['x', 'y']);
-    const packages = ['0201', '0402', '0603', '0805', '1206'];
+    const chipSizes = ['0201', '0402', '0603', '0805', '1206'];
+    /** The chip sizes, then the project's footprint files. */
+    const packages = $derived([...chipSizes, ...details.footprints.map((f) => f.name)]);
+    /** A package's pad numbers: a chip size's two, or its file's. */
+    const padsOf = (name: string) =>
+        chipSizes.includes(name)
+            ? ['1', '2']
+            : (details.footprints.find((f) => f.name === name)?.pads ?? []);
+    let readNotes = $state<string[]>([]);
+
+    /** Reads a footprint file into the project and gives it to `part`. */
+    const readFootprint = (part: Extract<NodeInfo, { kind: 'board_part' }>) =>
+        attempt(async () => {
+            const file = await pickTextFile('.kicad_mod');
+            if (!file) return;
+            const kept = details.footprints.some((f) => f.name === footprintName(file.content));
+            if (
+                kept &&
+                !confirm(
+                    'A footprint of this name is kept already: replace it, for every part of it?'
+                )
+            )
+                return;
+            const info = ok(
+                await api.setFootprint(details.id, { file_name: file.name, content: file.content })
+            ).data;
+            readNotes = info.notes;
+            await patch(part.id, { footprint: footprintWith(part, { package: info.name }) });
+        });
 
     let error = $state<string | null>(null);
 
@@ -211,7 +242,7 @@
         board_vias: 'The board’s plated holes, by net.',
         board_parts: 'The board’s footprints, by reference.',
         board_part:
-            'A built-in chip footprint, its pads named by reference and number (R1.1). Add its element yourself, anchored on its pads.',
+            'A footprint: a built-in chip size, or a KiCad footprint file read into the project (its pads only). Its pads are named by reference and number (R1.1). Add its element yourself, anchored on its pads.',
         copper: 'A piece of copper on its net’s layer: a path’s ends may sit on pads, other copper ends or vias.',
         via: 'A plated hole from one copper layer to another, with a pad on each.',
         zone: 'A copper fill of its net: its outline or the whole board, less other nets’ copper grown by its clearance.',
@@ -744,6 +775,34 @@
                 Add a part
             </button>
         </div>
+        {#if details.footprints.length}
+            <div class="grid gap-1">
+                <span class="label">Footprint files</span>
+                {#each details.footprints as file (file.name)}
+                    <div class="flex items-center gap-2 text-xs">
+                        <span class="font-medium">{file.name}</span>
+                        <span class="text-muted">
+                            {file.file_name} · {file.pads.length} pads · {file.parts.length
+                                ? `${file.parts.length} part${file.parts.length > 1 ? 's' : ''}`
+                                : 'unused'}
+                        </span>
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-sm ml-auto"
+                            disabled={file.parts.length > 0}
+                            title={file.parts.length
+                                ? 'Parts use it'
+                                : 'Remove it from the project'}
+                            onclick={() =>
+                                attempt(async () =>
+                                    ok(await api.deleteFootprint(details.id, file.name))
+                                )}>
+                            Remove
+                        </button>
+                    </div>
+                {/each}
+            </div>
+        {/if}
     {:else if node.kind === 'board_part' && node.footprint}
         {@const part = node}
         {@const footprint = node.footprint}
@@ -761,10 +820,17 @@
                                 })
                             })
                         )}>
-                    {#each packages as name (name)}
+                    {#each packages.includes(footprint.package) ? packages : [...packages, footprint.package] as name (name)}
                         <option value={name}>{name}</option>
                     {/each}
                 </select>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm self-start px-0"
+                    title="A KiCad footprint (.kicad_mod): its pads, kept in the project by its name"
+                    onclick={() => readFootprint(part)}>
+                    Read a footprint file…
+                </button>
             </label>
             <label class="flex flex-col gap-1">
                 <span class="label">Layer</span>
@@ -802,7 +868,7 @@
                         })} />
             {/each}
             <div></div>
-            {#each ['1', '2'] as pad (pad)}
+            {#each padsOf(footprint.package) as pad (pad)}
                 <div class="flex flex-col gap-1">
                     <span class="label">Pad {part.name}.{pad} net</span>
                     <TextCell
@@ -818,6 +884,9 @@
                 </div>
             {/each}
         </div>
+        {#if readNotes.length}
+            <p class="text-muted text-xs">Read: {readNotes.join('; ')}.</p>
+        {/if}
         <p class="text-muted text-xs">
             Its element is yours to add, from pad {part.name}.1 to {part.name}.2, as an R, L, C or a
             block.

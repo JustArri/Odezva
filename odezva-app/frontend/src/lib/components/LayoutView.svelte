@@ -137,7 +137,15 @@
     let width = $state('1');
     let grid = $state(0.5);
     let pkg = $state('0402');
-    const packages = ['0201', '0402', '0603', '0805', '1206'];
+    /** The chip sizes, then the project's footprint files. */
+    const packages = $derived([
+        '0201',
+        '0402',
+        '0603',
+        '0805',
+        '1206',
+        ...details.footprints.map((f) => f.name)
+    ]);
     let error = $state<string | null>(null);
 
     async function attempt(work: () => Promise<unknown>) {

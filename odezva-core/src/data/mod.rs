@@ -15,6 +15,7 @@ pub mod error;
 pub mod excitation;
 pub mod facets;
 pub mod field;
+pub mod footprints;
 pub mod geometry;
 pub mod kicad;
 pub mod mask;

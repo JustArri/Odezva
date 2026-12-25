@@ -106,6 +106,12 @@ pub enum ProjectError {
     #[error("there is no model of part number '{0}'")]
     PartModelNotFound(String),
 
+    #[error("footprint file: {0}")]
+    InvalidFootprint(String),
+
+    #[error("there is no footprint '{0}' in the project")]
+    FootprintNotFound(String),
+
     /// A point's anchor, a parent or a gap that cannot be.
     #[error("{0}")]
     InvalidAnchor(String),
@@ -333,6 +339,10 @@ pub struct ProjectDefinition {
     /// Networks makers measured, by part number, that elements run as.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) part_models: PartModels,
+    /// Footprint files drawn boards' parts take pads from, by the name
+    /// their footprint gives.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) footprints: crate::data::footprints::FootprintFiles,
 
     #[serde(default)]
     pub(crate) next_ids: NextIds,
@@ -2915,6 +2925,7 @@ impl Project {
             boards: BoardFiles::default(),
             meshes: MeshFiles::default(),
             part_models: PartModels::default(),
+            footprints: Default::default(),
             next_ids: NextIds::default(),
         }))
     }
@@ -3712,6 +3723,93 @@ impl Project {
                 &definition.part_models[number],
                 &definition.elements,
             ))
+        })
+    }
+
+    /// The footprint files, each with the parts that use it.
+    pub fn footprints(&self) -> Vec<crate::data::footprints::FootprintInfo> {
+        self.definition
+            .footprints
+            .iter()
+            .map(|(name, file)| self.footprint_info(name, file))
+            .collect()
+    }
+
+    fn footprint_info(
+        &self,
+        name: &str,
+        file: &crate::data::footprints::FootprintFile,
+    ) -> crate::data::footprints::FootprintInfo {
+        let read = crate::data::footprints::read(&file.content.0).ok();
+        crate::data::footprints::FootprintInfo {
+            name: name.to_owned(),
+            file_name: file.file_name.clone(),
+            source: board::hash(&file.content.0),
+            pads: read
+                .as_ref()
+                .map(|read| crate::data::footprints::pad_numbers(&read.1))
+                .unwrap_or_default(),
+            notes: read.map(|read| read.2.clone()).unwrap_or_default(),
+            parts: self.footprint_users(name),
+        }
+    }
+
+    /// The drawn boards' parts whose package is `name`.
+    fn footprint_users(&self, name: &str) -> Vec<NodeId> {
+        self.definition
+            .geometry
+            .iter()
+            .filter(|(_, node)| {
+                matches!(node.kind(), NodeKind::BoardPart { footprint: Some(f) } if f.package == name)
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Reads and keeps a footprint file under the name its footprint gives,
+    /// replacing a file of that name: every part of that package changes.
+    pub fn set_footprint(
+        &mut self,
+        input: crate::data::footprints::FootprintInput,
+    ) -> Result<crate::data::footprints::FootprintInfo, ProjectError> {
+        let read = crate::data::footprints::read(&input.content).map_err(|error| {
+            ProjectError::InvalidFootprint(format!("{}: {error}", input.file_name))
+        })?;
+        let name = read.0.clone();
+        if crate::data::drawn_board::package(&name).is_some() {
+            return Err(ProjectError::InvalidFootprint(format!(
+                "'{name}' is a built-in chip size; rename the footprint in the file"
+            )));
+        }
+        let file = crate::data::footprints::FootprintFile {
+            file_name: input.file_name,
+            content: board::BoardText(input.content.into()),
+        };
+        self.atomically(|definition| {
+            definition.footprints.insert(name.clone(), file);
+            Ok(())
+        })?;
+        Ok(self.footprint_info(&name, &self.definition.footprints[&name]))
+    }
+
+    /// Removes footprint `name`; refused while a part uses it.
+    pub fn delete_footprint(&mut self, name: &str) -> Result<(), ProjectError> {
+        if !self.definition.footprints.contains_key(name) {
+            return Err(ProjectError::FootprintNotFound(name.to_owned()));
+        }
+        let users = self.footprint_users(name);
+        if !users.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: format!("footprint '{name}'"),
+                users: users
+                    .iter()
+                    .map(|&id| format!("'{}'", self.definition.geometry.path(id)))
+                    .collect(),
+            });
+        }
+        self.atomically(|definition| {
+            definition.footprints.remove(name);
+            Ok(())
         })
     }
 
@@ -11108,6 +11206,184 @@ mod tests {
                 assert!(a.iter().any(|p| p[k]), "nothing at {k}");
             }
         }
+    }
+
+    #[test]
+    fn a_footprint_file_places_its_pads_as_the_same_footprint_imported() {
+        // Pads of our own: a rounded one, a turned one and a plated hole.
+        let pads = r#"(pad "1" smd roundrect (at -0.95 1.1) (size 0.6 1.0) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25){net1})
+            (pad "2" smd rect (at 0.95 1.1) (size 0.6 1.0) (layers "F.Cu" "F.Mask"){net2})
+            (pad "3" smd rect (at 0 -1.1 90) (size 0.6 1.4) (layers "F.Cu" "F.Mask"){net2})
+            (pad "4" thru_hole circle (at 2.5 -1.1) (size 1.2 1.2) (drill 0.6) (layers "*.Cu" "*.Mask"){net2})
+            (pad "" np_thru_hole circle (at -2.5 -1.1) (size 0.8 0.8) (drill 0.8) (layers "*.Cu"))"#;
+        let file = format!(
+            "(footprint \"Lib:SOT-test\" (layer \"F.Cu\") {} (fp_line (start -1 -2) (end 1 -2) (layer \"F.SilkS\") (width 0.1)))",
+            pads.replace("{net1}", "").replace("{net2}", "")
+        );
+        let kicad = format!(
+            r#"(kicad_pcb (version 20241229) (generator "pcbnew")
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+            (setup (stackup
+                (layer "F.Cu" (type "copper"))
+                (layer "dielectric 1" (type "core") (thickness 1.6) (material "FR4") (epsilon_r 4.3))
+                (layer "B.Cu" (type "copper"))))
+            (net 0 "") (net 1 "RF") (net 2 "GND")
+            (gr_rect (start 100 100) (end 120 110) (layer "Edge.Cuts"))
+            (footprint "Lib:SOT-test" (layer "F.Cu") (at 110 105)
+                (property "Reference" "U1") {}))"#,
+            pads.replace("{net1}", " (net 1 \"RF\")")
+                .replace("{net2}", " (net 2 \"GND\")")
+        );
+        let new = || {
+            Project::new(
+                "footprints".into(),
+                Dimension::Three,
+                Units::default(),
+                Interval::new("1".into(), "3".into()),
+            )
+            .unwrap()
+        };
+        let mut imported = new();
+        imported
+            .import_board(BoardImport {
+                name: "board".into(),
+                file_name: "sot.kicad_pcb".into(),
+                content: kicad,
+                parent: None,
+                copper: None,
+                parameters: Default::default(),
+            })
+            .unwrap();
+        let mut drawn = new();
+        let info = drawn
+            .set_footprint(crate::data::footprints::FootprintInput {
+                file_name: "SOT-test.kicad_mod".into(),
+                content: file.clone(),
+            })
+            .unwrap();
+        assert_eq!(info.name, "SOT-test");
+        assert_eq!(info.pads, ["1", "2", "3", "4"]);
+        assert!(
+            info.notes.iter().any(|n| n.contains("unplated")),
+            "{:?}",
+            info.notes
+        );
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        drawn
+            .create_node(node(serde_json::json!({
+                "name": "board", "kind": "board",
+                "outline": {"type": "box", "min": {"x": "100", "y": "-110"}, "max": {"x": "120", "y": "-100"}},
+                "children": [
+                    {"name": "F.Cu", "kind": "board_layer", "material": PEC, "copper": true},
+                    {"name": "core", "kind": "board_layer", "material": VACUUM, "thickness": "1.6"},
+                    {"name": "B.Cu", "kind": "board_layer", "material": PEC, "copper": true},
+                    {"name": "parts", "kind": "board_parts", "children": [
+                        {"name": "U1", "kind": "board_part", "footprint": {
+                            "package": "SOT-test", "layer": "F.Cu",
+                            "position": {"x": "110", "y": "-105"},
+                            "pads": {"1": "RF", "2": "GND", "3": "GND", "4": "GND"}}}]}
+                ]
+            })))
+            .unwrap();
+        let sample = |project: &mut Project| {
+            let model = project.update_model().clone();
+            assert!(model.is_valid(), "{:?}", model.issues);
+            let mut inside = Vec::new();
+            for i in 0..=80 {
+                for j in 0..=60 {
+                    let (x, y) = (
+                        // Off the pads' edges, which sit on a 0.1 mm grid.
+                        (106.013 + 0.1 * i as f64) * 1e-3,
+                        (-107.987 + 0.1 * j as f64) * 1e-3,
+                    );
+                    let solid = |z: f64| {
+                        model.geometry.iter().any(|object| {
+                            object.name.contains("hole")
+                                && object
+                                    .outline(Dimension::Three)
+                                    .unwrap()
+                                    .contains(&Point::new(Some(x), Some(y), Some(z)))
+                        })
+                    };
+                    let sheet = |top: bool| {
+                        model.sheets.iter().any(|sheet| {
+                            let at = sheet.at.constant().unwrap();
+                            (at > 0.0) == top
+                                && sheet
+                                    .outline(Dimension::Three)
+                                    .unwrap()
+                                    .contains(&Point::new(Some(x), Some(y), Some(at)))
+                        })
+                    };
+                    inside.push([solid(0.8e-3), sheet(true), sheet(false)]);
+                }
+            }
+            inside
+        };
+        let (a, b) = (sample(&mut imported), sample(&mut drawn));
+        let differ = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{differ} of {} points differ", a.len());
+        // The barrel, the pads on top, the plated pad below.
+        for k in 0..3 {
+            assert!(b.iter().any(|p| p[k]), "nothing at {k}");
+        }
+        // Its pads are anchors, where the import puts them.
+        let board = drawn.resolve_node(&NodeRef::Path("board".into())).unwrap();
+        let view = drawn.board_view(board).unwrap();
+        let other = imported
+            .board_view(
+                imported
+                    .resolve_node(&NodeRef::Path("board".into()))
+                    .unwrap(),
+            )
+            .unwrap();
+        for name in ["U1.1", "U1.3", "U1.4"] {
+            let at =
+                |v: &board::BoardView| v.anchors.iter().find(|a| a.name == name).unwrap().point;
+            let (p, q) = (at(&view), at(&other));
+            assert!(
+                (p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9,
+                "{name}: {p:?} {q:?}"
+            );
+        }
+        assert_eq!(view.footprints[0].pads, ["U1.1", "U1.2", "U1.3", "U1.4"]);
+        // In use, it stays; a chip size's name is taken.
+        assert!(matches!(
+            drawn.delete_footprint("SOT-test"),
+            Err(ProjectError::InUse { .. })
+        ));
+        let chip = file.replace("Lib:SOT-test", "0402");
+        assert!(
+            drawn
+                .set_footprint(crate::data::footprints::FootprintInput {
+                    file_name: "chip.kicad_mod".into(),
+                    content: chip,
+                })
+                .is_err()
+        );
+        // On the bottom, mirrored: pad 1 goes to the right.
+        let part = drawn
+            .resolve_node(&NodeRef::Path("board/parts/U1".into()))
+            .unwrap();
+        let patch: NodePatch = serde_json::from_value(serde_json::json!({"footprint": {
+            "package": "SOT-test", "layer": "B.Cu", "position": {"x": "110", "y": "-105"}}}))
+        .unwrap();
+        drawn.update_node(part, patch).unwrap();
+        let view = drawn.board_view(board).unwrap();
+        let one = view
+            .anchors
+            .iter()
+            .find(|a| a.name == "U1.1")
+            .unwrap()
+            .point;
+        assert!(
+            (one[0] - 110.95).abs() < 1e-9 && one[2].abs() < 1e-9,
+            "{one:?}"
+        );
+        // Saved and read back, it is kept.
+        let saved = serde_json::to_value(&drawn.definition).unwrap();
+        assert!(saved["footprints"]["SOT-test"]["content"].is_string());
     }
 
     #[test]

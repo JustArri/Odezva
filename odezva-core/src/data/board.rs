@@ -442,7 +442,7 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
 }
 
 /// A piece of copper's profile; `None` for one of no size.
-fn copper_profile(shape: &Copper) -> Option<Shape<Real>> {
+pub(crate) fn copper_profile(shape: &Copper) -> Option<Shape<Real>> {
     Some(match shape {
         Copper::Polygon { points } if points.len() >= 3 => Shape::Polygon {
             points: vertices(points),
