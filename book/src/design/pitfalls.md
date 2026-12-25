@@ -1974,3 +1974,27 @@ parameter id and saves its counters as one past the highest id in use,
 so an edit undone gives its ids back. The fingerprint leaves out the
 node, material and signal counters, which never go back since clients
 hold on to those ids.
+
+## A ground pour around a via fence that meshed for 19 seconds
+
+**Symptom.** A small drawn board with a microstrip, a via fence beside
+it and an F.Cu ground pour meshed for 19 s to only 553k cells. Without
+the pour it took 3.7 s.
+
+**Cause.** The pour's fill is one contour whose holes are the clearances
+cut around every fence via, some 600 straight and arc pieces. The mesh
+asks the material of each of its samples, and the contour's point test
+read every piece for each one: the distance to it (an `atan2` and a
+`hypot` for an arc), its crossings of the ray, and, before even that,
+the contour's size for the tolerance, summed again over all pieces.
+
+**Fix.** A contour's loops keep an index, built on the first point test:
+the pieces in rows across z, each with its box. A test reads only its
+row, and skips a piece wholly left of the point or off its z. A loop
+wholly right of the point is skipped too: the ray crosses it once each
+time the loop's points pass the point's z, so it flips the answer only
+by the ends of its pieces that no other end matches bit for bit, which a
+closed loop has none of, and those few are kept. The answers stay those
+of reading every piece, so the mesh came out the same, cell for cell, in
+5.9 s; a fence along the ray's own row tests 240 times faster
+(`a_pour_cut_around_a_via_fence_is_tested_quickly_and_alike`).

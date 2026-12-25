@@ -57,7 +57,7 @@ pub enum Outline {
     Contour {
         center: [Real; 2],
         axes: [[Real; 2]; 2],
-        loops: Vec<Vec<Piece>>,
+        loops: contours::Loops,
     },
     /// The points within `half` of the line of `pieces`, in the shape's
     /// own (x, z), at `center + axes·q`, its ends as `ends` says: a path.
@@ -1012,14 +1012,6 @@ fn pieces_bounds<'a>(
     (low, high)
 }
 
-/// The largest coordinate of the pieces' ends, for tolerances.
-fn pieces_size<'a>(pieces: impl Iterator<Item = &'a Piece>) -> Real {
-    pieces
-        .flat_map(|piece| [piece.start(), piece.end()])
-        .flat_map(|p| p.map(Real::abs))
-        .fold(Real::MIN_POSITIVE, Real::max)
-}
-
 /// The angle of (dx, dz) from +x towards +z, in [0, τ).
 fn angle_of(dx: Real, dz: Real) -> Real {
     dz.atan2(dx).rem_euclid(TAU)
@@ -1546,7 +1538,9 @@ impl Outline {
                 Ok(Outline::Contour {
                     center: [0.0, 0.0],
                     axes: IDENTITY,
-                    loops: contours::polygon_loops(&points, &[]).map_err(ShapeError::Invalid)?,
+                    loops: contours::polygon_loops(&points, &[])
+                        .map_err(ShapeError::Invalid)?
+                        .into(),
                 })
             }
             Shape::Polygon { points, holes } => {
@@ -1559,7 +1553,8 @@ impl Outline {
                         center: [0.0, 0.0],
                         axes: IDENTITY,
                         loops: contours::polygon_loops(points, holes)
-                            .map_err(ShapeError::Invalid)?,
+                            .map_err(ShapeError::Invalid)?
+                            .into(),
                     });
                 }
                 let points: Vec<_> = points.iter().map(|v| xz(&v.at().cloned())).collect();
@@ -1990,9 +1985,7 @@ impl Outline {
                 center,
                 axes,
                 loops,
-            } => local(axes, *center, [x, z]).is_some_and(|q| {
-                contours::loops_contain(loops, q, 1e-12 * pieces_size(loops.iter().flatten()))
-            }),
+            } => local(axes, *center, [x, z]).is_some_and(|q| loops.contains(q)),
             Outline::Trace {
                 center,
                 axes,

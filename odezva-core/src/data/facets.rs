@@ -760,7 +760,7 @@ fn loft_facets(loft: &crate::data::shapes::loft::LoftSolid, step: Real) -> Vec<F
                 o[1] - (sin * o[0] + cos * o[1]),
             ],
             axes: [[cos, -sin], [sin, cos]],
-            loops: sections[k].clone(),
+            loops: sections[k].clone().into(),
         };
         let mut normal = [0.0; 3];
         normal[loft.axis.index()] = sign;

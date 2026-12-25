@@ -9,7 +9,12 @@ use crate::{
     Real,
     data::object::{PathEnds, Vertex},
 };
-use std::f64::consts::{PI, TAU};
+use std::{
+    f64::consts::{PI, TAU},
+    fmt,
+    ops::Deref,
+    sync::{Arc, OnceLock},
+};
 
 /// A piece of a loop or a line.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,6 +140,22 @@ impl Piece {
         length(sub(q, self.nearest(q).0))
     }
 
+    /// The first and last points [`Self::cross`] takes, bit for bit.
+    fn crossing_ends(&self) -> [[Real; 2]; 2] {
+        match *self {
+            Piece::Line { a, b } => [a, b],
+            Piece::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => [
+                at_angle(center, radius, start + sweep * 0.0),
+                at_angle(center, radius, start + sweep * 1.0),
+            ],
+        }
+    }
+
     /// Flips `inside` for each crossing of the ray from `q` towards +x,
     /// each point of the piece taken with the half-open rule on z so that
     /// joints count once.
@@ -157,7 +178,8 @@ impl Piece {
             } => {
                 // Split where z turns, at the top and bottom, so each part
                 // is monotone in z and crosses the ray at most once.
-                let mut cuts = vec![0.0, 1.0];
+                let mut cuts = [0.0, 1.0, 1.0, 1.0];
+                let mut count = 2;
                 for turn in [PI / 2.0, 3.0 * PI / 2.0] {
                     let along = if sweep >= 0.0 {
                         (turn - start).rem_euclid(TAU)
@@ -165,9 +187,11 @@ impl Piece {
                         (start - turn).rem_euclid(TAU)
                     };
                     if along > 0.0 && along < sweep.abs() {
-                        cuts.push(along / sweep.abs());
+                        cuts[count] = along / sweep.abs();
+                        count += 1;
                     }
                 }
+                let cuts = &mut cuts[..count];
                 cuts.sort_by(Real::total_cmp);
                 for pair in cuts.windows(2) {
                     let (t0, t1) = (start + sweep * pair[0], start + sweep * pair[1]);
@@ -244,6 +268,221 @@ pub fn loops_contain(loops: &[Vec<Piece>], q: [Real; 2], tolerance: Real) -> boo
         piece.cross(q, &mut inside);
     }
     inside
+}
+
+/// A contour's loops, with an index over their pieces built on first use,
+/// so that a point test on a large outline, such as a pour cut around
+/// many vias, reads only the pieces near the point's row.
+#[derive(Clone)]
+pub struct Loops {
+    loops: Vec<Vec<Piece>>,
+    index: Arc<OnceLock<Rows>>,
+}
+
+impl From<Vec<Vec<Piece>>> for Loops {
+    fn from(loops: Vec<Vec<Piece>>) -> Self {
+        Loops {
+            loops,
+            index: Arc::default(),
+        }
+    }
+}
+
+impl Deref for Loops {
+    type Target = Vec<Vec<Piece>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.loops
+    }
+}
+
+impl PartialEq for Loops {
+    fn eq(&self, other: &Self) -> bool {
+        self.loops == other.loops
+    }
+}
+
+impl fmt::Debug for Loops {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.loops.fmt(f)
+    }
+}
+
+/// The pieces of loops in rows across z, for point tests: each row lists
+/// the pieces whose box, grown a little, reaches into it.
+///
+/// The ray of a point crosses a loop wholly right of it once for each time
+/// the loop's points go from one side of the point's z to the other, so
+/// such a loop flips the point's inside only by its ends that no other end
+/// matches: a closed loop, none.
+struct Rows {
+    tolerance: Real,
+    low: Real,
+    height: Real,
+    rows: Vec<Row>,
+}
+
+#[derive(Clone, Default)]
+struct Row {
+    /// Pieces with their boxes and the left of their loop's box, in the
+    /// order of that.
+    pieces: Vec<(Piece, [Real; 4], Real)>,
+    /// The left of each loop's box whose ends do not all match, with the z
+    /// of the ends that do not.
+    loose: Vec<(Real, Vec<Real>)>,
+}
+
+impl Rows {
+    fn new(loops: &[Vec<Piece>]) -> Self {
+        // The largest coordinate of the pieces' ends, for tolerances.
+        let size = loops
+            .iter()
+            .flatten()
+            .flat_map(|piece| [piece.start(), piece.end()])
+            .flat_map(|p| p.map(Real::abs))
+            .fold(Real::MIN_POSITIVE, Real::max);
+        let tolerance = 1e-12 * size;
+        // Wide enough that a point farther from a piece's box is farther
+        // than `tolerance` from the piece, and left of all its crossings,
+        // whatever the rounding.
+        let pad = 2.0 * tolerance + 1e-9 * size;
+        let boxed = |piece: &Piece| {
+            let mut b = [
+                Real::INFINITY,
+                Real::INFINITY,
+                Real::NEG_INFINITY,
+                Real::NEG_INFINITY,
+            ];
+            for p in piece
+                .extremes([1.0, 0.0])
+                .into_iter()
+                .chain(piece.extremes([0.0, 1.0]))
+            {
+                b = [
+                    b[0].min(p[0]),
+                    b[1].min(p[1]),
+                    b[2].max(p[0]),
+                    b[3].max(p[1]),
+                ];
+            }
+            [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]
+        };
+        let boxes: Vec<Vec<[Real; 4]>> = loops
+            .iter()
+            .map(|pieces| pieces.iter().map(boxed).collect())
+            .collect();
+        let all = boxes.iter().flatten();
+        let low = all.clone().map(|b| b[1]).fold(Real::INFINITY, Real::min);
+        let high = all
+            .clone()
+            .map(|b| b[3])
+            .fold(Real::NEG_INFINITY, Real::max);
+        let count = all.count();
+        if count == 0 {
+            return Rows {
+                tolerance,
+                low,
+                height: 1.0,
+                rows: Vec::new(),
+            };
+        }
+        let count = count.min(4096);
+        let height = ((high - low) / count as Real).max(Real::MIN_POSITIVE);
+        let rows_of = |b: &[Real; 4]| {
+            Self::row(low, height, count, b[1])..=Self::row(low, height, count, b[3])
+        };
+        let mut rows = vec![Row::default(); count];
+        for (pieces, boxes) in loops.iter().zip(&boxes) {
+            let left = boxes.iter().map(|b| b[0]).fold(Real::INFINITY, Real::min);
+            for (piece, b) in pieces.iter().zip(boxes) {
+                for row in &mut rows[rows_of(b)] {
+                    row.pieces.push((*piece, *b, left));
+                }
+            }
+            let mut ends: Vec<Real> = pieces
+                .iter()
+                .flat_map(|piece| piece.crossing_ends().map(|p| p[1]))
+                .collect();
+            ends.sort_by(Real::total_cmp);
+            let mut unmatched = Vec::new();
+            for z in ends {
+                if unmatched
+                    .last()
+                    .is_some_and(|&last: &Real| last.to_bits() == z.to_bits())
+                {
+                    unmatched.pop();
+                } else {
+                    unmatched.push(z);
+                }
+            }
+            if !unmatched.is_empty() {
+                let b = [
+                    left,
+                    boxes.iter().map(|b| b[1]).fold(Real::INFINITY, Real::min),
+                    Real::INFINITY,
+                    boxes
+                        .iter()
+                        .map(|b| b[3])
+                        .fold(Real::NEG_INFINITY, Real::max),
+                ];
+                for row in &mut rows[rows_of(&b)] {
+                    row.loose.push((left, unmatched.clone()));
+                }
+            }
+        }
+        for row in &mut rows {
+            row.pieces.sort_by(|a, b| a.2.total_cmp(&b.2));
+        }
+        Rows {
+            tolerance,
+            low,
+            height,
+            rows,
+        }
+    }
+
+    /// The row z falls in; monotone in z, so a box's rows hold every z in it.
+    fn row(low: Real, height: Real, count: usize, z: Real) -> usize {
+        (((z - low) / height).max(0.0) as usize).min(count - 1)
+    }
+}
+
+impl Loops {
+    /// Whether the loops hold `q`, their pieces included: even–odd over
+    /// all of them, as [`loops_contain`] with a tolerance of 1e-12 of
+    /// their largest coordinate answers.
+    pub fn contains(&self, q: [Real; 2]) -> bool {
+        let index = self.index.get_or_init(|| Rows::new(&self.loops));
+        if index.rows.is_empty() {
+            return false;
+        }
+        let row = &index.rows[Rows::row(index.low, index.height, index.rows.len(), q[1])];
+        // The loops wholly right of `q` flip it by their loose ends only.
+        let near = row.pieces.partition_point(|&(_, _, left)| left <= q[0]);
+        let mut inside = false;
+        for (piece, b, _) in &row.pieces[..near] {
+            // A piece's crossings lie in its box, and so do points within
+            // the tolerance of it; one wholly left of `q` or above or below
+            // it is neither.
+            if q[0] > b[2] || q[1] < b[1] || q[1] > b[3] {
+                continue;
+            }
+            if q[0] >= b[0] && piece.distance(q) <= index.tolerance {
+                return true;
+            }
+            piece.cross(q, &mut inside);
+        }
+        for (left, ends) in &row.loose {
+            if *left > q[0] {
+                for z in ends {
+                    if *z > q[1] {
+                        inside = !inside;
+                    }
+                }
+            }
+        }
+        inside
+    }
 }
 
 /// The distance from `q` to the nearest piece.
@@ -726,5 +965,68 @@ mod tests {
         };
         assert!(refused(ellipse(1.0), 10.0));
         assert!(!refused(ellipse(2.0), 10.0));
+    }
+
+    #[test]
+    fn a_pour_cut_around_a_via_fence_is_tested_quickly_and_alike() {
+        use super::{Loops, loops_contain};
+        // A pour cut around two rows of 150 round vias, each hole two
+        // arcs: the per-point test reads only the pieces near the point's
+        // row, and answers as the test over all pieces does.
+        let mut holes = Vec::new();
+        for row in [3.0, 7.0] {
+            for k in 0..150 {
+                let x = 0.5 + k as Real * 0.2;
+                let r = 0.06;
+                let mut bottom = v(x - r, row);
+                bottom.through = Some(Point::xz(x, row - r));
+                let mut top = v(x + r, row);
+                top.through = Some(Point::xz(x, row + r));
+                holes.push(vec![top, bottom]);
+            }
+        }
+        let outer = vec![v(0.0, 0.0), v(31.0, 0.0), v(31.0, 10.0), v(0.0, 10.0)];
+        let Ok(Outline::Contour { loops, .. }) = plane(polygon(outer, holes)) else {
+            panic!("a pour with holes is a contour");
+        };
+        assert_eq!(loops.iter().flatten().count(), 604);
+        let plain: Vec<Vec<super::Piece>> = loops.to_vec();
+        let size = plain
+            .iter()
+            .flatten()
+            .flat_map(|piece| [piece.start(), piece.end()])
+            .flat_map(|p| p.map(Real::abs))
+            .fold(Real::MIN_POSITIVE, Real::max);
+        let indexed = Loops::from(plain.clone());
+        // Points along the rows, on hole edges and ends, on the outline
+        // and outside it.
+        let mut points = Vec::new();
+        for i in 0..=1240 {
+            let x = -0.5 + i as Real * 0.025;
+            for z in [
+                -0.1, 0.0, 2.94, 2.97, 3.0, 3.03, 3.06, 5.0, 6.95, 7.0, 7.06, 10.0, 10.2,
+            ] {
+                points.push([x, z]);
+            }
+        }
+        for hole in plain.iter().skip(1).take(20) {
+            for piece in hole {
+                points.push(piece.start());
+                points.push(piece.middle());
+            }
+        }
+        let time = |f: &dyn Fn([Real; 2]) -> bool| {
+            let started = std::time::Instant::now();
+            let answers: Vec<bool> = points.iter().map(|&q| f(q)).collect();
+            (answers, started.elapsed())
+        };
+        let (expected, slow) = time(&|q| loops_contain(&plain, q, 1e-12 * size));
+        let (answers, fast) = time(&|q| indexed.contains(q));
+        assert_eq!(answers, expected);
+        assert!(answers.iter().any(|&inside| inside) && answers.iter().any(|&inside| !inside));
+        assert!(
+            fast * 20 < slow,
+            "the indexed test took {fast:?}, the plain one {slow:?}"
+        );
     }
 }
