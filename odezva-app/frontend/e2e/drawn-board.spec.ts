@@ -1,0 +1,125 @@
+import { test, expect, type Page } from '@playwright/test';
+import { details, newProject, open, row } from './api';
+
+// A board drawn in the app: "Draw a board" makes a 20 × 10 mm outline with
+// F.Cu, a core and B.Cu, and empty vias and parts.
+
+/** A new project with a drawn board, F.Cu holding net "net"; its id. */
+async function boardWithNet(page: Page, request: Parameters<typeof newProject>[0]) {
+    const project = await newProject(request, 'Drawn board');
+    await open(page, project);
+    await page.getByRole('button', { name: 'Draw a board' }).click();
+    await row(page, 'F.Cu').click();
+    await page.getByRole('button', { name: 'Add a net' }).first().click();
+    await expect(row(page, 'net')).toBeVisible();
+    return project;
+}
+
+/** Clicks the layout at a fraction of the board's outline, from its lower left. */
+async function clickBoard(page: Page, fx: number, fy: number) {
+    const outline = page
+        .getByRole('application', { name: 'Layout of the board' })
+        .locator('polygon')
+        .first();
+    const box = (await outline.boundingBox())!;
+    await page.mouse.click(box.x + fx * box.width, box.y + (1 - fy) * box.height);
+}
+
+async function openLayout(page: Page) {
+    await page.getByRole('button', { name: 'Layout view' }).click();
+    await page.getByRole('button', { name: 'Fit the view' }).click();
+}
+
+const nodes = async (request: Parameters<typeof details>[0], project: string, kind: string) =>
+    (await details(request, project)).geometry.filter((node) => node.kind === kind);
+
+test('a trace and a part drawn in the layout view; undo takes the part back', async ({
+    page,
+    request
+}) => {
+    const project = await boardWithNet(page, request);
+    await openLayout(page);
+    await page.keyboard.press('t');
+    await clickBoard(page, 0.1, 0.5);
+    await clickBoard(page, 0.4, 0.5);
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await nodes(request, project, 'copper')).length).toBe(1);
+
+    await page.keyboard.press('c');
+    await clickBoard(page, 0.7, 0.5);
+    await expect.poll(async () => (await nodes(request, project, 'board_part')).length).toBe(1);
+    await page.keyboard.press('Escape');
+    const undo = page.getByRole('button', { name: 'Undo', exact: true });
+    await expect(undo).toHaveAttribute('title', /board_part ‘R1’/);
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await nodes(request, project, 'board_part')).length).toBe(0);
+    expect(await nodes(request, project, 'copper')).toHaveLength(1);
+});
+
+test('a part’s element sits across its pads, and quick pad edits both land', async ({
+    page,
+    request
+}) => {
+    const project = await boardWithNet(page, request);
+    await openLayout(page);
+    await page.keyboard.press('c');
+    await clickBoard(page, 0.5, 0.5);
+    await expect.poll(async () => (await nodes(request, project, 'board_part')).length).toBe(1);
+    const [part] = await nodes(request, project, 'board_part');
+
+    // Pad 2 typed while pad 1's edit is still on its way.
+    await page.getByRole('textbox', { name: 'Pad 1 net' }).fill('IN');
+    await page.keyboard.press('Tab');
+    await page.getByRole('textbox', { name: 'Pad 2 net' }).fill('OUT');
+    await page.keyboard.press('Tab');
+    await expect
+        .poll(async () => {
+            const { geometry } = await details(request, project);
+            const node = geometry.find((n) => n.id === part.id) as unknown as {
+                footprint: { pads: Record<string, string> };
+            };
+            return node.footprint.pads;
+        })
+        .toEqual({ '1': 'IN', '2': 'OUT' });
+
+    await page.getByRole('button', { name: 'Add its element' }).click();
+    await expect.poll(async () => (await details(request, project)).elements.length).toBe(1);
+    const [element] = (await details(request, project)).elements;
+    expect(element.parent).toBe(part.id);
+    expect(element.position).toMatchObject({ anchor: { at: `${part.name}.1` } });
+    expect(element.end).toMatchObject({ anchor: { at: `${part.name}.2` } });
+});
+
+test('adding copper layers keeps a dielectric between every two', async ({ page, request }) => {
+    const project = await newProject(request, 'Layers');
+    await open(page, project);
+    const refused: string[] = [];
+    page.on('response', (response) => {
+        if (response.status() >= 400) refused.push(`${response.status()} ${response.url()}`);
+    });
+    await page.getByRole('button', { name: 'Draw a board' }).click();
+    await page.getByRole('button', { name: 'Add a copper layer' }).click();
+    await expect
+        .poll(async () =>
+            // The project lists nodes as they were made; the tree, by index.
+            (await nodes(request, project, 'board_layer'))
+                .sort((a, b) => a.index - b.index)
+                .map((n) => n.name)
+        )
+        .toEqual(['F.Cu', 'core', 'In1.Cu', 'dielectric', 'B.Cu']);
+    expect(refused).toEqual([]);
+});
+
+test('Export to KiCad downloads a footprint and a symbol', async ({ page, request }) => {
+    await boardWithNet(page, request);
+    await openLayout(page);
+    await page.keyboard.press('t');
+    await clickBoard(page, 0.1, 0.5);
+    await clickBoard(page, 0.9, 0.5);
+    await page.keyboard.press('Enter');
+    await row(page, 'board 1').click();
+    const downloads: string[] = [];
+    page.on('download', (download) => downloads.push(download.suggestedFilename()));
+    await page.getByRole('button', { name: 'Export to KiCad' }).click();
+    await expect.poll(() => downloads.sort()).toEqual(['board_1.kicad_mod', 'board_1.kicad_sym']);
+});
