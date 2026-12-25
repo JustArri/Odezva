@@ -417,6 +417,84 @@ on the RFID tags, nothing on the rest).
 Each phase is measured on these projects: cells, time step, run time,
 and the change of their S-parameters against the full mesh.
 
+### What the papers add
+
+Status: proposed on 2026-12-26, after reading the subgridding papers,
+for discussion before phases 2 to 5 are built.
+
+**The coupling stays.** Yan and Jiao (IEEE T-MTT, 2017), Zeng and Jiao
+(IEEE TAP, 2020) and Deng et al. (IEEE TAP, 2023) all build the scheme
+phase 1 built: fine edges on the box's surface interpolated from the
+coarse ones (P), the coarse surface stepped through Pᵀ, so that the
+system is symmetric and stable below the Courant limit. Bekmambetova,
+Zhang and Triverio (IEEE TAP, 2018, with its 2022 corrections) reach a
+stable scheme from the other side: each grid as a system that cannot
+make energy, the fine samples along a coarse edge constant, and a small
+constant solve per coarse edge. Neither is more accurate than ours by
+what they show: their tests are cavities and long pulses against
+reference runs, at the first order the interface costs every scheme
+(phase 1's 0.08 %).
+
+**What it means for materials across a surface.** The energy argument
+holds for any positive masses and any P, so a box whose surface cuts
+substrates and planes stays stable by construction, as Triverio et al.
+prove for material traverse and test with copper and lossy blocks
+across the surface. What needs care is accuracy:
+
+- *Dielectrics.* A coarse surface edge takes the ε of the material
+  around it from the same samples on both sides (Triverio's half-cell
+  averages); a hanging fine edge's mass lumped onto it through Pᵀ
+  already does so.
+- *Conductors.* A fine edge must not read a coarse edge across a metal
+  sheet, or the field leaks through it. Deng et al. (IEEE MWTL, 2025)
+  mask P per side of the sheet and split the coarse face it cuts. The
+  simpler way here: a box keeps the coarse lines, ratio 1, along the
+  normal of any sheet that crosses its surface. A board's planes and
+  layers then lie on lines both grids share, every fine edge reads
+  coarse edges on its own side, and P needs no mask. Boxes around
+  vias and gaps on a board refine x and y only, which is what the
+  boards need: their smallest cells are 30 to 37 µm across the board
+  and 254 µm through it. The coupling already takes a ratio per axis.
+
+**Local time steps stay Collino's.** Zeng and Jiao's local steps split
+each surface E into a coarse part and a fine part stepped at their own
+steps and added; their stability argument is made in the frequency
+domain, without the time-domain energy balance that phase 4's prototype
+showed every explicit coupling of physical substeps breaks. Phase 4's
+scheme is proved and keeps its energy to 10⁻¹³; it stays, per level.
+
+**Not adopted.**
+
+- *HIE-FDTD* (Wang et al., IEEE T-MTT, 2014; its CPML, Zhai et al.,
+  IEEE AWPL, 2015): implicit along one axis, so the time step follows
+  the other two. On the eleven projects the smallest cells lie in the
+  plane of the boards, so it would not lengthen their steps, and every
+  feature on an implicit axis (elements, wires, conformal walls) would
+  need a new update. Revisit for models thin along one axis only.
+- *SBP-SAT subgridding* (Liu et al., IEEE TAP, 2025): stable too, but
+  it changes the update next to the interface; nothing here needs it.
+
+**Tests that check the papers' claims here.**
+
+1. Triverio's material traverse: a copper block and a lossy dielectric
+   (εr 3, σ 0.05 S/m) across one face and across an edge of the box,
+   against the block inside it and the full mesh.
+2. A thin metal plane through the box's surface, as in Deng et al.,
+   against the full mesh: the ratio-1 rule must leak nothing.
+3. A million steps with random ε and σ on both sides of the surface:
+   the energy stays bounded (lossless: constant).
+4. Then the eleven projects: cells, step, time and |ΔS| against the full
+   mesh, per phase.
+
+**How the boxes are found** is the solver's own design; no paper covers
+it for FDTD. Each feature already asks the mesher for a cell size near
+it (edges, curvature, wires, gaps). Features asking cells below the
+coarse cell over the ratio are clustered into boxes; two boxes merge
+where one box costs fewer cell-steps than two (with local steps a box's
+cells cost its substeps); a box's own features asking finer still make
+the next level inside it. The coarse lines outside every box grade from
+the boxes' cells as the mesher grades now.
+
 ## Choices
 
 - **Structured blocks over a sparse system**: the experiment's sparse
