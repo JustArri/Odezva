@@ -113,6 +113,9 @@ pub struct Piece {
     pub layer: String,
     pub net: String,
     pub shape: Shape<Real>,
+    /// A pad's center, half its size along its axes, and its turn in
+    /// radians, for a zone's thermal spokes.
+    pub pad: Option<([Real; 2], [Real; 2], Real)>,
 }
 
 /// A via: a rod between two copper layers with a pad on each, m.
@@ -190,8 +193,8 @@ pub fn fits<F, G>(
         ) => true,
         (NodeKind::BoardLayer { copper: true, .. }, NodeKind::BoardNet { .. }) => true,
         (NodeKind::BoardVias, NodeKind::BoardNet { .. }) => true,
-        (NodeKind::BoardNet { .. }, NodeKind::Copper { .. }) => !under_vias,
-        (NodeKind::BoardNet { .. }, NodeKind::Via { .. }) => under_vias,
+        (NodeKind::BoardNet { .. }, NodeKind::Copper { .. } | NodeKind::Zone { .. }) => !under_vias,
+        (NodeKind::BoardNet { .. }, NodeKind::Via { .. } | NodeKind::ViaFence { .. }) => under_vias,
         (NodeKind::BoardParts, NodeKind::BoardPart { footprint }) => footprint.is_some(),
         _ => false,
     };
@@ -206,13 +209,15 @@ pub fn fits<F, G>(
             "a board_net goes in a copper layer or in the board's vias".to_owned()
         }
         NodeKind::Copper { .. } => "copper goes in a net of a copper layer".to_owned(),
+        NodeKind::Zone { .. } => "a zone goes in a net of a copper layer".to_owned(),
         NodeKind::Via { .. } => "a via goes in a net of the board's vias".to_owned(),
+        NodeKind::ViaFence { .. } => "a via fence goes in a net of the board's vias".to_owned(),
         NodeKind::BoardPart { footprint: None } => {
             "a drawn board's part needs its footprint".to_owned()
         }
         NodeKind::BoardPart { .. } => "a board_part goes in the board's parts".to_owned(),
         _ => format!(
-            "a drawn board holds layers, nets, copper, vias and parts, not a {}",
+            "a drawn board holds layers, nets, copper, zones, vias and parts, not a {}",
             kind.name()
         ),
     })
@@ -259,14 +264,16 @@ fn pad_shape(center: [Real; 2], size: [Real; 2], angle: Real, at: [Real; 2]) -> 
 /// What a node of the board resolves to.
 #[derive(Debug, Clone)]
 enum Resolved {
-    /// A part's pads: number, center (m) and copper.
-    Part {
-        layer: String,
-        pads: Vec<(String, [Real; 3], Shape<Real>, String)>,
-    },
+    /// A part's pads: number, center (m), copper, net, and half its size
+    /// and its turn.
+    Part { layer: String, pads: Vec<PadOut> },
     /// Copper or a via, with its anchors.
     Drawn(Vec<Feature>),
 }
+
+/// A resolved pad: its number, center (m), copper, net, half its size and
+/// its turn.
+type PadOut = (String, [Real; 3], Shape<Real>, String, [Real; 2], Real);
 
 struct Resolver<'a> {
     definition: &'a ProjectDefinition,
@@ -451,6 +458,8 @@ impl Resolver<'_> {
                     [middle[0], middle[1], z],
                     pad_shape(center, size, angle, at),
                     net,
+                    size.map(|v| v / 2.0),
+                    angle,
                 )
             })
             .collect();
@@ -625,6 +634,309 @@ impl Resolver<'_> {
     }
 }
 
+impl Resolver<'_> {
+    fn name(&self, id: NodeId) -> String {
+        self.definition
+            .geometry
+            .get(id)
+            .expect("found")
+            .name()
+            .to_owned()
+    }
+
+    /// Whether every node `owners` names is enabled: a disabled piece is
+    /// nothing a zone or a fence keeps clear of.
+    fn kept(&self, owners: &[NodeId]) -> bool {
+        owners.iter().all(|&id| {
+            self.definition
+                .geometry
+                .get(id)
+                .is_some_and(|node| node.enabled())
+        })
+    }
+
+    /// A length field's constant value, m.
+    fn length(&self, value: &ExpressionValue, field: &str, id: NodeId) -> Result<Real, String> {
+        value
+            .constant()
+            .ok_or_else(|| format!("'{}': its {field} has no constant value", self.path(id)))
+    }
+
+    /// The copper layers from `from` to `to`, both in, with their heights.
+    fn span(&self, from: &str, to: &str, id: NodeId) -> Result<(Real, Real), String> {
+        let z = |layer: &str| {
+            self.heights.get(layer).copied().ok_or_else(|| {
+                format!(
+                    "'{}' names '{layer}', which is no copper layer of the board",
+                    self.path(id)
+                )
+            })
+        };
+        let (a, b) = (z(from)?, z(to)?);
+        if a == b {
+            return Err(format!("'{}' goes from a layer to itself", self.path(id)));
+        }
+        Ok((a.min(b), a.max(b)))
+    }
+
+    /// Fence `id`'s vias: where its rows put them, but for those whose
+    /// pad comes within its clearance of other nets' copper or vias on
+    /// the layers they cross.
+    fn fence(&mut self, id: NodeId, drawn: &Drawn) -> Result<Vec<Hole>, String> {
+        let stored = self.kind(id).cloned().expect("found");
+        let (_, net, _, _) = self.owners(id).ok_or_else(|| {
+            format!(
+                "via fence '{}' is in no net of the board's vias",
+                self.path(id)
+            )
+        })?;
+        let NodeKind::ViaFence {
+            along,
+            pitch,
+            offset,
+            rows,
+            drill,
+            size,
+            from,
+            to,
+            clearance,
+        } = self.values(&stored)
+        else {
+            unreachable!("a via fence")
+        };
+        let (bottom, top) = self.span(&from, &to, id)?;
+        let [pitch, offset, drill, size] = [
+            (&pitch, "pitch"),
+            (&offset, "offset"),
+            (&drill, "drill"),
+            (&size, "size"),
+        ]
+        .map(|(value, field)| self.length(value, field, id));
+        let (pitch, offset, drill, size) = (pitch?, offset?, drill?, size?);
+        let clearance = match &clearance {
+            Some(value) => self.length(value, "clearance", id)?,
+            None => 0.0,
+        };
+        if size <= drill {
+            return Err(format!(
+                "via fence '{}': its pads must be wider than their drill",
+                self.path(id)
+            ));
+        }
+        let target = match &along {
+            NodeRef::Id(target) => *target,
+            reference => self.definition.geometry.resolve(reference).map_err(|_| {
+                format!(
+                    "via fence '{}': there is no node {reference}",
+                    self.path(id)
+                )
+            })?,
+        };
+        let line = drawn
+            .copper
+            .iter()
+            .find(|piece| piece.id == target && piece.pad.is_none())
+            .and_then(|piece| crate::data::drawn_fill::centerline(&piece.shape))
+            .ok_or_else(|| {
+                format!(
+                    "via fence '{}': '{}' is no copper path of this board",
+                    self.path(id),
+                    self.path(target)
+                )
+            })?;
+        let crossed: BTreeSet<&str> = self
+            .heights
+            .iter()
+            .filter(|(_, z)| **z >= bottom && **z <= top)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let others: Vec<crate::data::regions::Area> = drawn
+            .copper
+            .iter()
+            .filter(|piece| piece.net != net && crossed.contains(piece.layer.as_str()))
+            .filter(|piece| self.kept(&piece.owners))
+            .flat_map(|piece| crate::data::drawn_fill::areas_of(&piece.shape))
+            .collect();
+        let crosses = |hole: &Hole| {
+            let (a, b) = (self.heights[&hole.from], self.heights[&hole.to]);
+            a.min(b) <= top && a.max(b) >= bottom
+        };
+        let name = self.name(id);
+        let points = crate::data::drawn_fill::fence_points(&line, pitch, offset, rows);
+        let reach = size / 2.0 + clearance;
+        let holes: Vec<Hole> = points
+            .into_iter()
+            .filter(|&p| {
+                others
+                    .iter()
+                    .all(|area| crate::data::drawn_fill::distance(area, p) >= reach)
+                    && drawn
+                        .holes
+                        .iter()
+                        .filter(|h| h.net != net && crosses(h) && self.kept(&h.owners))
+                        .all(|h| (h.at[0] - p[0]).hypot(h.at[1] - p[1]) >= reach + h.size / 2.0)
+            })
+            .enumerate()
+            .map(|(k, at)| Hole {
+                id,
+                owners: Vec::new(),
+                name: format!("{name} {}", k + 1),
+                net: net.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                at,
+                drill,
+                size,
+            })
+            .collect();
+        if holes.is_empty() {
+            return Err(format!(
+                "via fence '{}' places no via: its rows come too near other nets' copper, \
+                 or its line is too short",
+                self.path(id)
+            ));
+        }
+        Ok(holes)
+    }
+
+    /// Zone `id`'s fill, as polygons with holes on its layer.
+    fn zone(&mut self, id: NodeId, drawn: &Drawn) -> Result<Vec<Piece>, String> {
+        use crate::data::{
+            drawn_fill::{areas_of, fill, grown_areas, polygon, spokes},
+            node::ZoneConnect,
+            regions::{Area, circle},
+        };
+        let stored = self.kind(id).cloned().expect("found");
+        let (_, net, _, layer) = self
+            .owners(id)
+            .ok_or_else(|| format!("zone '{}' is in no net of a layer", self.path(id)))?;
+        let z = *self.heights.get(&layer).ok_or_else(|| {
+            format!(
+                "zone '{}' is in '{layer}', which is no copper layer",
+                self.path(id)
+            )
+        })?;
+        let values = self.values(&stored);
+        let NodeKind::Zone {
+            outline,
+            clearance,
+            connect,
+            spoke_width,
+            thermal_gap,
+            min_width,
+        } = &values
+        else {
+            unreachable!("a zone")
+        };
+        let clearance = self.length(clearance, "clearance", id)?;
+        let optional = |value: &Option<ExpressionValue>, field: &str| {
+            value
+                .as_ref()
+                .map(|value| self.length(value, field, id))
+                .transpose()
+        };
+        let spoke_width = optional(spoke_width, "spoke_width")?;
+        let gap = optional(thermal_gap, "thermal_gap")?.unwrap_or(clearance);
+        let min_width = optional(min_width, "min_width")?;
+        let board: Vec<Area> = drawn.outline.iter().flat_map(areas_of).collect();
+        let region = match outline {
+            None => board.clone(),
+            Some(_) => {
+                let NodeKind::Zone {
+                    outline: Some(shape),
+                    ..
+                } = &stored
+                else {
+                    unreachable!("a zone with an outline")
+                };
+                let length = (self.si)(Quantity::Length);
+                let sampled = crate::data::stretches::sampled(
+                    shape,
+                    self.values(shape),
+                    &self.definition.expressions,
+                    length,
+                    CopyIndex::ZERO,
+                );
+                let shape = constant_shape(&sampled).ok_or_else(|| {
+                    format!(
+                        "the outline of zone '{}' has no constant value",
+                        self.path(id)
+                    )
+                })?;
+                areas_of(&shape)
+            }
+        };
+        let mut blocked = Vec::new();
+        let mut keep_out = Vec::new();
+        let mut bars = Vec::new();
+        for piece in drawn
+            .copper
+            .iter()
+            .filter(|piece| piece.layer == layer && self.kept(&piece.owners))
+        {
+            if piece.net != net || piece.net.is_empty() {
+                blocked.extend(grown_areas(&piece.shape, clearance));
+                continue;
+            }
+            match (connect, piece.pad) {
+                (ZoneConnect::Solid, _) => {}
+                (ZoneConnect::None, _) => keep_out.extend(grown_areas(&piece.shape, clearance)),
+                (ZoneConnect::Thermal, Some((center, half, angle))) => {
+                    keep_out.extend(grown_areas(&piece.shape, gap));
+                    let width = spoke_width.expect("checked");
+                    bars.extend(spokes(center, half, angle, width, gap + width));
+                }
+                (ZoneConnect::Thermal, None) => {}
+            }
+        }
+        for hole in drawn.holes.iter().filter(|hole| self.kept(&hole.owners)) {
+            let (a, b) = (self.heights[&hole.from], self.heights[&hole.to]);
+            if z < a.min(b) || z > a.max(b) {
+                continue;
+            }
+            let radius = hole.size / 2.0;
+            if hole.net != net || hole.net.is_empty() {
+                blocked.push(Area::of(circle(hole.at, radius + clearance)));
+                continue;
+            }
+            match connect {
+                ZoneConnect::Solid => {}
+                ZoneConnect::None => keep_out.push(Area::of(circle(hole.at, radius + clearance))),
+                ZoneConnect::Thermal => {
+                    keep_out.push(Area::of(circle(hole.at, radius + gap)));
+                    let width = spoke_width.expect("checked");
+                    bars.extend(spokes(hole.at, [radius; 2], 0.0, width, gap + width));
+                }
+            }
+        }
+        keep_out.extend(blocked.iter().cloned());
+        let areas = fill(&region, &board, &keep_out, &bars, &blocked, min_width);
+        let name = self.name(id);
+        let net_name = self
+            .parent(id)
+            .and_then(|net| self.definition.geometry.get(net))
+            .map(|node| node.name().to_owned())
+            .unwrap_or_default();
+        Ok(areas
+            .iter()
+            .enumerate()
+            .map(|(k, area)| Piece {
+                id,
+                owners: Vec::new(),
+                name: if areas.len() == 1 {
+                    format!("{layer}/{net_name}/{name}")
+                } else {
+                    format!("{layer}/{net_name}/{name} {}", k + 1)
+                },
+                layer: layer.clone(),
+                net: net.clone(),
+                shape: polygon(area),
+                pad: None,
+            })
+            .collect())
+    }
+}
+
 /// Drawn board `id`'s layers, copper, vias and anchors, in m; `Err` when
 /// it is no drawn board, or its outline or layers have no value.
 pub fn evaluate(
@@ -763,7 +1075,7 @@ pub fn evaluate(
         match resolver.resolve(*part) {
             Ok(Resolved::Part { layer, pads }) => {
                 let reference = nodes.get(*part).expect("listed").name();
-                for (number, center, shape, net) in pads {
+                for (number, center, shape, net, half, angle) in pads {
                     let name = format!("{reference}.{number}");
                     result.pads.push(Feature::at(name.clone(), center));
                     for (other, &z) in &resolver.heights {
@@ -779,6 +1091,7 @@ pub fn evaluate(
                         layer: layer.clone(),
                         net,
                         shape,
+                        pad: Some(([center[0], center[1]], half, angle)),
                     });
                 }
             }
@@ -786,6 +1099,12 @@ pub fn evaluate(
             Err(message) => result.issues.push((*part, message)),
         }
     }
+    let (later, drawn): (Vec<_>, Vec<_>) = drawn.into_iter().partition(|(item, _)| {
+        matches!(
+            nodes.get(*item).map(|node| node.kind()),
+            Some(NodeKind::Zone { .. } | NodeKind::ViaFence { .. })
+        )
+    });
     for (item, owners) in &drawn {
         match resolver.resolve(*item) {
             Ok(Resolved::Drawn(features)) => {
@@ -807,6 +1126,7 @@ pub fn evaluate(
                 layer,
                 net,
                 shape,
+                pad: None,
             });
         }
         if let Some(mut hole) = resolver.holes.remove(item) {
@@ -815,6 +1135,36 @@ pub fn evaluate(
         }
     }
     result.layers = layers;
+    // Fences keep clear of what is drawn, and zones of all of it, a zone
+    // of the zones before it.
+    for (item, owners) in later.iter().filter(|(item, _)| {
+        matches!(
+            nodes.get(*item).map(|node| node.kind()),
+            Some(NodeKind::ViaFence { .. })
+        )
+    }) {
+        match resolver.fence(*item, &result) {
+            Ok(holes) => result.holes.extend(holes.into_iter().map(|mut hole| {
+                hole.owners = owners.clone();
+                hole
+            })),
+            Err(message) => result.issues.push((*item, message)),
+        }
+    }
+    for (item, owners) in later.iter().filter(|(item, _)| {
+        matches!(
+            nodes.get(*item).map(|node| node.kind()),
+            Some(NodeKind::Zone { .. })
+        )
+    }) {
+        match resolver.zone(*item, &result) {
+            Ok(pieces) => result.copper.extend(pieces.into_iter().map(|mut piece| {
+                piece.owners = owners.clone();
+                piece
+            })),
+            Err(message) => result.issues.push((*item, message)),
+        }
+    }
     Ok(result)
 }
 
@@ -1002,7 +1352,17 @@ pub fn view(
             .iter()
             .flat_map(|piece| {
                 let z = drawn.copper_z(&piece.layer).unwrap_or(0.0);
-                loops(&piece.shape).into_iter().map(move |ring| CopperView {
+                // A fill's holes joined to its outline, as KiCad gives fills.
+                let rings = match &piece.shape {
+                    Shape::Polygon { holes, .. } if !holes.is_empty() => {
+                        crate::data::drawn_fill::areas_of(&piece.shape)
+                            .iter()
+                            .map(crate::data::regions::fractured)
+                            .collect()
+                    }
+                    shape => loops(shape),
+                };
+                rings.into_iter().map(move |ring| CopperView {
                     layer: piece.layer.clone(),
                     net: piece.net.clone(),
                     z: unit(z),

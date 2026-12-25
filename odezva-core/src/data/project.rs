@@ -2001,6 +2001,19 @@ impl ProjectDefinition {
         for anchor in anchors {
             self.check_board_anchor(anchor)?;
         }
+        if let NodeKind::ViaFence { along, .. } = kind {
+            let id = self.geometry.resolve(along)?;
+            *along = NodeRef::Id(id);
+            if !matches!(
+                self.geometry.get(id).map(|node| node.kind()),
+                Some(NodeKind::Copper { .. })
+            ) {
+                return Err(ProjectError::InvalidNode(format!(
+                    "'{}' is no copper: a via fence runs along a copper path",
+                    self.geometry.path(id)
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -2341,8 +2354,26 @@ impl ProjectDefinition {
         {
             self.check_board_anchor(anchor)?;
         }
+        if let Some(along) = &mut patch.along {
+            let mut probe = NodeKind::ViaFence {
+                along: along.clone(),
+                pitch: String::new(),
+                offset: String::new(),
+                rows: Default::default(),
+                drill: String::new(),
+                size: String::new(),
+                from: String::new(),
+                to: String::new(),
+                clearance: None,
+            };
+            self.check_board_anchors(&mut probe)?;
+            if let NodeKind::ViaFence { along: id, .. } = probe {
+                *along = id;
+            }
+        }
         if patch.outline.is_some()
             && let Some(node) = self.geometry.get(id)
+            && matches!(node.kind(), NodeKind::Board { .. })
             && !crate::data::drawn_board::is_drawn(node.kind())
         {
             return Err(ProjectError::InvalidNode(format!(
@@ -10620,6 +10651,179 @@ mod tests {
             .unwrap();
         let unusable = warnings(&mut project, IssueCode::PartModelUnusable).join("\n");
         assert!(unusable.contains("it is no diode"), "{unusable}");
+    }
+
+    #[test]
+    fn a_drawn_board_fills_zones_and_places_via_fences() {
+        let mut project = Project::new(
+            "zones".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        // A grounded coplanar line along x at y = 5, 1 mm wide, its ground
+        // 0.3 mm beside it on top, a ground plane below, and a fence.
+        let board = project
+            .create_node(node(serde_json::json!({
+                "name": "board", "kind": "board",
+                "outline": {"type": "box", "min": {"x": "0", "y": "0"},
+                            "max": {"x": "20", "y": "10"}},
+                "children": [
+                    {"name": "F.Cu", "kind": "board_layer", "material": PEC, "copper": true,
+                     "children": [
+                        {"name": "RF", "kind": "board_net", "net": "RF", "children": [
+                            {"name": "line", "kind": "copper", "shape": {
+                                "type": "path", "width": "1", "ends": "flat",
+                                "points": [{"x": "0", "y": "5"}, {"x": "20", "y": "5"}]}}
+                        ]},
+                        {"name": "GND", "kind": "board_net", "net": "GND", "children": [
+                            {"name": "pour", "kind": "zone", "clearance": "0.3",
+                             "connect": "thermal", "spoke_width": "0.25",
+                             "thermal_gap": "0.4"}
+                        ]}
+                    ]},
+                    {"name": "core", "kind": "board_layer", "material": VACUUM, "thickness": "0.5"},
+                    {"name": "B.Cu", "kind": "board_layer", "material": PEC, "copper": true,
+                     "children": [
+                        {"name": "GND", "kind": "board_net", "net": "GND", "children": [
+                            {"name": "plane", "kind": "zone", "clearance": "0.3"}
+                        ]}
+                    ]},
+                    {"name": "vias", "kind": "board_vias", "children": [
+                        {"name": "GND", "kind": "board_net", "net": "GND", "children": [
+                            {"name": "fence", "kind": "via_fence", "along": "board/F.Cu/RF/line",
+                             "pitch": "2", "offset": "1.5", "drill": "0.3", "size": "0.6",
+                             "from": "F.Cu", "to": "B.Cu", "clearance": "0.2"}
+                        ]}
+                    ]},
+                    {"name": "parts", "kind": "board_parts", "children": [
+                        {"name": "C1", "kind": "board_part", "footprint": {
+                            "package": "0603", "position": {"x": "10", "y": "8"},
+                            "layer": "F.Cu", "pads": {"1": "GND", "2": "GND"}}}
+                    ]}
+                ]
+            })))
+            .unwrap();
+        let units = project.definition.units.clone();
+        let si = |q| units.si_factor(q);
+        let drawn = crate::data::drawn_board::evaluate(&project.definition, board, &si).unwrap();
+        assert!(drawn.issues.is_empty(), "{:?}", drawn.issues);
+        let fill = |layer: &str| {
+            crate::data::regions::Set::new(
+                drawn
+                    .copper
+                    .iter()
+                    .filter(|p| p.layer == layer && p.name.contains("/GND/"))
+                    .flat_map(|p| crate::data::drawn_fill::areas_of(&p.shape)),
+            )
+        };
+        let (top, bottom) = (fill("F.Cu"), fill("B.Cu"));
+        let mm = |x: f64, y: f64| [x * 1e-3, y * 1e-3];
+        // The gap beside the line is 0.3 mm, round at a via's pad.
+        assert!(!top.contains(mm(3.0, 5.75)));
+        assert!(top.contains(mm(3.0, 5.85)));
+        assert!(!top.contains(mm(3.0, 5.0)));
+        assert!(top.contains(mm(1.0, 1.0)));
+        // Below, nothing of another net: the plane is whole.
+        assert!(bottom.contains(mm(3.0, 5.0)));
+        // The fence: 11 vias a side, every 2 mm, 1.5 mm off the line.
+        let fence: Vec<_> = drawn
+            .holes
+            .iter()
+            .filter(|h| h.name.starts_with("fence"))
+            .collect();
+        assert_eq!(fence.len(), 22);
+        assert!(
+            fence
+                .iter()
+                .all(|h| ((h.at[1] - 5e-3).abs() - 1.5e-3).abs() < 1e-9)
+        );
+        // The capacitor's pads join by spokes: the gap beside a pad's
+        // corner is empty, its spoke crosses it.
+        let pad = drawn
+            .copper
+            .iter()
+            .find(|p| p.name == "C1.1 pad")
+            .unwrap()
+            .pad
+            .unwrap();
+        let (center, half) = (pad.0, pad.1);
+        let beside = [center[0], center[1] + half[1] + 0.2e-3];
+        assert!(top.contains(beside), "a spoke above the pad");
+        let corner = [center[0] + half[0] * 0.7, center[1] + half[1] + 0.2e-3];
+        assert!(!top.contains(corner), "the gap beside the spoke");
+        // It builds, and the zone moves with what it clears: a wider line.
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        // The line cuts the pour in two, one sheet each side.
+        let pours = model
+            .sheets
+            .iter()
+            .filter(|s| s.name.starts_with("board/F.Cu/GND/pour "));
+        assert_eq!(pours.count(), 2);
+        assert!(
+            model
+                .sheets
+                .iter()
+                .any(|s| s.name == "board/B.Cu/GND/plane")
+        );
+        let line = project
+            .resolve_node(&NodeRef::Path("board/F.Cu/RF/line".into()))
+            .unwrap();
+        let patch: NodePatch = serde_json::from_value(serde_json::json!({"shape": {
+            "type": "path", "width": "2", "ends": "flat",
+            "points": [{"x": "0", "y": "5"}, {"x": "20", "y": "5"}]}}))
+        .unwrap();
+        project.update_node(line, patch).unwrap();
+        let drawn = crate::data::drawn_board::evaluate(&project.definition, board, &si).unwrap();
+        let top = crate::data::regions::Set::new(
+            drawn
+                .copper
+                .iter()
+                .filter(|p| p.layer == "F.Cu" && p.name.contains("/GND/"))
+                .flat_map(|p| crate::data::drawn_fill::areas_of(&p.shape)),
+        );
+        assert!(!top.contains(mm(3.0, 6.25)));
+        // A fence too near the line now places fewer vias: its pads would
+        // come within 0.2 mm of the wider line. None, so it says so.
+        let fence = project
+            .resolve_node(&NodeRef::Path("board/vias/GND/fence".into()))
+            .unwrap();
+        let patch: NodePatch =
+            serde_json::from_value(serde_json::json!({"offset": "1.2"})).unwrap();
+        project.update_node(fence, patch).unwrap();
+        let drawn = crate::data::drawn_board::evaluate(&project.definition, board, &si).unwrap();
+        assert!(
+            drawn
+                .issues
+                .iter()
+                .any(|(_, m)| m.contains("places no via")),
+            "{:?}",
+            drawn.issues
+        );
+        // A disabled line is nothing the pour keeps clear of.
+        project
+            .update_node(
+                line,
+                serde_json::from_value(serde_json::json!({"enabled": false})).unwrap(),
+            )
+            .unwrap();
+        let drawn = crate::data::drawn_board::evaluate(&project.definition, board, &si).unwrap();
+        let top = crate::data::regions::Set::new(
+            drawn
+                .copper
+                .iter()
+                .filter(|p| p.layer == "F.Cu" && p.name.contains("/GND/"))
+                .flat_map(|p| crate::data::drawn_fill::areas_of(&p.shape)),
+        );
+        assert!(top.contains(mm(3.0, 5.0)));
+        // A fence has no connect.
+        let refused: Result<NodePatch, _> =
+            serde_json::from_value(serde_json::json!({"connect": "none"}));
+        assert!(project.update_node(fence, refused.unwrap()).is_err());
     }
 
     #[test]
