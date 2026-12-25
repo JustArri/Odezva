@@ -108,6 +108,11 @@ grids gain more.
   half runs give both columns of the S-matrix.
 - **Waveguide ports and plane waves.** Their modes and incident fields
   have parities of their own; a port cut by the plane launches and reads
-  half its face.
+  half its face. A port on a symmetry plane in a conformal non-uniform mesh,
+  with its half mode's power and impedance by wall type, is treated in
+  "Efficient Waveguide Port Excitation for Symmetric Structures based on
+  Conformal Non-uniform Mesh" (IVEC 2023); the group-theory bookkeeping
+  for joining parts back, in "Symmetry-Induced Decoupling of
+  Electromagnetic Integral Operators" (IEEE TAP 2026).
 - **Memory.** The half runs keep the whole arrays; arrays of the half
   would halve the memory too, at the cost of a Space built per part.
