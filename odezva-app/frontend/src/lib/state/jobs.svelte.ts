@@ -437,8 +437,22 @@ export async function meshSetup(
     setup: SetupId
 ): Promise<DiagnosticResultArray> {
     const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
-    return ok(await api.meshJob(spec, on(target(spec)))).data;
+    // The same spec meshes the same: showing it again, or an edit undone,
+    // takes the mesh made before.
+    const key = `${target(spec)}\n${JSON.stringify(spec)}`;
+    let mesh = meshes.get(key);
+    if (!mesh) {
+        mesh = api.meshJob(spec, on(target(spec))).then((answer) => ok(answer).data);
+        meshes.set(key, mesh);
+        mesh.catch(() => meshes.delete(key));
+        while (meshes.size > MESHES_KEPT) meshes.delete(meshes.keys().next().value!);
+    }
+    return mesh;
 }
+
+/** The meshes made last, by the spec and service they came from. */
+const meshes = new Map<string, Promise<DiagnosticResultArray>>();
+const MESHES_KEPT = 4;
 
 /** The modes of the setup's waveguide ports, as its solver would solve them, without running. */
 export async function portModesSetup(

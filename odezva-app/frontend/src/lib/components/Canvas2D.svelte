@@ -2057,6 +2057,14 @@
                     onclick={meshes.toggle}>
                     <Icon icon={gridLinesIcon} class="size-3.5" />
                 </button>
+                {#if meshes.setting.show && meshes.setupId != null}
+                    <MeshPicker
+                        {store}
+                        loader={meshes}
+                        summary={mesh
+                            ? `${mesh.cells[0]} × ${mesh.cells[1]} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
+                            : null} />
+                {/if}
             {/if}
             {#if selectedObject || selectedGroupInfo}
                 <button
@@ -2131,12 +2139,4 @@
             </button>
         {/if}
     </div>
-    {#if meshes.setting.show && meshes.setupId != null}
-        <MeshPicker
-            {store}
-            loader={meshes}
-            summary={mesh
-                ? `${mesh.cells[0]} × ${mesh.cells[1]} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
-                : null} />
-    {/if}
 </div>

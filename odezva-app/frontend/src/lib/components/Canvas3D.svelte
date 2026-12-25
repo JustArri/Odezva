@@ -171,6 +171,7 @@
             buildMesh();
         }
         renderer.clippingPlanes = planes;
+        showInsides(planes.length > 0);
         if (!planes.length) {
             renderer.render(scene, camera);
             return;
@@ -185,6 +186,23 @@
         renderer.render(meshLayer, camera);
         renderer.autoClear = true;
     };
+
+    /** While the mesh cuts the view, faces show from inside too, so a
+     * solid the cut opens shows its inside in its color, as a cap would:
+     * a copper layer cut along its plane would vanish otherwise. */
+    function showInsides(cut: boolean) {
+        content.traverse((object) => {
+            if (!(object instanceof THREE.Mesh)) return;
+            const materials = Array.isArray(object.material) ? object.material : [object.material];
+            for (const material of materials as THREE.Material[]) {
+                material.userData.side ??= material.side;
+                const side = cut ? THREE.DoubleSide : material.userData.side;
+                if (material.side === side) continue;
+                material.side = side;
+                material.needsUpdate = true;
+            }
+        });
+    }
 
     /** With the mesh shown, the half on the camera's side of its plane is cut
      * away, to show the geometry where the mesh cuts it. */
@@ -762,10 +780,13 @@
                 // must not show through.
                 transparent: true,
                 opacity: 1,
-                // Faces lying on the plane would fight it for depth; with the
-                // camera's side cut away nothing kept is in front of it.
-                depthTest: false,
+                // Behind faces lying on the plane, so copper on a board's
+                // face shows over the board's cells; with the camera's side
+                // cut away nothing else kept is in front of it.
                 depthWrite: false,
+                polygonOffset: true,
+                polygonOffsetFactor: 2,
+                polygonOffsetUnits: 8,
                 side: THREE.DoubleSide
             })
         );
@@ -1579,6 +1600,14 @@
                     onclick={meshes.toggle}>
                     <Icon icon={gridLinesIcon} class="size-3.5" />
                 </button>
+                {#if meshes.setting.show && meshes.setupId != null}
+                    <MeshPicker
+                        {store}
+                        loader={meshes}
+                        summary={mesh
+                            ? `${mesh.cells.join(' × ')} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
+                            : null} />
+                {/if}
             {/if}
         </div>
 
@@ -1631,14 +1660,6 @@
             {/if}
         {/if}
     </div>
-    {#if meshes.setting.show && meshes.setupId != null}
-        <MeshPicker
-            {store}
-            loader={meshes}
-            summary={mesh
-                ? `${mesh.cells.join(' × ')} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
-                : null} />
-    {/if}
 </div>
 
 <svelte:window onkeydown={keydown} />
