@@ -93,6 +93,7 @@ Warnings have the same shape as issues.
 | `color_out_of_range` | A constant [preview color](materials.md#preview-color) channel outside 0 to 1: it is drawn clamped. Hue wraps instead, so it is never out of range |
 | `unused_material` | An operand of a [boolean](geometry.md#booleans) has a material, which the boolean's replaces |
 | `empty_boolean` | A boolean with nothing to combine, or nothing left to subtract from, or an [offset](geometry.md#offset-and-shell) that shrinks its child to nothing: it fills nothing |
+| `clearance` | Copper of two nets on one layer of a [drawn board](geometry.md#drawn-boards) that touches (a short) or comes closer than the board's clearance |
 | `thick_wall` | A [shell](geometry.md#offset-and-shell) whose wall reaches through its whole child: it fills the child whole |
 
 Problems with a material's preview color are always warnings, since colors never

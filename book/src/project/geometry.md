@@ -28,7 +28,7 @@ Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 │   ├── board_vias                               its plated holes, by net
 │   └── board_parts                              its footprints
 │       └── board_part                           one, named by reference
-├── board   { outline }                        a board drawn here, holding yours:
+├── board   { outline, clearance? }            a board drawn here, holding yours:
 │   ├── board_layer { material, copper?, thickness? }
 │   │   └── board_net { net }
 │   │       └── copper { shape, start?, end? }   copper on the layer: a plane shape
@@ -882,6 +882,19 @@ and holds the copper you draw.
 { "kind": "via_fence", "name": "fence", "along": "match/F.Cu/RF/feed", "pitch": "1.5",
   "offset": "1.5", "drill": "0.3", "size": "0.6", "from": "F.Cu", "to": "B.Cu", "clearance": "0.2" }
 ```
+
+- **Shorts and clearance**: copper of two nets on one copper layer that
+  touches is a short, and copper closer than the board's `clearance`
+  (0.2 mm when absent, KiCad's default) a gap under it. Each is a
+  `clearance` [warning](model.md#warnings) on the first node of the pair, saying how far
+  apart the two are and on which layer; warnings never block a run. Pads
+  count with their part's net (a pad with none is *no net*, and a short
+  of one says to give it its net), and a via's pad counts on every
+  copper layer it crosses. A zone's fill and a fence's vias keep their
+  own clearance, so only their shorts count. A KiCad board takes no
+  `clearance`: KiCad checks its own. The layout view marks each where
+  the two come closest, red for a short and amber for a gap, with the
+  message on hover; the board's form sets the clearance.
 
 - **Parts** take a built-in chip footprint, `0201`, `0402`, `0603`,
   `0805` or `1206` (two rectangular pads as KiCad's chip resistors have
