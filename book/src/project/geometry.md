@@ -880,13 +880,29 @@ and holds the copper you draw.
   "offset": "1.5", "drill": "0.3", "size": "0.6", "from": "F.Cu", "to": "B.Cu", "clearance": "0.2" }
 ```
 
-- **Parts** take a built-in chip footprint: `0201`, `0402`, `0603`,
-  `0805` or `1206`, two rectangular pads as KiCad's chip resistors have
-  them, pad 1 at −x. `position` and `angle` (degrees) place it, `layer`
-  is its copper layer, and `pads` names each pad's net. Its pads are
-  anchors as an imported board's are, `C1.1` and `C1.1@B.Cu`. A drawn
-  part gets no element by itself: add its R, L, C or block from pad to
-  pad.
+- **Parts** take a built-in chip footprint, `0201`, `0402`, `0603`,
+  `0805` or `1206` (two rectangular pads as KiCad's chip resistors have
+  them, pad 1 at −x), or a footprint file the project keeps.
+  `position` and `angle` (degrees) place it, `layer` is its copper
+  layer, and `pads` names each pad's net. Its pads are anchors as an
+  imported board's are, `C1.1` and `C1.1@B.Cu`. A drawn part gets no
+  element by itself: add its R, L, C or block from pad to pad.
+- **Footprint files**: `POST …/footprints { file_name, content }` reads
+  a KiCad `.kicad_mod` and keeps it in the project's `footprints` under
+  the name the file gives its footprint (`SOT-23`, a library prefix
+  before `:` dropped), which a part's `package` then names. Reading a
+  file of a name already kept replaces it, and every part of it changes;
+  the chip sizes' names are taken. Only pads are read: `smd` pads are
+  copper on their side, `thru_hole` pads copper on each layer they list
+  (`*.Cu` all of them) with a plated barrel through the board, and pads
+  sharing a number share its net; unplated holes, pads without a number,
+  drawings and 3D models are left out, and the answer's `notes` say so.
+  A file's `F.Cu` is the part's own layer and `B.Cu` the outer layer
+  across the board; a part on the bottom is mirrored in x first, as
+  KiCad flips it. `GET …/footprints` lists them with the parts using
+  each, and `DELETE …/footprints/{name}` removes one no part uses. In
+  the GUI, *Read a footprint file…* sits under a part's footprint
+  choice, and the parts node lists the files.
 - **Anchors on copper** for ports, elements and outputs: a path's
   `start`, `end` and `corner 1`…, a via's `center`, `start` and `end`,
   and each of them dropped to another copper layer, as `start@B.Cu`. A

@@ -460,3 +460,19 @@ Phase 3, the layout view:
   layout has no state of its own beyond the tool, the layer and the net.
 - **Not yet**: rubber-band selection, moving whole pieces, and editing
   arcs (`through`) by dragging.
+
+Phase 4, footprints from files:
+
+- **The file is kept whole**, as a board's is, and read again when the
+  model is built (once per text), so a project carries what it was made
+  from and a newer reader reads more of it.
+- **A part's other side** is the outer copper layer across the board
+  from its own: a file's `B.Cu` pads on a part on `F.Cu` go to the
+  bottom layer, whatever the stack's layers are named.
+- **A plated pad's barrel** spans the board's outer copper layers, with
+  the pad's larger side as its size, and is drawn as a via's.
+- **Tested** against the board import: the same footprint, one rounded
+  pad, one turned pad, one plated pad and an unplated hole, read from a
+  file onto a drawn board and imported inside a `.kicad_pcb`, gives the
+  same copper and barrels sampled on a 0.1 mm grid, and the same pad
+  anchors; on `B.Cu` its pad 1 goes to +x.
