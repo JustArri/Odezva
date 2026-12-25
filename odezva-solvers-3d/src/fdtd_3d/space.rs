@@ -1015,7 +1015,7 @@ fn automatic_threads(points: usize) -> usize {
     let hardware = std::thread::available_parallelism().map_or(1, |n| n.get());
     // Tests run side by side, each a run: at half the machine each, their
     // workers outnumber the cores many times over and wait on each other.
-    let most = if cfg!(test) { 4 } else { hardware / 2 };
+    let most = if cfg!(test) { 2 } else { hardware / 2 };
     (points / 16_384).clamp(1, most.max(1))
 }
 

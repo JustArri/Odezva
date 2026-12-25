@@ -189,8 +189,14 @@ pub(super) fn nearest(matrix: &Sparse, shift: f64, count: usize) -> Vec<Pair> {
     let reach = |pairs: &[Pair]| pairs.iter().map(|pair| pair.value.abs()).sum::<f64>();
     let mut best: Vec<Pair> = Vec::new();
     let mut best_residual = f64::INFINITY;
+    let mut last_residual = f64::INFINITY;
     for _attempt in 0..5 {
         let (pairs, residual) = krylov(&lu, &start, dimension, count);
+        // Rounding sets a floor near CONVERGED for larger matrices: once
+        // a larger space stops gaining a factor of ten, another doubling
+        // costs some five times as much for nothing.
+        let stalled = residual > last_residual / 10.0;
+        last_residual = residual;
         let (new, old) = (reach(&pairs), reach(&best));
         let better = pairs.len() > best.len()
             || (pairs.len() == best.len()
@@ -200,7 +206,9 @@ pub(super) fn nearest(matrix: &Sparse, shift: f64, count: usize) -> Vec<Pair> {
             best = pairs;
             best_residual = residual;
         }
-        if best.len() == count && best_residual <= CONVERGED {
+        if best.len() == count
+            && (best_residual <= CONVERGED || (stalled && best_residual <= STALLED))
+        {
             break;
         }
         // Again from the best vectors so far, with a larger space.
@@ -223,6 +231,10 @@ pub(super) fn nearest(matrix: &Sparse, shift: f64, count: usize) -> Vec<Pair> {
 /// The largest relative residual a Ritz pair may keep and count as
 /// converged.
 const CONVERGED: f64 = 1e-9;
+
+/// The largest relative residual of pairs a larger space no longer
+/// improves that may be kept as they are.
+const STALLED: f64 = 1e-7;
 
 /// Rayleigh–Ritz of (A − σ)⁻¹ on the block Krylov space of `start` up to
 /// `dimension` vectors: the `count` real Ritz pairs of largest magnitude,

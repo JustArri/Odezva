@@ -1400,7 +1400,9 @@ fn clearance_warnings(
     };
     // The closest gap of each pair of labels, so that a zone's pieces or a
     // via's layers report it once.
-    let mut found: BTreeMap<(String, String), (Real, [Real; 2], usize, usize)> = BTreeMap::new();
+    // The gap, where, and the two items' indexes.
+    type Closest = (Real, [Real; 2], usize, usize);
+    let mut found: BTreeMap<(String, String), Closest> = BTreeMap::new();
     for (i, a) in items.iter().enumerate() {
         for (j, b) in items.iter().enumerate().skip(i + 1) {
             if a.layer != b.layer || a.net == b.net {
