@@ -15,10 +15,10 @@
 </script>
 
 <div
-    class="text-muted absolute top-0.5 left-1/2 flex -translate-x-1/2 items-center gap-1.5 text-[11px] whitespace-nowrap">
-    <span>Mesh of</span>
+    class="text-muted bg-panel border-line flex shrink-0 items-baseline gap-1.5 border-t px-2 py-1 text-[11px]">
+    <span class="whitespace-nowrap">Mesh of</span>
     {#if setups.length > 1}
-        <span class="relative inline-flex items-center">
+        <span class="relative inline-flex items-center whitespace-nowrap">
             <select
                 class="text-fg hover:text-accent focus-visible:text-accent cursor-pointer appearance-none bg-transparent pr-3 text-[11px] outline-none"
                 aria-label="Setup whose mesh is shown"
@@ -33,9 +33,9 @@
                 class="text-muted pointer-events-none absolute right-0 size-2.5" />
         </span>
     {:else if setups.length}
-        <span class="text-fg">{setups[0].name}</span>
+        <span class="text-fg whitespace-nowrap">{setups[0].name}</span>
     {/if}
-    <span class="tabular-nums">
+    <span class="min-w-0 tabular-nums">
         {#if store.dirty}
             · check the project to see its mesh
         {:else if loader.error}

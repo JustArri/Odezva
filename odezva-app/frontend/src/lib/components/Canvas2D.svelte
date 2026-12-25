@@ -1398,713 +1398,739 @@
 
 <svelte:window onkeydown={keydown} />
 
-<div
-    class="bg-inset relative min-h-0 flex-1 overflow-hidden select-none"
-    bind:clientWidth={width}
-    bind:clientHeight={height}>
-    <svg
-        bind:this={svg}
-        {width}
-        {height}
-        class={['block touch-none', drag?.mode === 'pan' && 'cursor-grabbing']}
-        role="application"
-        aria-label="Geometry in the x–z plane"
-        onpointerdown={(event) => {
-            gridOpen = false;
-            if (event.button === 1 || event.button === 0) startPan(event);
-        }}
-        onpointermove={moveDrag}
-        onpointerup={endDrag}
-        onpointercancel={endDrag}
-        onpointerleave={() => (cursor = null)}>
-        <defs>
-            <marker
-                id="wave-arrow"
-                viewBox="0 0 8 8"
-                refX="7"
-                refY="4"
-                markerWidth="7"
-                markerHeight="7"
-                orient="auto-start-reverse">
-                <path d="M0 0 L8 4 L0 8 Z" class="fill-accent" />
-            </marker>
-        </defs>
+<!-- The view, with its mesh's status in a bar under it. -->
+<div class="flex min-h-0 flex-1 flex-col">
+    <div
+        class="bg-inset relative min-h-0 flex-1 overflow-hidden select-none"
+        bind:clientWidth={width}
+        bind:clientHeight={height}>
+        <svg
+            bind:this={svg}
+            {width}
+            {height}
+            class={['block touch-none', drag?.mode === 'pan' && 'cursor-grabbing']}
+            role="application"
+            aria-label="Geometry in the x–z plane"
+            onpointerdown={(event) => {
+                gridOpen = false;
+                if (event.button === 1 || event.button === 0) startPan(event);
+            }}
+            onpointermove={moveDrag}
+            onpointerup={endDrag}
+            onpointercancel={endDrag}
+            onpointerleave={() => (cursor = null)}>
+            <defs>
+                <marker
+                    id="wave-arrow"
+                    viewBox="0 0 8 8"
+                    refX="7"
+                    refY="4"
+                    markerWidth="7"
+                    markerHeight="7"
+                    orient="auto-start-reverse">
+                    <path d="M0 0 L8 4 L0 8 Z" class="fill-accent" />
+                </marker>
+            </defs>
 
-        {#each gridLines.minorX as tick (tick)}
-            <line
-                x1={px(tick)}
-                x2={px(tick)}
-                y1="0"
-                y2={height}
-                class="stroke-line opacity-40"
-                stroke-width="0.5" />
-        {/each}
-        {#each gridLines.minorZ as tick (tick)}
-            <line
-                x1="0"
-                x2={width}
-                y1={pz(tick)}
-                y2={pz(tick)}
-                class="stroke-line opacity-40"
-                stroke-width="0.5" />
-        {/each}
-        {#each gridLines.x as tick (tick)}
-            <line
-                x1={px(tick)}
-                x2={px(tick)}
-                y1="0"
-                y2={height}
-                class="stroke-line"
-                stroke-width="0.5" />
-        {/each}
-        {#each gridLines.z as tick (tick)}
-            <line
-                x1="0"
-                x2={width}
-                y1={pz(tick)}
-                y2={pz(tick)}
-                class="stroke-line"
-                stroke-width="0.5" />
-        {/each}
-
-        {#if extent}
-            <!-- The domain, filled with the background. -->
-            <rect
-                role="button"
-                tabindex="-1"
-                aria-label="Domain"
-                class="outline-none"
-                x={px(extent.outer.x[0])}
-                y={pz(extent.outer.z[1])}
-                width={(extent.outer.x[1] - extent.outer.x[0]) * v.scale}
-                height={(extent.outer.z[1] - extent.outer.z[0]) * v.scale}
-                fill={cssColor(background, 0.25)}
-                ondblclick={() => select(store.id, 'domain', null)} />
-            <rect
-                x={px(extent.box.x[0])}
-                y={pz(extent.box.z[1])}
-                width={(extent.box.x[1] - extent.box.x[0]) * v.scale}
-                height={(extent.box.z[1] - extent.box.z[0]) * v.scale}
-                fill="none"
-                class="stroke-line-strong [stroke-dasharray:2_3]"
-                pointer-events="none" />
-        {/if}
-
-        <!-- Later objects win, so they are drawn on top. -->
-        <g transform={viewTransform}>
-            {#each ghosts as ghost (ghost.key)}
-                <path
-                    d={ghost.path}
-                    transform={ghost.matrix}
-                    fill="none"
-                    vector-effect="non-scaling-stroke"
-                    class="stroke-muted [stroke-dasharray:3_3]"
-                    stroke-width="1"
-                    pointer-events="none" />
-            {/each}
-            {#each objects.filter((drawn) => !hidden(drawn.id)) as drawn (drawn.key)}
-                {#if drawn.kind === 'object' && drawn.path}
-                    {@const object = drawn.object}
-                    <path
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Shape {drawn.name}"
-                        d={drawn.path}
-                        transform={drawn.matrix}
-                        fill-rule="nonzero"
-                        pointer-events={passes(object.id) ? 'none' : undefined}
-                        fill={cssColor(drawn.fill, 0.8)}
-                        vector-effect="non-scaling-stroke"
-                        class={[
-                            'outline-none',
-                            inGeometry ? 'cursor-move' : 'cursor-pointer',
-                            chosen(object.id) ? 'stroke-accent' : 'stroke-line-strong'
-                        ]}
-                        stroke-width={drawn.edges ? 0 : chosen(object.id) ? 2 : 1}
-                        onpointerdown={(event) => {
-                            if (inGeometry) pressObject(event, object);
-                            else if (event.button === 0) {
-                                event.stopPropagation();
-                                select(store.id, 'geometry', object.id);
-                            }
-                        }}>
-                        <title>
-                            {`${drawn.name} · ${drawn.fill?.name ?? '?'}`}
-                        </title>
-                    </path>
-                    {#if drawn.edges}
-                        <path
-                            d={drawn.edges}
-                            transform={drawn.matrix}
-                            fill="none"
-                            vector-effect="non-scaling-stroke"
-                            pointer-events="none"
-                            class={chosen(object.id) ? 'stroke-accent' : 'stroke-line-strong'}
-                            stroke-width={chosen(object.id) ? 2 : 1} />
-                    {/if}
-                {:else if drawn.kind === 'boolean' && (drawn.loops || (drawn.mask && drawn.region))}
-                    {@const selected = chosen(drawn.id)}
-                    {#if !drawn.loops && drawn.mask && drawn.region}
-                        <defs>{@render maskDefs(drawn.mask, drawn.region)}</defs>
-                    {/if}
-                    <g
-                        role="button"
-                        tabindex="-1"
-                        aria-label="{kindLabels[drawn.node.kind]} {drawn.name}"
-                        pointer-events={passes(drawn.id) ? 'none' : undefined}
-                        class={['outline-none', inGeometry ? 'cursor-move' : 'cursor-pointer']}
-                        onpointerdown={(event) => pressBoolean(event, drawn)}>
-                        {#if drawn.loops}
-                            <path
-                                d={drawn.loops}
-                                fill={cssColor(drawn.fill, 0.8)}
-                                fill-rule="evenodd"
-                                vector-effect="non-scaling-stroke"
-                                class={selected ? 'stroke-accent' : 'stroke-line-strong'}
-                                stroke-width={selected ? 2 : 1} />
-                        {:else if drawn.mask && drawn.region}
-                            {@render paint(drawn.mask, drawn.region, cssColor(drawn.fill, 0.8))}
-                        {/if}
-                        <title>
-                            {`${drawn.name} · ${(drawn.node.kind === 'boolean' ? operationLabels[drawn.node.operation] : kindLabels[drawn.node.kind]).toLowerCase()} · ${drawn.fill?.name ?? '?'}`}
-                        </title>
-                    </g>
-                    <!-- Its operands' outlines, faint: where it was cut or joined. -->
-                    {#each drawn.outlines as line, index (index)}
-                        <path
-                            d={line.path}
-                            transform={line.matrix}
-                            fill="none"
-                            vector-effect="non-scaling-stroke"
-                            pointer-events="none"
-                            class={[
-                                selected ? 'stroke-accent' : 'stroke-line-strong',
-                                '[stroke-dasharray:3_3]'
-                            ]}
-                            stroke-width={selected ? 1.5 : 1}
-                            opacity={selected ? 1 : 0.6} />
-                    {/each}
-                {/if}
-            {/each}
-            <!-- Sheets: segments on the plane, drawn over the objects. -->
-            {#each shownConductors(details).filter(({ node }) => !hidden(node.id)) as { node, pieces } (node.id)}
-                {@const fill = details.materials.find(
-                    (m) => m.id === conductorMaterial(details, node)
-                )}
-                {@const selected = inGeometry && chosen(node.id)}
-                {#each pieces as [a, b], index (index)}
-                    <line
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Sheet {node.name}"
-                        x1={a[0]}
-                        y1={-a[2]}
-                        x2={b[0]}
-                        y2={-b[2]}
-                        stroke={selected ? undefined : cssColor(fill, 1)}
-                        class={['cursor-pointer outline-none', selected && 'stroke-accent']}
-                        stroke-width={selected ? 4 : 3}
-                        stroke-linecap="round"
-                        vector-effect="non-scaling-stroke"
-                        onpointerdown={(event) => {
-                            if (event.button !== 0) return;
-                            event.stopPropagation();
-                            select(store.id, 'geometry', node.id);
-                        }}>
-                        <title>{`${node.name} · sheet · ${fill?.name ?? '?'}`}</title>
-                    </line>
-                {/each}
-            {/each}
-        </g>
-
-        {#if mesh}
-            {@const [x0, x1] = [mesh.x[0], mesh.x[mesh.x.length - 1]]}
-            {@const [z0, z1] = [mesh.z[0], mesh.z[mesh.z.length - 1]]}
-            {@const [ex, ez] = [mesh.extentX, mesh.extentZ]}
-            <g pointer-events="none">
-                <!-- The PML around the extent. -->
-                {#each [[x0, ex[0], z0, z1], [ex[1], x1, z0, z1], [ex[0], ex[1], z0, ez[0]], [ex[0], ex[1], ez[1], z1]] as [a, b, c, d], index (index)}
-                    {#if b > a && d > c}
-                        <rect
-                            x={px(a)}
-                            y={pz(d)}
-                            width={(b - a) * v.scale}
-                            height={(d - c) * v.scale}
-                            class="fill-warn/10" />
-                    {/if}
-                {/each}
-                {#each mesh.patches as patch, index (index)}
-                    <rect
-                        x={px(patch.x[0])}
-                        y={pz(patch.z[1])}
-                        width={(patch.x[1] - patch.x[0]) * v.scale}
-                        height={(patch.z[1] - patch.z[0]) * v.scale}
-                        class={patchStyle[patch.resolution]} />
-                {/each}
-                <path
-                    d={drawnNodes(mesh.x, v.scale)
-                        .map((x) => `M${px(x)} ${pz(z1)}V${pz(z0)}`)
-                        .join('') +
-                        drawnNodes(mesh.z, v.scale)
-                            .map((z) => `M${px(x0)} ${pz(z)}H${px(x1)}`)
-                            .join('')}
-                    class="stroke-fg/30"
-                    stroke-width="1"
-                    fill="none" />
-            </g>
-        {/if}
-
-        {#if extent}
-            {#each faceKeys as face (face)}
-                {@const boundary = details.domain.boundaries[face] ?? 'open'}
+            {#each gridLines.minorX as tick (tick)}
                 <line
-                    {...faceLine(face, extent.outer)}
-                    class={faceStyles[boundary].style}
-                    pointer-events="none">
-                    <title>{face.replace('_', ' ')}: {faceStyles[boundary].label}</title>
-                </line>
+                    x1={px(tick)}
+                    x2={px(tick)}
+                    y1="0"
+                    y2={height}
+                    class="stroke-line opacity-40"
+                    stroke-width="0.5" />
             {/each}
-        {/if}
-
-        {#each sources as source (source.id)}
-            <g
-                role="button"
-                tabindex="-1"
-                aria-label="Excitation {source.name}"
-                class="cursor-pointer outline-none"
-                onpointerdown={(event) => {
-                    if (event.button !== 0) return;
-                    event.stopPropagation();
-                    select(store.id, 'excitations', source.id);
-                }}>
-                {#if source.port}
-                    {@const [dx, dy] = [source.nx * BRACKET, source.ny * BRACKET]}
-                    <polyline
-                        points="{source.x1 + dx},{source.y1 +
-                            dy} {source.x1},{source.y1} {source.x2},{source.y2} {source.x2 +
-                            dx},{source.y2 + dy}"
-                        fill="none"
-                        class="stroke-accent"
-                        stroke-width={source.id === selectedExcitation ? 4 : 2.5} />
-                    <text
-                        x={(source.x1 + source.x2) / 2 + source.nx * 10 + 4}
-                        y={(source.y1 + source.y2) / 2 + source.ny * 10 - 4}
-                        class="fill-accent text-[11px]">
-                        {source.name}
-                    </text>
-                {:else}
-                    <line
-                        x1={source.x1}
-                        y1={source.y1}
-                        x2={source.x2}
-                        y2={source.y2}
-                        class="stroke-accent"
-                        stroke-width={source.id === selectedExcitation ? 3 : 2}
-                        marker-end="url(#wave-arrow)" />
-                    <text x={source.x1 + 4} y={source.y1 - 4} class="fill-accent text-[11px]">
-                        {source.name}
-                    </text>
-                {/if}
-                <title>{source.name}</title>
-            </g>
-        {/each}
-
-        {#each loadMarks as mark (mark.key)}
-            {@const color = mark.chosen ? undefined : (mark.color ?? undefined)}
-            {@const tone = mark.chosen ? 'stroke-accent' : mark.color ? '' : 'stroke-fg'}
-            {@const toneFill = mark.chosen ? 'fill-accent' : mark.color ? '' : 'fill-fg'}
-            <g
-                role="button"
-                tabindex="-1"
-                aria-label="{mark.load.section === 'elements' ? 'Element' : 'Excitation'} {mark.load
-                    .name}"
-                class="cursor-pointer outline-none"
-                style:pointer-events={ui
-                    .clickThroughDevices(store.id)
-                    .includes(`${mark.load.section}/${mark.load.id}`)
-                    ? 'none'
-                    : undefined}
-                onpointerdown={(event) => {
-                    if (event.button !== 0) return;
-                    event.stopPropagation();
-                    select(store.id, mark.load.section, mark.load.id);
-                }}>
-                <title>{mark.load.name}{mark.across ? ' (along y)' : ''}</title>
-                {#if mark.across}
-                    <g transform="translate({mark.x},{mark.y - 22})">
-                        <rect
-                            x={-GLYPH * 0.5}
-                            y={-9}
-                            width={GLYPH}
-                            height={18}
-                            rx="4"
-                            class="fill-panel/80" />
-                        <path
-                            d={mark.stroke}
-                            fill="none"
-                            stroke={color}
-                            class={tone}
-                            stroke-width="1.5"
-                            stroke-linejoin="round" />
-                        <path d={mark.fill} fill={color} class={toneFill} />
-                    </g>
-                    <circle
-                        cx={mark.x}
-                        cy={mark.y}
-                        r="7"
-                        fill="transparent"
-                        stroke={color}
-                        class={tone}
-                        stroke-width="1.5" />
-                    {#if mark.way === 1}
-                        <path
-                            d="M{mark.x - 4.5},{mark.y - 4.5} L{mark.x + 4.5},{mark.y +
-                                4.5} M{mark.x + 4.5},{mark.y - 4.5} L{mark.x - 4.5},{mark.y + 4.5}"
-                            stroke={color}
-                            class={tone}
-                            stroke-width="1.5" />
-                    {:else if mark.way === -1}
-                        <circle cx={mark.x} cy={mark.y} r="2" fill={color} class={toneFill} />
-                    {/if}
-                {:else}
-                    {#each mark.paths as path, k (k)}
-                        <polyline
-                            points={path.map(([x, y]) => `${x},${y}`).join(' ')}
-                            fill="none"
-                            class={mark.chosen ? 'stroke-accent' : 'stroke-muted'}
-                            stroke-width="1.5" />
-                    {/each}
-                    <g transform="translate({mark.x},{mark.y}) rotate({mark.angle})">
-                        <rect
-                            x={-mark.length / 2}
-                            y={-mark.length * 0.22}
-                            width={mark.length}
-                            height={mark.length * 0.44}
-                            fill="transparent" />
-                        <path
-                            d={mark.stroke}
-                            fill="none"
-                            stroke={color}
-                            class={tone}
-                            stroke-width="2"
-                            stroke-linejoin="round" />
-                        <path d={mark.fill} fill={color} class={toneFill} />
-                    </g>
-                    {#each mark.terminals as [x, y], k (k)}
-                        <circle cx={x} cy={y} r="3.5" fill={color} class={toneFill} />
-                    {/each}
-                {/if}
-            </g>
-        {/each}
-
-        {#snippet integralMark(mark: OutputMark, name: string, aria: string)}
-            <g aria-label={aria} pointer-events="none">
-                {#if mark.type === 'point'}
-                    <circle cx={mark.x} cy={mark.y} r="4" class="fill-accent" />
-                {:else if mark.type === 'region'}
-                    <rect
-                        x={mark.x}
-                        y={mark.y}
-                        width={mark.width}
-                        height={mark.height}
-                        fill="none"
-                        class="stroke-accent [stroke-dasharray:5_3]"
-                        stroke-width="1.5" />
-                {:else if mark.type === 'path'}
-                    <polyline
-                        points={mark.points.map((p) => p.join(',')).join(' ')}
-                        fill="none"
-                        class="stroke-accent"
-                        stroke-width="2"
-                        marker-end="url(#wave-arrow)" />
-                    <circle
-                        cx={mark.points[0][0]}
-                        cy={mark.points[0][1]}
-                        r="3"
-                        class="fill-accent" />
-                {:else}
-                    {@const [a, b] = [mark.points[0], mark.points[1]]}
-                    <polygon
-                        points={mark.points.map((p) => p.join(',')).join(' ')}
-                        fill="none"
-                        class="stroke-accent"
-                        stroke-width="2" />
-                    <line
-                        x1={a[0]}
-                        y1={a[1]}
-                        x2={(a[0] + b[0]) / 2}
-                        y2={(a[1] + b[1]) / 2}
-                        class="stroke-accent"
-                        stroke-width="2"
-                        marker-end="url(#wave-arrow)" />
-                {/if}
-                <text
-                    x={markLabel(mark)[0] + 6}
-                    y={markLabel(mark)[1] - 6}
-                    class="fill-accent text-[11px]">
-                    {name}
-                </text>
-            </g>
-        {/snippet}
-
-        {#if outputMark && selectedOutput}
-            {@render integralMark(outputMark, selectedOutput.name, `Output ${selectedOutput.name}`)}
-        {/if}
-        {#each portMarks as { mark, label } (label)}
-            {@render integralMark(mark, label, label)}
-        {/each}
-
-        {#if gizmo && node}
-            {@const target = node}
-            <g aria-label="Transform {target.name}">
-                <polygon
-                    role="button"
-                    tabindex="-1"
-                    aria-label="Move {target.name}"
-                    points={gizmo.frame}
-                    fill="transparent"
-                    class="stroke-accent cursor-move outline-none [stroke-dasharray:4_3]"
-                    stroke-width="1"
-                    onpointerdown={(event) => {
-                        if (event.button === 0) startEdit(event, 'move', target);
-                    }} />
+            {#each gridLines.minorZ as tick (tick)}
                 <line
-                    x1={gizmo.top[0]}
-                    y1={gizmo.top[1]}
-                    x2={gizmo.knob[0]}
-                    y2={gizmo.knob[1]}
-                    class="stroke-accent"
-                    pointer-events="none" />
-                <circle
-                    role="button"
-                    tabindex="-1"
-                    aria-label="Rotate {target.name}"
-                    cx={gizmo.knob[0]}
-                    cy={gizmo.knob[1]}
-                    r="5"
-                    class="fill-panel stroke-accent cursor-grab outline-none"
-                    stroke-width="1.5"
-                    onpointerdown={(event) => {
-                        if (event.button === 0) startEdit(event, 'rotate', target);
-                    }}>
-                    <title>Rotate about the pivot; Shift: 15° steps</title>
-                </circle>
-                {#each gizmo.handles as handle (handle.key)}
-                    <rect
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Scale {target.name}"
-                        x={handle.screen[0] - 4}
-                        y={handle.screen[1] - 4}
-                        width="8"
-                        height="8"
-                        class={['fill-panel stroke-accent outline-none', handle.cursor]}
-                        stroke-width="1.5"
-                        onpointerdown={(event) => {
-                            if (event.button === 0) startEdit(event, 'scale', target, handle);
-                        }}>
-                        <title>Scale about the pivot; Shift: keep proportions</title>
-                    </rect>
-                {/each}
-                <g class="stroke-accent" pointer-events="none" stroke-width="1.5">
-                    <circle cx={gizmo.pivot[0]} cy={gizmo.pivot[1]} r="3" fill="none" />
-                    <line
-                        x1={gizmo.pivot[0] - 7}
-                        x2={gizmo.pivot[0] + 7}
-                        y1={gizmo.pivot[1]}
-                        y2={gizmo.pivot[1]} />
-                    <line
-                        x1={gizmo.pivot[0]}
-                        x2={gizmo.pivot[0]}
-                        y1={gizmo.pivot[1] - 7}
-                        y2={gizmo.pivot[1] + 7} />
-                </g>
-            </g>
-        {/if}
+                    x1="0"
+                    x2={width}
+                    y1={pz(tick)}
+                    y2={pz(tick)}
+                    class="stroke-line opacity-40"
+                    stroke-width="0.5" />
+            {/each}
+            {#each gridLines.x as tick (tick)}
+                <line
+                    x1={px(tick)}
+                    x2={px(tick)}
+                    y1="0"
+                    y2={height}
+                    class="stroke-line"
+                    stroke-width="0.5" />
+            {/each}
+            {#each gridLines.z as tick (tick)}
+                <line
+                    x1="0"
+                    x2={width}
+                    y1={pz(tick)}
+                    y2={pz(tick)}
+                    class="stroke-line"
+                    stroke-width="0.5" />
+            {/each}
 
-        {#if snapMark}
-            {@const [sx, sy] = screen(snapMark.at)}
-            {#if snapMark.kind === 'point'}
+            {#if extent}
+                <!-- The domain, filled with the background. -->
                 <rect
-                    x={sx - 5}
-                    y={sy - 5}
-                    width="10"
-                    height="10"
-                    class="stroke-warn fill-none"
-                    stroke-width="1.5"
-                    pointer-events="none" />
-            {:else}
-                <path
-                    d="M {sx - 5} {sy - 5} L {sx + 5} {sy + 5} M {sx - 5} {sy + 5} L {sx + 5} {sy -
-                        5}"
-                    class="stroke-warn"
-                    stroke-width="1.5"
+                    role="button"
+                    tabindex="-1"
+                    aria-label="Domain"
+                    class="outline-none"
+                    x={px(extent.outer.x[0])}
+                    y={pz(extent.outer.z[1])}
+                    width={(extent.outer.x[1] - extent.outer.x[0]) * v.scale}
+                    height={(extent.outer.z[1] - extent.outer.z[0]) * v.scale}
+                    fill={cssColor(background, 0.25)}
+                    ondblclick={() => select(store.id, 'domain', null)} />
+                <rect
+                    x={px(extent.box.x[0])}
+                    y={pz(extent.box.z[1])}
+                    width={(extent.box.x[1] - extent.box.x[0]) * v.scale}
+                    height={(extent.box.z[1] - extent.box.z[0]) * v.scale}
+                    fill="none"
+                    class="stroke-line-strong [stroke-dasharray:2_3]"
                     pointer-events="none" />
             {/if}
-        {/if}
 
-        <!-- Grid values along the bottom and the left. -->
-        {#each grid.x as tick (tick)}
-            <text
-                x={px(tick) + 3}
-                y={height - 6}
-                class="fill-muted text-[10px] tabular-nums"
-                pointer-events="none">
-                {formatNumber(tick)}
-            </text>
-        {/each}
-        {#each grid.z as tick (tick)}
-            <text
-                x="4"
-                y={pz(tick) - 3}
-                class="fill-muted text-[10px] tabular-nums"
-                pointer-events="none">
-                {formatNumber(tick)}
-            </text>
-        {/each}
-    </svg>
+            <!-- Later objects win, so they are drawn on top. -->
+            <g transform={viewTransform}>
+                {#each ghosts as ghost (ghost.key)}
+                    <path
+                        d={ghost.path}
+                        transform={ghost.matrix}
+                        fill="none"
+                        vector-effect="non-scaling-stroke"
+                        class="stroke-muted [stroke-dasharray:3_3]"
+                        stroke-width="1"
+                        pointer-events="none" />
+                {/each}
+                {#each objects.filter((drawn) => !hidden(drawn.id)) as drawn (drawn.key)}
+                    {#if drawn.kind === 'object' && drawn.path}
+                        {@const object = drawn.object}
+                        <path
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Shape {drawn.name}"
+                            d={drawn.path}
+                            transform={drawn.matrix}
+                            fill-rule="nonzero"
+                            pointer-events={passes(object.id) ? 'none' : undefined}
+                            fill={cssColor(drawn.fill, 0.8)}
+                            vector-effect="non-scaling-stroke"
+                            class={[
+                                'outline-none',
+                                inGeometry ? 'cursor-move' : 'cursor-pointer',
+                                chosen(object.id) ? 'stroke-accent' : 'stroke-line-strong'
+                            ]}
+                            stroke-width={drawn.edges ? 0 : chosen(object.id) ? 2 : 1}
+                            onpointerdown={(event) => {
+                                if (inGeometry) pressObject(event, object);
+                                else if (event.button === 0) {
+                                    event.stopPropagation();
+                                    select(store.id, 'geometry', object.id);
+                                }
+                            }}>
+                            <title>
+                                {`${drawn.name} · ${drawn.fill?.name ?? '?'}`}
+                            </title>
+                        </path>
+                        {#if drawn.edges}
+                            <path
+                                d={drawn.edges}
+                                transform={drawn.matrix}
+                                fill="none"
+                                vector-effect="non-scaling-stroke"
+                                pointer-events="none"
+                                class={chosen(object.id) ? 'stroke-accent' : 'stroke-line-strong'}
+                                stroke-width={chosen(object.id) ? 2 : 1} />
+                        {/if}
+                    {:else if drawn.kind === 'boolean' && (drawn.loops || (drawn.mask && drawn.region))}
+                        {@const selected = chosen(drawn.id)}
+                        {#if !drawn.loops && drawn.mask && drawn.region}
+                            <defs>{@render maskDefs(drawn.mask, drawn.region)}</defs>
+                        {/if}
+                        <g
+                            role="button"
+                            tabindex="-1"
+                            aria-label="{kindLabels[drawn.node.kind]} {drawn.name}"
+                            pointer-events={passes(drawn.id) ? 'none' : undefined}
+                            class={['outline-none', inGeometry ? 'cursor-move' : 'cursor-pointer']}
+                            onpointerdown={(event) => pressBoolean(event, drawn)}>
+                            {#if drawn.loops}
+                                <path
+                                    d={drawn.loops}
+                                    fill={cssColor(drawn.fill, 0.8)}
+                                    fill-rule="evenodd"
+                                    vector-effect="non-scaling-stroke"
+                                    class={selected ? 'stroke-accent' : 'stroke-line-strong'}
+                                    stroke-width={selected ? 2 : 1} />
+                            {:else if drawn.mask && drawn.region}
+                                {@render paint(drawn.mask, drawn.region, cssColor(drawn.fill, 0.8))}
+                            {/if}
+                            <title>
+                                {`${drawn.name} · ${(drawn.node.kind === 'boolean' ? operationLabels[drawn.node.operation] : kindLabels[drawn.node.kind]).toLowerCase()} · ${drawn.fill?.name ?? '?'}`}
+                            </title>
+                        </g>
+                        <!-- Its operands' outlines, faint: where it was cut or joined. -->
+                        {#each drawn.outlines as line, index (index)}
+                            <path
+                                d={line.path}
+                                transform={line.matrix}
+                                fill="none"
+                                vector-effect="non-scaling-stroke"
+                                pointer-events="none"
+                                class={[
+                                    selected ? 'stroke-accent' : 'stroke-line-strong',
+                                    '[stroke-dasharray:3_3]'
+                                ]}
+                                stroke-width={selected ? 1.5 : 1}
+                                opacity={selected ? 1 : 0.6} />
+                        {/each}
+                    {/if}
+                {/each}
+                <!-- Sheets: segments on the plane, drawn over the objects. -->
+                {#each shownConductors(details).filter(({ node }) => !hidden(node.id)) as { node, pieces } (node.id)}
+                    {@const fill = details.materials.find(
+                        (m) => m.id === conductorMaterial(details, node)
+                    )}
+                    {@const selected = inGeometry && chosen(node.id)}
+                    {#each pieces as [a, b], index (index)}
+                        <line
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Sheet {node.name}"
+                            x1={a[0]}
+                            y1={-a[2]}
+                            x2={b[0]}
+                            y2={-b[2]}
+                            stroke={selected ? undefined : cssColor(fill, 1)}
+                            class={['cursor-pointer outline-none', selected && 'stroke-accent']}
+                            stroke-width={selected ? 4 : 3}
+                            stroke-linecap="round"
+                            vector-effect="non-scaling-stroke"
+                            onpointerdown={(event) => {
+                                if (event.button !== 0) return;
+                                event.stopPropagation();
+                                select(store.id, 'geometry', node.id);
+                            }}>
+                            <title>{`${node.name} · sheet · ${fill?.name ?? '?'}`}</title>
+                        </line>
+                    {/each}
+                {/each}
+            </g>
 
-    <div class="text-faint pointer-events-none absolute bottom-5 left-2 text-[10px] tabular-nums">
-        {#if cursor}
-            x {formatAt(cursor[0], niceStep(1 / v.scale, 1))} · z {formatAt(
-                cursor[1],
-                niceStep(1 / v.scale, 1)
-            )}
-            {unit}
-        {:else}
-            x → · z ↑ · {unit}
-        {/if}
-    </div>
+            {#if mesh}
+                {@const [x0, x1] = [mesh.x[0], mesh.x[mesh.x.length - 1]]}
+                {@const [z0, z1] = [mesh.z[0], mesh.z[mesh.z.length - 1]]}
+                {@const [ex, ez] = [mesh.extentX, mesh.extentZ]}
+                <g pointer-events="none">
+                    <!-- The PML around the extent. -->
+                    {#each [[x0, ex[0], z0, z1], [ex[1], x1, z0, z1], [ex[0], ex[1], z0, ez[0]], [ex[0], ex[1], ez[1], z1]] as [a, b, c, d], index (index)}
+                        {#if b > a && d > c}
+                            <rect
+                                x={px(a)}
+                                y={pz(d)}
+                                width={(b - a) * v.scale}
+                                height={(d - c) * v.scale}
+                                class="fill-warn/10" />
+                        {/if}
+                    {/each}
+                    {#each mesh.patches as patch, index (index)}
+                        <rect
+                            x={px(patch.x[0])}
+                            y={pz(patch.z[1])}
+                            width={(patch.x[1] - patch.x[0]) * v.scale}
+                            height={(patch.z[1] - patch.z[0]) * v.scale}
+                            class={patchStyle[patch.resolution]} />
+                    {/each}
+                    <path
+                        d={drawnNodes(mesh.x, v.scale)
+                            .map((x) => `M${px(x)} ${pz(z1)}V${pz(z0)}`)
+                            .join('') +
+                            drawnNodes(mesh.z, v.scale)
+                                .map((z) => `M${px(x0)} ${pz(z)}H${px(x1)}`)
+                                .join('')}
+                        class="stroke-fg/30"
+                        stroke-width="1"
+                        fill="none" />
+                </g>
+            {/if}
 
-    <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
-        <button
-            type="button"
-            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
-            title="Add a shape"
-            aria-label="Add a shape"
-            onclick={addObject}>
-            <Icon icon={plus} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
-            title="Fit the domain in the view"
-            aria-label="Fit the view"
-            onclick={() => {
-                placed = false;
-                fit();
-            }}>
-            <Icon icon={scan} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', gridOpen && 'text-accent']}
-            title="Grid"
-            aria-label="Grid settings"
-            aria-expanded={gridOpen}
-            onclick={() => (gridOpen = !gridOpen)}>
-            <Icon icon={gridIcon} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class={[
-                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
-                gridSettings.snapGrid ? 'text-accent' : 'text-faint'
-            ]}
-            title="Ctrl snaps to the grid: {gridSettings.snapGrid ? 'on' : 'off'}"
-            aria-label="Snap to the grid"
-            aria-pressed={gridSettings.snapGrid}
-            onclick={() => setGrid({ snapGrid: !gridSettings.snapGrid })}>
-            <Icon icon={gridSnapIcon} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class={[
-                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
-                gridSettings.snapObjects ? 'text-accent' : 'text-faint'
-            ]}
-            title="Ctrl snaps to other shapes' corners and edges: {gridSettings.snapObjects
-                ? 'on'
-                : 'off'}"
-            aria-label="Snap to shapes"
-            aria-pressed={gridSettings.snapObjects}
-            onclick={() => setGrid({ snapObjects: !gridSettings.snapObjects })}>
-            <Icon icon={magnet} class="size-3.5" />
-        </button>
-        {#if section === 'geometry'}
+            {#if extent}
+                {#each faceKeys as face (face)}
+                    {@const boundary = details.domain.boundaries[face] ?? 'open'}
+                    <line
+                        {...faceLine(face, extent.outer)}
+                        class={faceStyles[boundary].style}
+                        pointer-events="none">
+                        <title>{face.replace('_', ' ')}: {faceStyles[boundary].label}</title>
+                    </line>
+                {/each}
+            {/if}
+
+            {#each sources as source (source.id)}
+                <g
+                    role="button"
+                    tabindex="-1"
+                    aria-label="Excitation {source.name}"
+                    class="cursor-pointer outline-none"
+                    onpointerdown={(event) => {
+                        if (event.button !== 0) return;
+                        event.stopPropagation();
+                        select(store.id, 'excitations', source.id);
+                    }}>
+                    {#if source.port}
+                        {@const [dx, dy] = [source.nx * BRACKET, source.ny * BRACKET]}
+                        <polyline
+                            points="{source.x1 + dx},{source.y1 +
+                                dy} {source.x1},{source.y1} {source.x2},{source.y2} {source.x2 +
+                                dx},{source.y2 + dy}"
+                            fill="none"
+                            class="stroke-accent"
+                            stroke-width={source.id === selectedExcitation ? 4 : 2.5} />
+                        <text
+                            x={(source.x1 + source.x2) / 2 + source.nx * 10 + 4}
+                            y={(source.y1 + source.y2) / 2 + source.ny * 10 - 4}
+                            class="fill-accent text-[11px]">
+                            {source.name}
+                        </text>
+                    {:else}
+                        <line
+                            x1={source.x1}
+                            y1={source.y1}
+                            x2={source.x2}
+                            y2={source.y2}
+                            class="stroke-accent"
+                            stroke-width={source.id === selectedExcitation ? 3 : 2}
+                            marker-end="url(#wave-arrow)" />
+                        <text x={source.x1 + 4} y={source.y1 - 4} class="fill-accent text-[11px]">
+                            {source.name}
+                        </text>
+                    {/if}
+                    <title>{source.name}</title>
+                </g>
+            {/each}
+
+            {#each loadMarks as mark (mark.key)}
+                {@const color = mark.chosen ? undefined : (mark.color ?? undefined)}
+                {@const tone = mark.chosen ? 'stroke-accent' : mark.color ? '' : 'stroke-fg'}
+                {@const toneFill = mark.chosen ? 'fill-accent' : mark.color ? '' : 'fill-fg'}
+                <g
+                    role="button"
+                    tabindex="-1"
+                    aria-label="{mark.load.section === 'elements' ? 'Element' : 'Excitation'} {mark
+                        .load.name}"
+                    class="cursor-pointer outline-none"
+                    style:pointer-events={ui
+                        .clickThroughDevices(store.id)
+                        .includes(`${mark.load.section}/${mark.load.id}`)
+                        ? 'none'
+                        : undefined}
+                    onpointerdown={(event) => {
+                        if (event.button !== 0) return;
+                        event.stopPropagation();
+                        select(store.id, mark.load.section, mark.load.id);
+                    }}>
+                    <title>{mark.load.name}{mark.across ? ' (along y)' : ''}</title>
+                    {#if mark.across}
+                        <g transform="translate({mark.x},{mark.y - 22})">
+                            <rect
+                                x={-GLYPH * 0.5}
+                                y={-9}
+                                width={GLYPH}
+                                height={18}
+                                rx="4"
+                                class="fill-panel/80" />
+                            <path
+                                d={mark.stroke}
+                                fill="none"
+                                stroke={color}
+                                class={tone}
+                                stroke-width="1.5"
+                                stroke-linejoin="round" />
+                            <path d={mark.fill} fill={color} class={toneFill} />
+                        </g>
+                        <circle
+                            cx={mark.x}
+                            cy={mark.y}
+                            r="7"
+                            fill="transparent"
+                            stroke={color}
+                            class={tone}
+                            stroke-width="1.5" />
+                        {#if mark.way === 1}
+                            <path
+                                d="M{mark.x - 4.5},{mark.y - 4.5} L{mark.x + 4.5},{mark.y +
+                                    4.5} M{mark.x + 4.5},{mark.y - 4.5} L{mark.x - 4.5},{mark.y +
+                                    4.5}"
+                                stroke={color}
+                                class={tone}
+                                stroke-width="1.5" />
+                        {:else if mark.way === -1}
+                            <circle cx={mark.x} cy={mark.y} r="2" fill={color} class={toneFill} />
+                        {/if}
+                    {:else}
+                        {#each mark.paths as path, k (k)}
+                            <polyline
+                                points={path.map(([x, y]) => `${x},${y}`).join(' ')}
+                                fill="none"
+                                class={mark.chosen ? 'stroke-accent' : 'stroke-muted'}
+                                stroke-width="1.5" />
+                        {/each}
+                        <g transform="translate({mark.x},{mark.y}) rotate({mark.angle})">
+                            <rect
+                                x={-mark.length / 2}
+                                y={-mark.length * 0.22}
+                                width={mark.length}
+                                height={mark.length * 0.44}
+                                fill="transparent" />
+                            <path
+                                d={mark.stroke}
+                                fill="none"
+                                stroke={color}
+                                class={tone}
+                                stroke-width="2"
+                                stroke-linejoin="round" />
+                            <path d={mark.fill} fill={color} class={toneFill} />
+                        </g>
+                        {#each mark.terminals as [x, y], k (k)}
+                            <circle cx={x} cy={y} r="3.5" fill={color} class={toneFill} />
+                        {/each}
+                    {/if}
+                </g>
+            {/each}
+
+            {#snippet integralMark(mark: OutputMark, name: string, aria: string)}
+                <g aria-label={aria} pointer-events="none">
+                    {#if mark.type === 'point'}
+                        <circle cx={mark.x} cy={mark.y} r="4" class="fill-accent" />
+                    {:else if mark.type === 'region'}
+                        <rect
+                            x={mark.x}
+                            y={mark.y}
+                            width={mark.width}
+                            height={mark.height}
+                            fill="none"
+                            class="stroke-accent [stroke-dasharray:5_3]"
+                            stroke-width="1.5" />
+                    {:else if mark.type === 'path'}
+                        <polyline
+                            points={mark.points.map((p) => p.join(',')).join(' ')}
+                            fill="none"
+                            class="stroke-accent"
+                            stroke-width="2"
+                            marker-end="url(#wave-arrow)" />
+                        <circle
+                            cx={mark.points[0][0]}
+                            cy={mark.points[0][1]}
+                            r="3"
+                            class="fill-accent" />
+                    {:else}
+                        {@const [a, b] = [mark.points[0], mark.points[1]]}
+                        <polygon
+                            points={mark.points.map((p) => p.join(',')).join(' ')}
+                            fill="none"
+                            class="stroke-accent"
+                            stroke-width="2" />
+                        <line
+                            x1={a[0]}
+                            y1={a[1]}
+                            x2={(a[0] + b[0]) / 2}
+                            y2={(a[1] + b[1]) / 2}
+                            class="stroke-accent"
+                            stroke-width="2"
+                            marker-end="url(#wave-arrow)" />
+                    {/if}
+                    <text
+                        x={markLabel(mark)[0] + 6}
+                        y={markLabel(mark)[1] - 6}
+                        class="fill-accent text-[11px]">
+                        {name}
+                    </text>
+                </g>
+            {/snippet}
+
+            {#if outputMark && selectedOutput}
+                {@render integralMark(
+                    outputMark,
+                    selectedOutput.name,
+                    `Output ${selectedOutput.name}`
+                )}
+            {/if}
+            {#each portMarks as { mark, label } (label)}
+                {@render integralMark(mark, label, label)}
+            {/each}
+
+            {#if gizmo && node}
+                {@const target = node}
+                <g aria-label="Transform {target.name}">
+                    <polygon
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Move {target.name}"
+                        points={gizmo.frame}
+                        fill="transparent"
+                        class="stroke-accent cursor-move outline-none [stroke-dasharray:4_3]"
+                        stroke-width="1"
+                        onpointerdown={(event) => {
+                            if (event.button === 0) startEdit(event, 'move', target);
+                        }} />
+                    <line
+                        x1={gizmo.top[0]}
+                        y1={gizmo.top[1]}
+                        x2={gizmo.knob[0]}
+                        y2={gizmo.knob[1]}
+                        class="stroke-accent"
+                        pointer-events="none" />
+                    <circle
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Rotate {target.name}"
+                        cx={gizmo.knob[0]}
+                        cy={gizmo.knob[1]}
+                        r="5"
+                        class="fill-panel stroke-accent cursor-grab outline-none"
+                        stroke-width="1.5"
+                        onpointerdown={(event) => {
+                            if (event.button === 0) startEdit(event, 'rotate', target);
+                        }}>
+                        <title>Rotate about the pivot; Shift: 15° steps</title>
+                    </circle>
+                    {#each gizmo.handles as handle (handle.key)}
+                        <rect
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Scale {target.name}"
+                            x={handle.screen[0] - 4}
+                            y={handle.screen[1] - 4}
+                            width="8"
+                            height="8"
+                            class={['fill-panel stroke-accent outline-none', handle.cursor]}
+                            stroke-width="1.5"
+                            onpointerdown={(event) => {
+                                if (event.button === 0) startEdit(event, 'scale', target, handle);
+                            }}>
+                            <title>Scale about the pivot; Shift: keep proportions</title>
+                        </rect>
+                    {/each}
+                    <g class="stroke-accent" pointer-events="none" stroke-width="1.5">
+                        <circle cx={gizmo.pivot[0]} cy={gizmo.pivot[1]} r="3" fill="none" />
+                        <line
+                            x1={gizmo.pivot[0] - 7}
+                            x2={gizmo.pivot[0] + 7}
+                            y1={gizmo.pivot[1]}
+                            y2={gizmo.pivot[1]} />
+                        <line
+                            x1={gizmo.pivot[0]}
+                            x2={gizmo.pivot[0]}
+                            y1={gizmo.pivot[1] - 7}
+                            y2={gizmo.pivot[1] + 7} />
+                    </g>
+                </g>
+            {/if}
+
+            {#if snapMark}
+                {@const [sx, sy] = screen(snapMark.at)}
+                {#if snapMark.kind === 'point'}
+                    <rect
+                        x={sx - 5}
+                        y={sy - 5}
+                        width="10"
+                        height="10"
+                        class="stroke-warn fill-none"
+                        stroke-width="1.5"
+                        pointer-events="none" />
+                {:else}
+                    <path
+                        d="M {sx - 5} {sy - 5} L {sx + 5} {sy + 5} M {sx - 5} {sy + 5} L {sx +
+                            5} {sy - 5}"
+                        class="stroke-warn"
+                        stroke-width="1.5"
+                        pointer-events="none" />
+                {/if}
+            {/if}
+
+            <!-- Grid values along the bottom and the left. -->
+            {#each grid.x as tick (tick)}
+                <text
+                    x={px(tick) + 3}
+                    y={height - 6}
+                    class="fill-muted text-[10px] tabular-nums"
+                    pointer-events="none">
+                    {formatNumber(tick)}
+                </text>
+            {/each}
+            {#each grid.z as tick (tick)}
+                <text
+                    x="4"
+                    y={pz(tick) - 3}
+                    class="fill-muted text-[10px] tabular-nums"
+                    pointer-events="none">
+                    {formatNumber(tick)}
+                </text>
+            {/each}
+        </svg>
+
+        <div
+            class="text-faint pointer-events-none absolute bottom-5 left-2 text-[10px] tabular-nums">
+            {#if cursor}
+                x {formatAt(cursor[0], niceStep(1 / v.scale, 1))} · z {formatAt(
+                    cursor[1],
+                    niceStep(1 / v.scale, 1)
+                )}
+                {unit}
+            {:else}
+                x → · z ↑ · {unit}
+            {/if}
+        </div>
+
+        <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+                title="Add a shape"
+                aria-label="Add a shape"
+                onclick={addObject}>
+                <Icon icon={plus} class="size-3.5" />
+            </button>
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+                title="Fit the domain in the view"
+                aria-label="Fit the view"
+                onclick={() => {
+                    placed = false;
+                    fit();
+                }}>
+                <Icon icon={scan} class="size-3.5" />
+            </button>
+            <button
+                type="button"
+                class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', gridOpen && 'text-accent']}
+                title="Grid"
+                aria-label="Grid settings"
+                aria-expanded={gridOpen}
+                onclick={() => (gridOpen = !gridOpen)}>
+                <Icon icon={gridIcon} class="size-3.5" />
+            </button>
             <button
                 type="button"
                 class={[
                     'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
-                    meshes.setting.show && 'text-accent'
+                    gridSettings.snapGrid ? 'text-accent' : 'text-faint'
                 ]}
-                title={!details.setups.length
-                    ? 'Add a setup to see the mesh its mesher makes'
-                    : meshes.setting.show
-                      ? 'Hide the mesh'
-                      : 'Show the mesh a setup’s mesher makes of the model: amber cells are coarse, red ones poor'}
-                aria-label="Mesh"
-                aria-pressed={meshes.setting.show}
-                disabled={!details.setups.length}
-                onclick={meshes.toggle}>
-                <Icon icon={gridLinesIcon} class="size-3.5" />
+                title="Ctrl snaps to the grid: {gridSettings.snapGrid ? 'on' : 'off'}"
+                aria-label="Snap to the grid"
+                aria-pressed={gridSettings.snapGrid}
+                onclick={() => setGrid({ snapGrid: !gridSettings.snapGrid })}>
+                <Icon icon={gridSnapIcon} class="size-3.5" />
             </button>
-        {/if}
-        {#if selectedObject || selectedGroupInfo}
             <button
                 type="button"
-                class="btn btn-ghost btn-sm bg-panel/80 text-danger size-7 px-0"
-                title="Delete ‘{(selectedObject ?? selectedGroupInfo)!.name}’"
-                aria-label="Delete the selection"
-                onclick={removeSelected}>
-                <Icon icon={trash} class="size-3.5" />
+                class={[
+                    'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                    gridSettings.snapObjects ? 'text-accent' : 'text-faint'
+                ]}
+                title="Ctrl snaps to other shapes' corners and edges: {gridSettings.snapObjects
+                    ? 'on'
+                    : 'off'}"
+                aria-label="Snap to shapes"
+                aria-pressed={gridSettings.snapObjects}
+                onclick={() => setGrid({ snapObjects: !gridSettings.snapObjects })}>
+                <Icon icon={magnet} class="size-3.5" />
+            </button>
+            {#if section === 'geometry'}
+                <button
+                    type="button"
+                    class={[
+                        'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                        meshes.setting.show && 'text-accent'
+                    ]}
+                    title={!details.setups.length
+                        ? 'Add a setup to see the mesh its mesher makes'
+                        : meshes.setting.show
+                          ? 'Hide the mesh'
+                          : 'Show the mesh a setup’s mesher makes of the model: amber cells are coarse, red ones poor'}
+                    aria-label="Mesh"
+                    aria-pressed={meshes.setting.show}
+                    disabled={!details.setups.length}
+                    onclick={meshes.toggle}>
+                    <Icon icon={gridLinesIcon} class="size-3.5" />
+                </button>
+            {/if}
+            {#if selectedObject || selectedGroupInfo}
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm bg-panel/80 text-danger size-7 px-0"
+                    title="Delete ‘{(selectedObject ?? selectedGroupInfo)!.name}’"
+                    aria-label="Delete the selection"
+                    onclick={removeSelected}>
+                    <Icon icon={trash} class="size-3.5" />
+                </button>
+            {/if}
+        </div>
+
+        {#if gridOpen}
+            <div
+                class="bg-panel border-line absolute top-1.5 right-10 grid w-56 gap-2 rounded-md border p-2.5 text-xs shadow">
+                <label class="flex items-center gap-2">
+                    <input
+                        type="checkbox"
+                        checked={gridSettings.show}
+                        onchange={(event) => setGrid({ show: event.currentTarget.checked })} />
+                    Show the grid
+                </label>
+                <label class="grid gap-1">
+                    <span class="label">Spacing ({unit})</span>
+                    <input
+                        type="number"
+                        class="control"
+                        min="0"
+                        step="any"
+                        placeholder="from the zoom"
+                        value={gridSettings.step ?? ''}
+                        onchange={(event) => {
+                            const value = event.currentTarget.valueAsNumber;
+                            setGrid({ step: Number.isFinite(value) && value > 0 ? value : null });
+                        }} />
+                </label>
+                <label class="grid gap-1">
+                    <span class="label">Minor lines: parts per spacing</span>
+                    <input
+                        type="number"
+                        class="control"
+                        min="1"
+                        max="20"
+                        step="1"
+                        value={gridSettings.minor}
+                        onchange={(event) =>
+                            setGrid({ minor: event.currentTarget.valueAsNumber })} />
+                </label>
+                <p class="text-muted">
+                    With Ctrl, drags snap to the finest lines shown and scale in steps of 0.05. An
+                    empty spacing follows the zoom; 1 part means no minor lines. Kept per project in
+                    this browser.
+                </p>
+            </div>
+        {/if}
+
+        {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
+            <div class="text-faint pointer-events-none absolute top-2 left-2 text-[11px]">
+                Drag to move · handles scale (Shift: in proportion) · the knob rotates (Shift: 15°)
+                · Ctrl snaps moves, handles and turns · arrows nudge (Shift: more) · Esc cancels
+            </div>
+        {/if}
+
+        {#if error}
+            <button
+                type="button"
+                class="bg-panel border-line text-danger absolute bottom-2 left-1/2 -translate-x-1/2 rounded-md border px-2 py-0.5 text-xs shadow"
+                title="Dismiss"
+                onclick={() => (error = null)}>
+                {error}
             </button>
         {/if}
     </div>
-
-    {#if gridOpen}
-        <div
-            class="bg-panel border-line absolute top-1.5 right-10 grid w-56 gap-2 rounded-md border p-2.5 text-xs shadow">
-            <label class="flex items-center gap-2">
-                <input
-                    type="checkbox"
-                    checked={gridSettings.show}
-                    onchange={(event) => setGrid({ show: event.currentTarget.checked })} />
-                Show the grid
-            </label>
-            <label class="grid gap-1">
-                <span class="label">Spacing ({unit})</span>
-                <input
-                    type="number"
-                    class="control"
-                    min="0"
-                    step="any"
-                    placeholder="from the zoom"
-                    value={gridSettings.step ?? ''}
-                    onchange={(event) => {
-                        const value = event.currentTarget.valueAsNumber;
-                        setGrid({ step: Number.isFinite(value) && value > 0 ? value : null });
-                    }} />
-            </label>
-            <label class="grid gap-1">
-                <span class="label">Minor lines: parts per spacing</span>
-                <input
-                    type="number"
-                    class="control"
-                    min="1"
-                    max="20"
-                    step="1"
-                    value={gridSettings.minor}
-                    onchange={(event) => setGrid({ minor: event.currentTarget.valueAsNumber })} />
-            </label>
-            <p class="text-muted">
-                With Ctrl, drags snap to the finest lines shown and scale in steps of 0.05. An empty
-                spacing follows the zoom; 1 part means no minor lines. Kept per project in this
-                browser.
-            </p>
-        </div>
-    {/if}
-
     {#if meshes.setting.show && meshes.setupId != null}
         <MeshPicker
             {store}
@@ -2112,22 +2138,5 @@
             summary={mesh
                 ? `${mesh.cells[0]} × ${mesh.cells[1]} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
                 : null} />
-    {/if}
-
-    {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
-        <div class="text-faint pointer-events-none absolute top-2 left-2 text-[11px]">
-            Drag to move · handles scale (Shift: in proportion) · the knob rotates (Shift: 15°) ·
-            Ctrl snaps moves, handles and turns · arrows nudge (Shift: more) · Esc cancels
-        </div>
-    {/if}
-
-    {#if error}
-        <button
-            type="button"
-            class="bg-panel border-line text-danger absolute bottom-2 left-1/2 -translate-x-1/2 rounded-md border px-2 py-0.5 text-xs shadow"
-            title="Dismiss"
-            onclick={() => (error = null)}>
-            {error}
-        </button>
     {/if}
 </div>

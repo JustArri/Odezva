@@ -26,8 +26,8 @@
 
 <span
     class={[
-        'inline-flex max-w-full min-w-0 gap-2',
-        compact ? 'flex-col items-start gap-1' : 'items-center'
+        'max-w-full min-w-0 gap-2',
+        compact ? 'flex w-full flex-col items-start gap-1' : 'inline-flex items-center'
     ]}>
     <span
         class={[
@@ -43,7 +43,9 @@
     </span>
     {#if place?.waiting_for && !badge}
         {@const text = `waiting for ${queueWaitLabels[place.waiting_for]}`}
-        <span class="text-muted min-w-0 truncate text-xs" title={queueText(place)}>{text}</span>
+        <span class="text-muted max-w-full min-w-0 truncate text-xs" title={queueText(place)}>
+            {text}
+        </span>
     {/if}
     {#if state.type === 'running'}
         <span

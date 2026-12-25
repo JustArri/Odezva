@@ -363,7 +363,7 @@
                 <colgroup>
                     <col class="w-10" />
                     <col />
-                    <col class="w-24" />
+                    <col class="w-40" />
                     <col class="w-26" />
                     <col class="w-20" />
                     <col class="w-[4.5rem]" />

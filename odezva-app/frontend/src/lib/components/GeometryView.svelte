@@ -908,561 +908,589 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div
-    class={['border-line bg-inset relative shrink-0 border-b select-none', !mapTimes && 'h-28']}
-    bind:clientWidth={width}>
-    {#if !view || !extent}
-        <div class="text-faint flex h-28 items-center justify-center text-xs">
-            Add an object (+) to give the domain a size.
-        </div>
-    {:else}
-        <svg
-            bind:this={svg}
-            {width}
-            {height}
-            class={['block', (drag?.active || pan?.active) && 'cursor-grabbing']}
-            role="img"
-            aria-label="Geometry along z"
-            onpointerdown={pressView}
-            onauxclick={(event) => event.preventDefault()}
-            onpointermove={move}
-            onpointerup={end}
-            onpointercancel={cancel}>
-            <defs>
-                <pattern
-                    id="padding-hatch"
-                    width="6"
-                    height="6"
-                    patternUnits="userSpaceOnUse"
-                    patternTransform="rotate(45)">
-                    <line x1="0" y1="0" x2="0" y2="6" class="stroke-line-strong" stroke-width="1" />
-                </pattern>
-            </defs>
+<!-- The view, with its mesh's status in a bar under it. -->
+<div class="flex min-h-0 shrink-0 flex-col">
+    <div
+        class={['border-line bg-inset relative shrink-0 border-b select-none', !mapTimes && 'h-28']}
+        bind:clientWidth={width}>
+        {#if !view || !extent}
+            <div class="text-faint flex h-28 items-center justify-center text-xs">
+                Add an object (+) to give the domain a size.
+            </div>
+        {:else}
+            <svg
+                bind:this={svg}
+                {width}
+                {height}
+                class={['block', (drag?.active || pan?.active) && 'cursor-grabbing']}
+                role="img"
+                aria-label="Geometry along z"
+                onpointerdown={pressView}
+                onauxclick={(event) => event.preventDefault()}
+                onpointermove={move}
+                onpointerup={end}
+                onpointercancel={cancel}>
+                <defs>
+                    <pattern
+                        id="padding-hatch"
+                        width="6"
+                        height="6"
+                        patternUnits="userSpaceOnUse"
+                        patternTransform="rotate(45)">
+                        <line
+                            x1="0"
+                            y1="0"
+                            x2="0"
+                            y2="6"
+                            class="stroke-line-strong"
+                            stroke-width="1" />
+                    </pattern>
+                </defs>
 
-            <clipPath id="geometry-plot">
-                <rect x={margin.left - 2} y="0" width={plotWidth + 4} {height} />
-            </clipPath>
+                <clipPath id="geometry-plot">
+                    <rect x={margin.left - 2} y="0" width={plotWidth + 4} {height} />
+                </clipPath>
 
-            <g clip-path="url(#geometry-plot)">
-                <!-- The background fills the domain; padding is hatched. -->
-                <rect
-                    role="button"
-                    tabindex="-1"
-                    aria-label="Domain"
-                    class="cursor-pointer outline-none"
-                    x={x(extent.start)}
-                    y={band.top}
-                    width={x(extent.end) - x(extent.start)}
-                    height={band.bottom - band.top}
-                    fill={showMap ? 'transparent' : cssColor(background, 0.25)}
-                    onclick={() => {
-                        if (!swallowClick) select(store.id, 'domain', null);
-                    }}
-                    onkeydown={() => {}} />
-                {#if showMap && mapImage}
-                    <!-- What the solver sees, colored, from the model. -->
-                    <image
-                        href={mapImage}
+                <g clip-path="url(#geometry-plot)">
+                    <!-- The background fills the domain; padding is hatched. -->
+                    <rect
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Domain"
+                        class="cursor-pointer outline-none"
                         x={x(extent.start)}
                         y={band.top}
                         width={x(extent.end) - x(extent.start)}
                         height={band.bottom - band.top}
-                        preserveAspectRatio="none"
-                        opacity="0.85"
-                        pointer-events="none" />
-                {/if}
-                {#each [[extent.start, extent.box.start], [extent.box.end, extent.end]] as [from, to], index (index)}
-                    {#if to > from}
-                        <rect
-                            x={x(from)}
+                        fill={showMap ? 'transparent' : cssColor(background, 0.25)}
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'domain', null);
+                        }}
+                        onkeydown={() => {}} />
+                    {#if showMap && mapImage}
+                        <!-- What the solver sees, colored, from the model. -->
+                        <image
+                            href={mapImage}
+                            x={x(extent.start)}
                             y={band.top}
-                            width={x(to) - x(from)}
+                            width={x(extent.end) - x(extent.start)}
                             height={band.bottom - band.top}
-                            fill="url(#padding-hatch)"
+                            preserveAspectRatio="none"
+                            opacity="0.85"
                             pointer-events="none" />
                     {/if}
-                {/each}
-
-                {#each copies as copy, index (index)}
-                    {@const left = x(copy.start)}
-                    <rect
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Copy of {copy.name}"
-                        x={left}
-                        y={band.top + 4}
-                        width={Math.max(1, x(copy.end) - left)}
-                        height={band.bottom - band.top - 8}
-                        rx="2"
-                        fill={showMap ? 'transparent' : cssColor(copy.material, 0.5)}
-                        class={[
-                            'cursor-pointer outline-none [stroke-dasharray:3_2]',
-                            copy.id === selected ? 'stroke-accent' : 'stroke-line-strong'
-                        ]}
-                        stroke-width={copy.id === selected ? 2 : 1}
-                        onclick={() => select(store.id, 'geometry', copy.id)}
-                        onkeydown={() => {}}>
-                        <title>{`A copy of ${copy.name} · ${copy.material?.name ?? '?'}`}</title>
-                    </rect>
-                {/each}
-
-                {#each objects as object (object.id)}
-                    {@const left = x(object.start)}
-                    {@const w = Math.max(1, x(object.end) - left)}
-                    <g
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Shape {object.name}"
-                        class={['outline-none', !drag?.active && 'cursor-grab']}
-                        onpointerdown={(event) => pressObject(event, object.id)}
-                        onclick={() => {
-                            if (!swallowClick) select(store.id, 'geometry', object.id);
-                        }}
-                        ondblclick={(event) => split(event, object.id)}
-                        onkeydown={(event) => {
-                            if (event.key === 'Delete' || event.key === 'Backspace') {
-                                event.preventDefault();
-                                removeObject(object.id);
-                            }
-                        }}>
-                        <title>
-                            {`${object.name} · ${object.material?.name ?? '?'} · ${formatNumber(object.start)} … ${formatNumber(object.end)} ${unit}\n${objectHint}`}
-                        </title>
-                        <rect
-                            x={left}
-                            y={band.top + 4}
-                            width={w}
-                            height={band.bottom - band.top - 8}
-                            rx="2"
-                            fill={showMap ? 'transparent' : cssColor(object.material, 0.8)}
-                            class={object.id === selected ? 'stroke-accent' : 'stroke-line-strong'}
-                            stroke-width={object.id === selected ? 2.5 : 1} />
-                        {#if w > object.name.length * 6.5 + 8 && !labelCovered(left + w / 2, object.name)}
-                            <text
-                                x={left + w / 2}
-                                y={(band.top + band.bottom) / 2 + 4}
-                                text-anchor="middle"
-                                class="fill-fg pointer-events-none text-[11px]">
-                                {object.name}
-                            </text>
-                        {/if}
-                    </g>
-                {/each}
-
-                {#each edges as edge (edge.z)}
-                    {@const ex = x(edge.z)}
-                    <rect
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label="Edge at {formatNumber(edge.z)} {unit}"
-                        x={ex - 4}
-                        y={band.top + 4}
-                        width="8"
-                        height={band.bottom - band.top - 8}
-                        fill="transparent"
-                        class={[
-                            'peer',
-                            drag?.active
-                                ? ''
-                                : edge.locked
-                                  ? 'cursor-not-allowed'
-                                  : 'cursor-ew-resize'
-                        ]}
-                        onpointerdown={(event) => pressEdge(event, edge.moving)}>
-                        <title>
-                            {edge.locked ??
-                                `${formatNumber(edge.z)} ${unit} · drag to move one side (Ctrl: snap, all ends here)`}
-                        </title>
-                    </rect>
-                {/each}
-
-                {#if mesh && view}
-                    {@const pixels = plotWidth / view.span}
-                    {#each [[mesh.nodes[0], mesh.extent[0]], [mesh.extent[1], mesh.nodes[mesh.nodes.length - 1]]] as [from, to], index (index)}
+                    {#each [[extent.start, extent.box.start], [extent.box.end, extent.end]] as [from, to], index (index)}
                         {#if to > from}
                             <rect
                                 x={x(from)}
                                 y={band.top}
                                 width={x(to) - x(from)}
                                 height={band.bottom - band.top}
-                                class="fill-warn/10"
+                                fill="url(#padding-hatch)"
                                 pointer-events="none" />
-                            <text
-                                x={(x(from) + x(to)) / 2}
-                                y={band.bottom - 4}
-                                text-anchor="middle"
-                                class="fill-warn pointer-events-none text-[10px]">
-                                PML
-                            </text>
                         {/if}
                     {/each}
-                    <path
-                        d={drawnNodes(mesh.nodes, pixels)
-                            .map((z) => `M${x(z)} ${band.top}V${band.bottom}`)
-                            .join('')}
-                        class="stroke-fg/35"
-                        stroke-width="1"
-                        pointer-events="none" />
-                    {#each mesh.runs as run, index (index)}
+
+                    {#each copies as copy, index (index)}
+                        {@const left = x(copy.start)}
                         <rect
-                            x={x(run.start)}
-                            y={band.bottom + 2}
-                            width={Math.max(0.5, x(run.end) - x(run.start))}
-                            height="5"
-                            class={resolutionStyle[run.resolution]}>
-                            <title>{runTitle(run)}</title>
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Copy of {copy.name}"
+                            x={left}
+                            y={band.top + 4}
+                            width={Math.max(1, x(copy.end) - left)}
+                            height={band.bottom - band.top - 8}
+                            rx="2"
+                            fill={showMap ? 'transparent' : cssColor(copy.material, 0.5)}
+                            class={[
+                                'cursor-pointer outline-none [stroke-dasharray:3_2]',
+                                copy.id === selected ? 'stroke-accent' : 'stroke-line-strong'
+                            ]}
+                            stroke-width={copy.id === selected ? 2 : 1}
+                            onclick={() => select(store.id, 'geometry', copy.id)}
+                            onkeydown={() => {}}>
+                            <title>
+                                {`A copy of ${copy.name} · ${copy.material?.name ?? '?'}`}
+                            </title>
                         </rect>
                     {/each}
-                {/if}
 
-                {#if drag?.active}
-                    {#each [...new Set(drag.moving.map((end) => end.z + drag!.offset))] as z (z)}
-                        <line
-                            x1={x(z)}
-                            x2={x(z)}
-                            y1={band.top}
-                            y2={band.bottom}
-                            class="stroke-accent pointer-events-none"
-                            stroke-width="2" />
-                        <text
-                            x={x(z)}
-                            y={band.top - 4}
-                            text-anchor="middle"
-                            class="fill-accent pointer-events-none text-[10px] font-medium tabular-nums">
-                            {formatAt(z, precision)}
-                            {unit}
-                        </text>
+                    {#each objects as object (object.id)}
+                        {@const left = x(object.start)}
+                        {@const w = Math.max(1, x(object.end) - left)}
+                        <g
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Shape {object.name}"
+                            class={['outline-none', !drag?.active && 'cursor-grab']}
+                            onpointerdown={(event) => pressObject(event, object.id)}
+                            onclick={() => {
+                                if (!swallowClick) select(store.id, 'geometry', object.id);
+                            }}
+                            ondblclick={(event) => split(event, object.id)}
+                            onkeydown={(event) => {
+                                if (event.key === 'Delete' || event.key === 'Backspace') {
+                                    event.preventDefault();
+                                    removeObject(object.id);
+                                }
+                            }}>
+                            <title>
+                                {`${object.name} · ${object.material?.name ?? '?'} · ${formatNumber(object.start)} … ${formatNumber(object.end)} ${unit}\n${objectHint}`}
+                            </title>
+                            <rect
+                                x={left}
+                                y={band.top + 4}
+                                width={w}
+                                height={band.bottom - band.top - 8}
+                                rx="2"
+                                fill={showMap ? 'transparent' : cssColor(object.material, 0.8)}
+                                class={object.id === selected
+                                    ? 'stroke-accent'
+                                    : 'stroke-line-strong'}
+                                stroke-width={object.id === selected ? 2.5 : 1} />
+                            {#if w > object.name.length * 6.5 + 8 && !labelCovered(left + w / 2, object.name)}
+                                <text
+                                    x={left + w / 2}
+                                    y={(band.top + band.bottom) / 2 + 4}
+                                    text-anchor="middle"
+                                    class="fill-fg pointer-events-none text-[11px]">
+                                    {object.name}
+                                </text>
+                            {/if}
+                        </g>
                     {/each}
-                {/if}
 
-                {#each densities as density (density.id)}
-                    {@const chosen = density.id === selectedExcitation}
-                    {@const left = x(density.start)}
-                    <g
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Current density {density.name}"
-                        class="cursor-pointer outline-none"
-                        onclick={() => {
-                            if (!swallowClick) select(store.id, 'excitations', density.id);
-                        }}
-                        onkeydown={() => {}}>
-                        <title>
-                            {`${density.name} · current density from z = ${formatNumber(density.start)} to ${formatNumber(density.end)} ${unit}`}
-                        </title>
+                    {#each edges as edge (edge.z)}
+                        {@const ex = x(edge.z)}
                         <rect
-                            x={left}
-                            y={band.bottom - 6}
-                            width={Math.max(x(density.end) - left, 2)}
-                            height="6"
-                            class={chosen ? 'fill-warn' : 'fill-warn/50'}
-                            stroke="none" />
-                    </g>
-                {/each}
+                            role="separator"
+                            aria-orientation="vertical"
+                            aria-label="Edge at {formatNumber(edge.z)} {unit}"
+                            x={ex - 4}
+                            y={band.top + 4}
+                            width="8"
+                            height={band.bottom - band.top - 8}
+                            fill="transparent"
+                            class={[
+                                'peer',
+                                drag?.active
+                                    ? ''
+                                    : edge.locked
+                                      ? 'cursor-not-allowed'
+                                      : 'cursor-ew-resize'
+                            ]}
+                            onpointerdown={(event) => pressEdge(event, edge.moving)}>
+                            <title>
+                                {edge.locked ??
+                                    `${formatNumber(edge.z)} ${unit} · drag to move one side (Ctrl: snap, all ends here)`}
+                            </title>
+                        </rect>
+                    {/each}
 
-                {#each feeds as feed (feed.id)}
-                    {@const px = x(feed.z)}
-                    {@const chosen = feed.id === selectedExcitation}
-                    {@const cy = (band.top + band.bottom) / 2}
-                    {@const drawn = sheetGlyph(glyphKinds.get(`excitations-${feed.id}`))}
-                    <g
-                        role="button"
-                        tabindex="-1"
-                        aria-label="{feedLabels[feed.type]} {feed.name}"
-                        class="cursor-pointer outline-none"
-                        onclick={() => {
-                            if (!swallowClick) select(store.id, 'excitations', feed.id);
-                        }}
-                        onkeydown={() => {}}>
-                        <title>
-                            {`${feed.name} · ${feedNames[feed.type]} at z = ${formatNumber(feed.z)} ${unit}`}
-                        </title>
-                        <line
-                            x1={px}
-                            x2={px}
-                            y1={band.top}
-                            y2={band.bottom}
-                            class="stroke-transparent"
-                            stroke-width="8" />
-                        {#if drawn}
-                            {@render sheetWithGlyph(px, cy, drawn, chosen)}
-                        {:else}
+                    {#if mesh && view}
+                        {@const pixels = plotWidth / view.span}
+                        {#each [[mesh.nodes[0], mesh.extent[0]], [mesh.extent[1], mesh.nodes[mesh.nodes.length - 1]]] as [from, to], index (index)}
+                            {#if to > from}
+                                <rect
+                                    x={x(from)}
+                                    y={band.top}
+                                    width={x(to) - x(from)}
+                                    height={band.bottom - band.top}
+                                    class="fill-warn/10"
+                                    pointer-events="none" />
+                                <text
+                                    x={(x(from) + x(to)) / 2}
+                                    y={band.bottom - 4}
+                                    text-anchor="middle"
+                                    class="fill-warn pointer-events-none text-[10px]">
+                                    PML
+                                </text>
+                            {/if}
+                        {/each}
+                        <path
+                            d={drawnNodes(mesh.nodes, pixels)
+                                .map((z) => `M${x(z)} ${band.top}V${band.bottom}`)
+                                .join('')}
+                            class="stroke-fg/35"
+                            stroke-width="1"
+                            pointer-events="none" />
+                        {#each mesh.runs as run, index (index)}
+                            <rect
+                                x={x(run.start)}
+                                y={band.bottom + 2}
+                                width={Math.max(0.5, x(run.end) - x(run.start))}
+                                height="5"
+                                class={resolutionStyle[run.resolution]}>
+                                <title>{runTitle(run)}</title>
+                            </rect>
+                        {/each}
+                    {/if}
+
+                    {#if drag?.active}
+                        {#each [...new Set(drag.moving.map((end) => end.z + drag!.offset))] as z (z)}
+                            <line
+                                x1={x(z)}
+                                x2={x(z)}
+                                y1={band.top}
+                                y2={band.bottom}
+                                class="stroke-accent pointer-events-none"
+                                stroke-width="2" />
+                            <text
+                                x={x(z)}
+                                y={band.top - 4}
+                                text-anchor="middle"
+                                class="fill-accent pointer-events-none text-[10px] font-medium tabular-nums">
+                                {formatAt(z, precision)}
+                                {unit}
+                            </text>
+                        {/each}
+                    {/if}
+
+                    {#each densities as density (density.id)}
+                        {@const chosen = density.id === selectedExcitation}
+                        {@const left = x(density.start)}
+                        <g
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Current density {density.name}"
+                            class="cursor-pointer outline-none"
+                            onclick={() => {
+                                if (!swallowClick) select(store.id, 'excitations', density.id);
+                            }}
+                            onkeydown={() => {}}>
+                            <title>
+                                {`${density.name} · current density from z = ${formatNumber(density.start)} to ${formatNumber(density.end)} ${unit}`}
+                            </title>
+                            <rect
+                                x={left}
+                                y={band.bottom - 6}
+                                width={Math.max(x(density.end) - left, 2)}
+                                height="6"
+                                class={chosen ? 'fill-warn' : 'fill-warn/50'}
+                                stroke="none" />
+                        </g>
+                    {/each}
+
+                    {#each feeds as feed (feed.id)}
+                        {@const px = x(feed.z)}
+                        {@const chosen = feed.id === selectedExcitation}
+                        {@const cy = (band.top + band.bottom) / 2}
+                        {@const drawn = sheetGlyph(glyphKinds.get(`excitations-${feed.id}`))}
+                        <g
+                            role="button"
+                            tabindex="-1"
+                            aria-label="{feedLabels[feed.type]} {feed.name}"
+                            class="cursor-pointer outline-none"
+                            onclick={() => {
+                                if (!swallowClick) select(store.id, 'excitations', feed.id);
+                            }}
+                            onkeydown={() => {}}>
+                            <title>
+                                {`${feed.name} · ${feedNames[feed.type]} at z = ${formatNumber(feed.z)} ${unit}`}
+                            </title>
                             <line
                                 x1={px}
                                 x2={px}
                                 y1={band.top}
                                 y2={band.bottom}
-                                class="stroke-warn"
-                                stroke-width={chosen ? 3 : 2} />
+                                class="stroke-transparent"
+                                stroke-width="8" />
+                            {#if drawn}
+                                {@render sheetWithGlyph(px, cy, drawn, chosen)}
+                            {:else}
+                                <line
+                                    x1={px}
+                                    x2={px}
+                                    y1={band.top}
+                                    y2={band.bottom}
+                                    class="stroke-warn"
+                                    stroke-width={chosen ? 3 : 2} />
+                                <circle
+                                    cx={px}
+                                    {cy}
+                                    r="7"
+                                    class={chosen
+                                        ? 'fill-warn stroke-warn'
+                                        : 'fill-panel stroke-warn'}
+                                    stroke-width="1.5" />
+                                <!-- A field source's double wave. -->
+                                <path
+                                    d="M {px - 4} {cy - 2} q 2 -3 4 0 t 4 0 M {px - 4} {cy +
+                                        2} q 2 -3 4 0 t 4 0"
+                                    fill="none"
+                                    class={chosen ? 'stroke-panel' : 'stroke-warn'}
+                                    stroke-width="1.5" />
+                            {/if}
+                        </g>
+                    {/each}
+
+                    {#each sheets as sheet (sheet.id)}
+                        {@const px = x(sheet.z)}
+                        {@const chosen = sheet.id === selectedElement}
+                        <g
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Element {sheet.name}"
+                            class="cursor-pointer outline-none"
+                            onclick={() => {
+                                if (!swallowClick) select(store.id, 'elements', sheet.id);
+                            }}
+                            onkeydown={() => {}}>
+                            <title>
+                                {`${sheet.name} · lumped element at z = ${formatNumber(sheet.z)} ${unit}`}
+                            </title>
+                            <line
+                                x1={px}
+                                x2={px}
+                                y1={band.top}
+                                y2={band.bottom}
+                                class="stroke-transparent"
+                                stroke-width="8" />
+                            {@render sheetWithGlyph(
+                                px,
+                                (band.top + band.bottom) / 2,
+                                sheetGlyph(glyphKinds.get(`elements-${sheet.id}`)) ?? {
+                                    stroke: '',
+                                    fill: '',
+                                    color: null
+                                },
+                                chosen
+                            )}
+                        </g>
+                    {/each}
+
+                    {#each probes as probe (probe.id)}
+                        {@const px = x(probe.z)}
+                        <g
+                            role="button"
+                            tabindex="-1"
+                            aria-label="Probe {probe.name}"
+                            class={probeDrag?.active
+                                ? 'outline-none'
+                                : isLiteral(probe.expression)
+                                  ? 'cursor-ew-resize outline-none'
+                                  : 'cursor-not-allowed outline-none'}
+                            onpointerdown={(event) => pressProbe(event, probe.id)}
+                            onclick={() => {
+                                if (!swallowClick) select(store.id, 'outputs', probe.id);
+                            }}
+                            onkeydown={() => {}}>
+                            <title>
+                                {`${probe.name} · ${probe.field} at z = ${formatNumber(probe.z)} ${unit}\n${
+                                    isLiteral(probe.expression)
+                                        ? 'Drag to move (Ctrl: snap)'
+                                        : `Position is ${probe.expression}; change it in the Outputs editor`
+                                }`}
+                            </title>
+                            {#if probeDrag?.active && probeDrag.id === probe.id && !probeDrag.locked}
+                                <text
+                                    x={px}
+                                    y={band.top - 6}
+                                    text-anchor="middle"
+                                    class="fill-accent pointer-events-none text-[10px] font-medium tabular-nums">
+                                    {formatAt(probe.z, precision)}
+                                    {unit}
+                                </text>
+                            {/if}
+                            <line
+                                x1={px}
+                                x2={px}
+                                y1={band.top}
+                                y2={band.bottom}
+                                class={probe.id === selectedOutput ? 'stroke-accent' : 'stroke-fg'}
+                                stroke-width={probe.id === selectedOutput ? 2 : 1}
+                                stroke-dasharray="2 2" />
                             <circle
                                 cx={px}
-                                {cy}
-                                r="7"
-                                class={chosen ? 'fill-warn stroke-warn' : 'fill-panel stroke-warn'}
-                                stroke-width="1.5" />
-                            <!-- A field source's double wave. -->
+                                cy={band.top}
+                                r={probe.id === selectedOutput ? 4.5 : 3.5}
+                                class={probe.id === selectedOutput ? 'fill-accent' : 'fill-fg'} />
+                            <!-- A wider target than the thin line. -->
+                            <rect
+                                x={px - 5}
+                                y={band.top}
+                                width="10"
+                                height={band.bottom - band.top}
+                                fill="transparent" />
+                        </g>
+                    {/each}
+
+                    {#each sources as source (source.id)}
+                        {@const sx = x(source.z) + source.inward * 4}
+                        {@const sy = band.top + 14 + source.slot * 16}
+                        {@const chosen = source.id === selectedExcitation}
+                        <g
+                            role="button"
+                            tabindex="-1"
+                            aria-label="{source.port ? 'Port' : 'Plane wave'} {source.name}"
+                            class="cursor-pointer outline-none"
+                            onclick={() => {
+                                if (!swallowClick) select(store.id, 'excitations', source.id);
+                            }}
+                            onkeydown={() => {}}>
+                            <title>{`${source.port ? 'Port' : 'Plane wave'} ${source.name}`}</title>
                             <path
-                                d="M {px - 4} {cy - 2} q 2 -3 4 0 t 4 0 M {px - 4} {cy +
-                                    2} q 2 -3 4 0 t 4 0"
-                                fill="none"
-                                class={chosen ? 'stroke-panel' : 'stroke-warn'}
-                                stroke-width="1.5" />
-                        {/if}
-                    </g>
-                {/each}
-
-                {#each sheets as sheet (sheet.id)}
-                    {@const px = x(sheet.z)}
-                    {@const chosen = sheet.id === selectedElement}
-                    <g
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Element {sheet.name}"
-                        class="cursor-pointer outline-none"
-                        onclick={() => {
-                            if (!swallowClick) select(store.id, 'elements', sheet.id);
-                        }}
-                        onkeydown={() => {}}>
-                        <title>
-                            {`${sheet.name} · lumped element at z = ${formatNumber(sheet.z)} ${unit}`}
-                        </title>
-                        <line
-                            x1={px}
-                            x2={px}
-                            y1={band.top}
-                            y2={band.bottom}
-                            class="stroke-transparent"
-                            stroke-width="8" />
-                        {@render sheetWithGlyph(
-                            px,
-                            (band.top + band.bottom) / 2,
-                            sheetGlyph(glyphKinds.get(`elements-${sheet.id}`)) ?? {
-                                stroke: '',
-                                fill: '',
-                                color: null
-                            },
-                            chosen
-                        )}
-                    </g>
-                {/each}
-
-                {#each probes as probe (probe.id)}
-                    {@const px = x(probe.z)}
-                    <g
-                        role="button"
-                        tabindex="-1"
-                        aria-label="Probe {probe.name}"
-                        class={probeDrag?.active
-                            ? 'outline-none'
-                            : isLiteral(probe.expression)
-                              ? 'cursor-ew-resize outline-none'
-                              : 'cursor-not-allowed outline-none'}
-                        onpointerdown={(event) => pressProbe(event, probe.id)}
-                        onclick={() => {
-                            if (!swallowClick) select(store.id, 'outputs', probe.id);
-                        }}
-                        onkeydown={() => {}}>
-                        <title>
-                            {`${probe.name} · ${probe.field} at z = ${formatNumber(probe.z)} ${unit}\n${
-                                isLiteral(probe.expression)
-                                    ? 'Drag to move (Ctrl: snap)'
-                                    : `Position is ${probe.expression}; change it in the Outputs editor`
-                            }`}
-                        </title>
-                        {#if probeDrag?.active && probeDrag.id === probe.id && !probeDrag.locked}
+                                d="M {sx} {sy - 6} L {sx + source.inward * 10} {sy} L {sx} {sy +
+                                    6} Z"
+                                class={[
+                                    source.port ? 'fill-warn' : 'fill-ok',
+                                    chosen ? 'stroke-accent' : 'stroke-canvas'
+                                ]}
+                                stroke-width={chosen ? 2 : 1} />
                             <text
-                                x={px}
-                                y={band.top - 6}
-                                text-anchor="middle"
-                                class="fill-accent pointer-events-none text-[10px] font-medium tabular-nums">
-                                {formatAt(probe.z, precision)}
-                                {unit}
+                                x={sx + source.inward * 13}
+                                y={sy + 4}
+                                text-anchor={source.inward > 0 ? 'start' : 'end'}
+                                class="fill-fg text-[10px] font-medium">
+                                {source.name}
                             </text>
-                        {/if}
+                        </g>
+                    {/each}
+
+                    {#each faces as face (face.anchor)}
+                        {@const mark = marks[face.boundary]}
                         <line
-                            x1={px}
-                            x2={px}
-                            y1={band.top}
-                            y2={band.bottom}
-                            class={probe.id === selectedOutput ? 'stroke-accent' : 'stroke-fg'}
-                            stroke-width={probe.id === selectedOutput ? 2 : 1}
-                            stroke-dasharray="2 2" />
-                        <circle
-                            cx={px}
-                            cy={band.top}
-                            r={probe.id === selectedOutput ? 4.5 : 3.5}
-                            class={probe.id === selectedOutput ? 'fill-accent' : 'fill-fg'} />
-                        <!-- A wider target than the thin line. -->
-                        <rect
-                            x={px - 5}
-                            y={band.top}
-                            width="10"
-                            height={band.bottom - band.top}
-                            fill="transparent" />
-                    </g>
-                {/each}
-
-                {#each sources as source (source.id)}
-                    {@const sx = x(source.z) + source.inward * 4}
-                    {@const sy = band.top + 14 + source.slot * 16}
-                    {@const chosen = source.id === selectedExcitation}
-                    <g
-                        role="button"
-                        tabindex="-1"
-                        aria-label="{source.port ? 'Port' : 'Plane wave'} {source.name}"
-                        class="cursor-pointer outline-none"
-                        onclick={() => {
-                            if (!swallowClick) select(store.id, 'excitations', source.id);
-                        }}
-                        onkeydown={() => {}}>
-                        <title>{`${source.port ? 'Port' : 'Plane wave'} ${source.name}`}</title>
-                        <path
-                            d="M {sx} {sy - 6} L {sx + source.inward * 10} {sy} L {sx} {sy + 6} Z"
-                            class={[
-                                source.port ? 'fill-warn' : 'fill-ok',
-                                chosen ? 'stroke-accent' : 'stroke-canvas'
-                            ]}
-                            stroke-width={chosen ? 2 : 1} />
+                            x1={x(face.z)}
+                            x2={x(face.z)}
+                            y1={band.top - 6}
+                            y2={band.bottom + 6}
+                            class={mark.style}
+                            stroke-width="1.5" />
                         <text
-                            x={sx + source.inward * 13}
-                            y={sy + 4}
-                            text-anchor={source.inward > 0 ? 'start' : 'end'}
-                            class="fill-fg text-[10px] font-medium">
-                            {source.name}
+                            x={x(face.z) + (face.anchor === 'start' ? 3 : -3)}
+                            y={band.top - 6}
+                            text-anchor={face.anchor}
+                            class="fill-muted text-[10px]">
+                            {mark.label}
                         </text>
-                    </g>
-                {/each}
+                    {/each}
+                </g>
 
-                {#each faces as face (face.anchor)}
-                    {@const mark = marks[face.boundary]}
+                <line
+                    x1={margin.left}
+                    x2={width - margin.right}
+                    y1={band.bottom + 10}
+                    y2={band.bottom + 10}
+                    class="stroke-line-strong" />
+                {#each axis as tick, index (tick)}
                     <line
-                        x1={x(face.z)}
-                        x2={x(face.z)}
-                        y1={band.top - 6}
-                        y2={band.bottom + 6}
-                        class={mark.style}
-                        stroke-width="1.5" />
+                        x1={x(tick)}
+                        x2={x(tick)}
+                        y1={band.bottom + 10}
+                        y2={band.bottom + 14}
+                        class="stroke-line-strong" />
                     <text
-                        x={x(face.z) + (face.anchor === 'start' ? 3 : -3)}
-                        y={band.top - 6}
-                        text-anchor={face.anchor}
-                        class="fill-muted text-[10px]">
-                        {mark.label}
+                        x={x(tick)}
+                        y={band.bottom + 26}
+                        text-anchor="middle"
+                        class="fill-muted text-[10px] tabular-nums">
+                        {formatNumber(tick)}{index === axis.length - 1 ? ` ${unit}` : ''}
                     </text>
                 {/each}
-            </g>
-
-            <line
-                x1={margin.left}
-                x2={width - margin.right}
-                y1={band.bottom + 10}
-                y2={band.bottom + 10}
-                class="stroke-line-strong" />
-            {#each axis as tick, index (tick)}
-                <line
-                    x1={x(tick)}
-                    x2={x(tick)}
-                    y1={band.bottom + 10}
-                    y2={band.bottom + 14}
-                    class="stroke-line-strong" />
-                <text
-                    x={x(tick)}
-                    y={band.bottom + 26}
-                    text-anchor="middle"
-                    class="fill-muted text-[10px] tabular-nums">
-                    {formatNumber(tick)}{index === axis.length - 1 ? ` ${unit}` : ''}
-                </text>
-            {/each}
-        </svg>
-    {/if}
-
-    {#if mapTimes}
-        {@const times = mapTimes}
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pb-2">
-            <Playback
-                times={times.map((time) => time / timeUnit)}
-                unit={timeUnits[details.units.time]}
-                bind:index={frame} />
-            <div
-                class="text-muted flex items-center gap-1 text-xs"
-                role="group"
-                aria-label="Preview span">
-                <span>Preview from</span>
-                <input
-                    class="control h-7 w-20 tabular-nums"
-                    type="number"
-                    aria-label="Preview start"
-                    value={formatNumber(times[0] / timeUnit)}
-                    onchange={(event) => setSpan('start', event.currentTarget.value)} />
-                <span>to</span>
-                <input
-                    class="control h-7 w-20 tabular-nums"
-                    type="number"
-                    aria-label="Preview end"
-                    value={formatNumber(times[times.length - 1] / timeUnit)}
-                    onchange={(event) => setSpan('end', event.currentTarget.value)} />
-                <span>{timeUnits[details.units.time]}</span>
-            </div>
-        </div>
-    {/if}
-
-    <div class="absolute top-1 right-1.5 flex flex-col gap-1">
-        <button
-            type="button"
-            class="btn btn-ghost btn-sm size-6 px-0"
-            title="Reset the view to the whole domain (scroll to zoom; Shift+scroll, middle-drag or drag the axis to pan)"
-            aria-label="Reset view"
-            disabled={!extent}
-            onclick={resetView}>
-            <Icon icon={scan} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class={['btn btn-ghost btn-sm size-6 px-0', ui.sampledColors && 'text-accent']}
-            title={ui.sampledColors
-                ? 'Drawing parametrized preview colors as the model samples them; click for one color per material'
-                : 'Drawing one color per material; click to draw parametrized preview colors as sampled'}
-            aria-label="Sampled preview colors"
-            aria-pressed={ui.sampledColors}
-            onclick={() => (ui.sampledColors = !ui.sampledColors)}>
-            <Icon icon={palette} class="size-3.5" />
-        </button>
-        {#if section === 'geometry'}
-            <button
-                type="button"
-                class={['btn btn-ghost btn-sm size-6 px-0', meshes.setting.show && 'text-accent']}
-                title={!details.setups.length
-                    ? 'Add a setup to see the mesh its mesher makes'
-                    : meshes.setting.show
-                      ? 'Hide the mesh'
-                      : 'Show the mesh a setup’s mesher makes of the model'}
-                aria-label="Mesh"
-                aria-pressed={meshes.setting.show}
-                disabled={!details.setups.length}
-                onclick={meshes.toggle}>
-                <Icon icon={gridLines} class="size-3.5" />
-            </button>
+            </svg>
         {/if}
-        <button
-            type="button"
-            class="btn btn-ghost btn-sm size-6 px-0"
-            title="Add a shape after the last one"
-            aria-label="Add a shape"
-            onclick={addObject}>
-            <Icon icon={plus} class="size-3.5" />
-        </button>
-        {#if selectedObject}
+
+        {#if mapTimes}
+            {@const times = mapTimes}
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pb-2">
+                <Playback
+                    times={times.map((time) => time / timeUnit)}
+                    unit={timeUnits[details.units.time]}
+                    bind:index={frame} />
+                <div
+                    class="text-muted flex items-center gap-1 text-xs"
+                    role="group"
+                    aria-label="Preview span">
+                    <span>Preview from</span>
+                    <input
+                        class="control h-7 w-20 tabular-nums"
+                        type="number"
+                        aria-label="Preview start"
+                        value={formatNumber(times[0] / timeUnit)}
+                        onchange={(event) => setSpan('start', event.currentTarget.value)} />
+                    <span>to</span>
+                    <input
+                        class="control h-7 w-20 tabular-nums"
+                        type="number"
+                        aria-label="Preview end"
+                        value={formatNumber(times[times.length - 1] / timeUnit)}
+                        onchange={(event) => setSpan('end', event.currentTarget.value)} />
+                    <span>{timeUnits[details.units.time]}</span>
+                </div>
+            </div>
+        {/if}
+
+        <div class="absolute top-1 right-1.5 flex flex-col gap-1">
             <button
                 type="button"
-                class="btn btn-ghost btn-sm text-danger size-6 px-0"
-                title="Delete ‘{selectedObject.name}’"
-                aria-label="Delete ‘{selectedObject.name}’"
-                onclick={() => removeObject(selectedObject.id)}>
-                <Icon icon={trash} class="size-3.5" />
+                class="btn btn-ghost btn-sm size-6 px-0"
+                title="Reset the view to the whole domain (scroll to zoom; Shift+scroll, middle-drag or drag the axis to pan)"
+                aria-label="Reset view"
+                disabled={!extent}
+                onclick={resetView}>
+                <Icon icon={scan} class="size-3.5" />
+            </button>
+            <button
+                type="button"
+                class={['btn btn-ghost btn-sm size-6 px-0', ui.sampledColors && 'text-accent']}
+                title={ui.sampledColors
+                    ? 'Drawing parametrized preview colors as the model samples them; click for one color per material'
+                    : 'Drawing one color per material; click to draw parametrized preview colors as sampled'}
+                aria-label="Sampled preview colors"
+                aria-pressed={ui.sampledColors}
+                onclick={() => (ui.sampledColors = !ui.sampledColors)}>
+                <Icon icon={palette} class="size-3.5" />
+            </button>
+            {#if section === 'geometry'}
+                <button
+                    type="button"
+                    class={[
+                        'btn btn-ghost btn-sm size-6 px-0',
+                        meshes.setting.show && 'text-accent'
+                    ]}
+                    title={!details.setups.length
+                        ? 'Add a setup to see the mesh its mesher makes'
+                        : meshes.setting.show
+                          ? 'Hide the mesh'
+                          : 'Show the mesh a setup’s mesher makes of the model'}
+                    aria-label="Mesh"
+                    aria-pressed={meshes.setting.show}
+                    disabled={!details.setups.length}
+                    onclick={meshes.toggle}>
+                    <Icon icon={gridLines} class="size-3.5" />
+                </button>
+            {/if}
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm size-6 px-0"
+                title="Add a shape after the last one"
+                aria-label="Add a shape"
+                onclick={addObject}>
+                <Icon icon={plus} class="size-3.5" />
+            </button>
+            {#if selectedObject}
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm text-danger size-6 px-0"
+                    title="Delete ‘{selectedObject.name}’"
+                    aria-label="Delete ‘{selectedObject.name}’"
+                    onclick={() => removeObject(selectedObject.id)}>
+                    <Icon icon={trash} class="size-3.5" />
+                </button>
+            {/if}
+        </div>
+
+        {#if error}
+            <button
+                type="button"
+                class="bg-panel border-line text-danger absolute bottom-1 left-1/2 -translate-x-1/2 rounded-md border px-2 py-0.5 text-xs shadow"
+                title="Dismiss"
+                onclick={() => (error = null)}>
+                {error}
             </button>
         {/if}
     </div>
-
     {#if meshes.setting.show && meshes.setupId != null && view && extent}
         <MeshPicker
             {store}
@@ -1470,15 +1498,5 @@
             summary={mesh
                 ? `${mesh.cells} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
                 : null} />
-    {/if}
-
-    {#if error}
-        <button
-            type="button"
-            class="bg-panel border-line text-danger absolute bottom-1 left-1/2 -translate-x-1/2 rounded-md border px-2 py-0.5 text-xs shadow"
-            title="Dismiss"
-            onclick={() => (error = null)}>
-            {error}
-        </button>
     {/if}
 </div>

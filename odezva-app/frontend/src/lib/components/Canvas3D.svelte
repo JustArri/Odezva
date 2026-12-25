@@ -1418,164 +1418,219 @@
     }
 </script>
 
-<div
-    class="bg-inset relative min-h-0 flex-1 overflow-hidden select-none"
-    bind:clientWidth={width}
-    bind:clientHeight={height}>
+<!-- The view, with its mesh's status in a bar under it. -->
+<div class="flex min-h-0 flex-1 flex-col">
     <div
-        bind:this={host}
-        class="absolute inset-0"
-        role="presentation"
-        onpointerdown={press}
-        onpointermove={moveDuringPress}
-        onpointerup={pick}>
-    </div>
-
-    {#if choices}
-        {@const at = choices}
+        class="bg-inset relative min-h-0 flex-1 overflow-hidden select-none"
+        bind:clientWidth={width}
+        bind:clientHeight={height}>
         <div
-            class="bg-panel border-line absolute z-20 grid min-w-40 rounded-md border py-1 text-xs shadow-lg"
-            style:left="{at.x + 6}px"
-            style:top="{at.y + 6}px"
-            role="menu"
-            aria-label="Pick what lies under the pointer">
-            <span class="text-muted px-2.5 py-1">
-                Under the pointer, nearest first, with what holds them
-            </span>
-            {#each at.nodes as node (node.id)}
-                {@const info = details.geometry.find((entry) => entry.id === node.id)}
-                <button
-                    type="button"
-                    role="menuitem"
-                    class="hover:bg-hover flex items-center gap-2 px-2.5 py-1 text-left"
-                    onclick={() => {
-                        choose(node);
-                        choices = null;
-                    }}>
-                    <span class={['truncate', node.parent && 'text-muted pl-2']}>
-                        {node.parent ? 'in ' : ''}{info?.name ?? `node ${node.id}`}
-                    </span>
-                    <span class="text-muted ml-auto">
-                        {info ? kindLabel(info.kind, details.domain.dimension).toLowerCase() : ''}
-                    </span>
-                </button>
-            {/each}
+            bind:this={host}
+            class="absolute inset-0"
+            role="presentation"
+            onpointerdown={press}
+            onpointermove={moveDuringPress}
+            onpointerup={pick}>
         </div>
-    {/if}
 
-    {#if !extent}
-        <p class="text-muted pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs">
-            {!details.geometry.length
-                ? 'No solids yet: add one to see the domain.'
-                : details.geometry.some((node) => isBoard(node) && boardLoading(details, node))
-                  ? 'Drawing the board…'
-                  : 'A solid has a field without a value yet.'}
-        </p>
-    {/if}
-
-    <div
-        class="text-faint pointer-events-none absolute bottom-2 left-2 flex flex-col gap-0.5 text-[10px]">
-        {#if walls.length}
-            <span class="flex gap-2">
-                {#each walls as wall (wall)}
-                    <span class="flex items-center gap-1">
-                        <span
-                            class="inline-block size-2 rounded-sm"
-                            style="background: #{wallColors[wall]?.toString(16).padStart(6, '0')}">
+        {#if choices}
+            {@const at = choices}
+            <div
+                class="bg-panel border-line absolute z-20 grid min-w-40 rounded-md border py-1 text-xs shadow-lg"
+                style:left="{at.x + 6}px"
+                style:top="{at.y + 6}px"
+                role="menu"
+                aria-label="Pick what lies under the pointer">
+                <span class="text-muted px-2.5 py-1">
+                    Under the pointer, nearest first, with what holds them
+                </span>
+                {#each at.nodes as node (node.id)}
+                    {@const info = details.geometry.find((entry) => entry.id === node.id)}
+                    <button
+                        type="button"
+                        role="menuitem"
+                        class="hover:bg-hover flex items-center gap-2 px-2.5 py-1 text-left"
+                        onclick={() => {
+                            choose(node);
+                            choices = null;
+                        }}>
+                        <span class={['truncate', node.parent && 'text-muted pl-2']}>
+                            {node.parent ? 'in ' : ''}{info?.name ?? `node ${node.id}`}
                         </span>
-                        {wall}
-                    </span>
+                        <span class="text-muted ml-auto">
+                            {info
+                                ? kindLabel(info.kind, details.domain.dimension).toLowerCase()
+                                : ''}
+                        </span>
+                    </button>
                 {/each}
-            </span>
+            </div>
         {/if}
-        <span>{unit} · drag turns, right-drag pans, wheel zooms, F turns about the selection</span>
-    </div>
 
-    <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
-        <button
-            type="button"
-            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
-            title="Fit the domain in the view"
-            aria-label="Fit the view"
-            onclick={fit}>
-            <Icon icon={scan} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
-            title="Turn the view about the selection (F)"
-            aria-label="Focus on the selection"
-            disabled={section !== 'geometry' || selectedNode == null}
-            onclick={focus}>
-            <Icon icon={locate} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', orthographic && 'text-accent']}
-            title="Orthographic projection: {orthographic ? 'on' : 'off, perspective'}"
-            aria-label="Orthographic projection"
-            aria-pressed={orthographic}
-            onclick={() => project(!orthographic)}>
-            <Icon icon={boxIcon} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', showAxes && 'text-accent']}
-            title="Axes at the domain's corner: {showAxes ? 'shown' : 'hidden'}"
-            aria-label="Axes"
-            aria-pressed={showAxes}
-            onclick={() => setViewSwitch(store.id, 'axes', !showAxes)}>
-            <Icon icon={axisIcon} class="size-3.5" />
-        </button>
-        <button
-            type="button"
-            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', seeThrough && 'text-accent']}
-            title="See through solids: {seeThrough ? 'on' : 'off'}"
-            aria-label="See through solids"
-            aria-pressed={seeThrough}
-            onclick={() => setViewSwitch(store.id, 'seeThrough', !seeThrough)}>
-            <Icon icon={eye} class="size-3.5" />
-        </button>
-        {#if section === 'geometry' && details.geometry.some(isDrawnBoard)}
+        {#if !extent}
+            <p
+                class="text-muted pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs">
+                {!details.geometry.length
+                    ? 'No solids yet: add one to see the domain.'
+                    : details.geometry.some((node) => isBoard(node) && boardLoading(details, node))
+                      ? 'Drawing the board…'
+                      : 'A solid has a field without a value yet.'}
+            </p>
+        {/if}
+
+        <div
+            class="text-faint pointer-events-none absolute bottom-2 left-2 flex flex-col gap-0.5 text-[10px]">
+            {#if walls.length}
+                <span class="flex gap-2">
+                    {#each walls as wall (wall)}
+                        <span class="flex items-center gap-1">
+                            <span
+                                class="inline-block size-2 rounded-sm"
+                                style="background: #{wallColors[wall]
+                                    ?.toString(16)
+                                    .padStart(6, '0')}">
+                            </span>
+                            {wall}
+                        </span>
+                    {/each}
+                </span>
+            {/if}
+            <span>
+                {unit} · drag turns, right-drag pans, wheel zooms, F turns about the selection
+            </span>
+        </div>
+
+        <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
             <button
                 type="button"
                 class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
-                title="Draw on the board, in its 2D layout"
-                aria-label="Layout view"
-                onclick={() => setViewSwitch(store.id, 'layout', true)}>
-                <Icon icon={layoutIcon} class="size-3.5" />
+                title="Fit the domain in the view"
+                aria-label="Fit the view"
+                onclick={fit}>
+                <Icon icon={scan} class="size-3.5" />
             </button>
-        {/if}
-        {#if section === 'geometry'}
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+                title="Turn the view about the selection (F)"
+                aria-label="Focus on the selection"
+                disabled={section !== 'geometry' || selectedNode == null}
+                onclick={focus}>
+                <Icon icon={locate} class="size-3.5" />
+            </button>
             <button
                 type="button"
                 class={[
                     'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
-                    meshes.setting.show && 'text-accent'
+                    orthographic && 'text-accent'
                 ]}
-                title={!details.setups.length
-                    ? 'Add a setup to see the mesh its mesher makes'
-                    : meshes.setting.show
-                      ? 'Hide the mesh'
-                      : 'Show the mesh a setup’s mesher makes of the model, on a plane: amber marks coarse cells along the edges, red poor ones'}
-                aria-label="Mesh"
-                aria-pressed={meshes.setting.show}
-                disabled={!details.setups.length}
-                onclick={meshes.toggle}>
-                <Icon icon={gridLinesIcon} class="size-3.5" />
+                title="Orthographic projection: {orthographic ? 'on' : 'off, perspective'}"
+                aria-label="Orthographic projection"
+                aria-pressed={orthographic}
+                onclick={() => project(!orthographic)}>
+                <Icon icon={boxIcon} class="size-3.5" />
             </button>
+            <button
+                type="button"
+                class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', showAxes && 'text-accent']}
+                title="Axes at the domain's corner: {showAxes ? 'shown' : 'hidden'}"
+                aria-label="Axes"
+                aria-pressed={showAxes}
+                onclick={() => setViewSwitch(store.id, 'axes', !showAxes)}>
+                <Icon icon={axisIcon} class="size-3.5" />
+            </button>
+            <button
+                type="button"
+                class={[
+                    'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                    seeThrough && 'text-accent'
+                ]}
+                title="See through solids: {seeThrough ? 'on' : 'off'}"
+                aria-label="See through solids"
+                aria-pressed={seeThrough}
+                onclick={() => setViewSwitch(store.id, 'seeThrough', !seeThrough)}>
+                <Icon icon={eye} class="size-3.5" />
+            </button>
+            {#if section === 'geometry' && details.geometry.some(isDrawnBoard)}
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+                    title="Draw on the board, in its 2D layout"
+                    aria-label="Layout view"
+                    onclick={() => setViewSwitch(store.id, 'layout', true)}>
+                    <Icon icon={layoutIcon} class="size-3.5" />
+                </button>
+            {/if}
+            {#if section === 'geometry'}
+                <button
+                    type="button"
+                    class={[
+                        'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                        meshes.setting.show && 'text-accent'
+                    ]}
+                    title={!details.setups.length
+                        ? 'Add a setup to see the mesh its mesher makes'
+                        : meshes.setting.show
+                          ? 'Hide the mesh'
+                          : 'Show the mesh a setup’s mesher makes of the model, on a plane: amber marks coarse cells along the edges, red poor ones'}
+                    aria-label="Mesh"
+                    aria-pressed={meshes.setting.show}
+                    disabled={!details.setups.length}
+                    onclick={meshes.toggle}>
+                    <Icon icon={gridLinesIcon} class="size-3.5" />
+                </button>
+            {/if}
+        </div>
+
+        <ViewCube
+            {turn}
+            {orthographic}
+            onlook={(direction) => look(new THREE.Vector3(...direction))}
+            ondrag={(dx, dy) => {
+                placed = true;
+                view?.orbit(dx, dy);
+            }} />
+
+        {#if meshes.setting.show && meshes.setupId != null}
+            {#if mesh}
+                <div
+                    class="text-muted bg-panel/80 absolute top-1.5 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-md px-2 py-0.5 text-[11px]"
+                    role="group"
+                    aria-label="Mesh plane">
+                    {#each AXES as axis (axis)}
+                        <button
+                            type="button"
+                            class={[
+                                'rounded px-1.5',
+                                meshNormal === axis
+                                    ? 'bg-accent-soft text-accent'
+                                    : 'hover:bg-hover'
+                            ]}
+                            aria-pressed={meshNormal === axis}
+                            onclick={() => {
+                                meshNormal = axis;
+                                meshIndex = null;
+                            }}>
+                            {planeNames[axis]}
+                        </button>
+                    {/each}
+                    <input
+                        type="range"
+                        class="w-40"
+                        min="0"
+                        max={Math.max(meshLines.length - 1, 0)}
+                        value={planeIndex}
+                        aria-label="Mesh plane position"
+                        oninput={(event) => (meshIndex = event.currentTarget.valueAsNumber)} />
+                    <span
+                        class="whitespace-nowrap tabular-nums"
+                        style:min-width="{planeLabelWidth}ch">
+                        {planeLabel(planeIndex)}
+                    </span>
+                </div>
+            {/if}
         {/if}
     </div>
-
-    <ViewCube
-        {turn}
-        {orthographic}
-        onlook={(direction) => look(new THREE.Vector3(...direction))}
-        ondrag={(dx, dy) => {
-            placed = true;
-            view?.orbit(dx, dy);
-        }} />
-
     {#if meshes.setting.show && meshes.setupId != null}
         <MeshPicker
             {store}
@@ -1583,39 +1638,6 @@
             summary={mesh
                 ? `${mesh.cells.join(' × ')} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
                 : null} />
-        {#if mesh}
-            <div
-                class="text-muted bg-panel/80 absolute top-6 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-md px-2 py-0.5 text-[11px]"
-                role="group"
-                aria-label="Mesh plane">
-                {#each AXES as axis (axis)}
-                    <button
-                        type="button"
-                        class={[
-                            'rounded px-1.5',
-                            meshNormal === axis ? 'bg-accent-soft text-accent' : 'hover:bg-hover'
-                        ]}
-                        aria-pressed={meshNormal === axis}
-                        onclick={() => {
-                            meshNormal = axis;
-                            meshIndex = null;
-                        }}>
-                        {planeNames[axis]}
-                    </button>
-                {/each}
-                <input
-                    type="range"
-                    class="w-40"
-                    min="0"
-                    max={Math.max(meshLines.length - 1, 0)}
-                    value={planeIndex}
-                    aria-label="Mesh plane position"
-                    oninput={(event) => (meshIndex = event.currentTarget.valueAsNumber)} />
-                <span class="whitespace-nowrap tabular-nums" style:min-width="{planeLabelWidth}ch">
-                    {planeLabel(planeIndex)}
-                </span>
-            </div>
-        {/if}
     {/if}
 </div>
 
