@@ -335,6 +335,11 @@ pub enum NodeKind<F> {
         source: Option<String>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         outline: Option<Shape<F>>,
+        /// A drawn board's least gap between copper of two nets, 0.2 mm
+        /// when absent; closer copper is a warning, touching copper a
+        /// short.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        clearance: Option<F>,
     },
     /// A board's layer, named as KiCad names it: a copper layer's copper,
     /// as sheets of `material`, holding its nets; or a dielectric layer,
@@ -563,13 +568,18 @@ impl<F> FieldSet<F> for NodeKind<F> {
             | NodeKind::BoardParts
             | NodeKind::BoardPart { footprint: None } => Vec::new(),
             NodeKind::Board {
-                outline: Some(outline),
-                ..
-            } => outline
-                .fields()
-                .into_iter()
-                .map(|(path, spec, value)| (format!("outline.{path}"), spec, value))
-                .collect(),
+                outline, clearance, ..
+            } => {
+                let mut fields: Vec<_> = outline
+                    .iter()
+                    .flat_map(|outline| outline.fields())
+                    .map(|(path, spec, value)| (format!("outline.{path}"), spec, value))
+                    .collect();
+                if let Some(clearance) = clearance {
+                    fields.push(("clearance".to_owned(), &CLEARANCE, clearance));
+                }
+                fields
+            }
             NodeKind::BoardPart {
                 footprint: Some(footprint),
             } => {
@@ -879,9 +889,14 @@ impl<F> FieldSet<F> for NodeKind<F> {
                     straight,
                 }
             }
-            NodeKind::Board { source, outline } => NodeKind::Board {
+            NodeKind::Board {
+                source,
+                outline,
+                clearance,
+            } => NodeKind::Board {
                 source,
                 outline: outline.map(|outline| outline.map(f)),
+                clearance: clearance.map(|v| f(&CLEARANCE, v)),
             },
             NodeKind::BoardLayer {
                 material,
@@ -2537,7 +2552,7 @@ impl Nodes {
             (
                 patch.clearance.is_some(),
                 "clearance",
-                &["zone", "via_fence"],
+                &["board", "zone", "via_fence"],
             ),
             (patch.connect.is_some(), "connect", &["zone"]),
             (patch.spoke_width.is_some(), "spoke_width", &["zone"]),
@@ -2839,7 +2854,12 @@ impl Nodes {
                         *copper = new;
                     }
                 }
-                NodeKind::Board { outline, .. } => {
+                NodeKind::Board {
+                    outline, clearance, ..
+                } => {
+                    if let Some(new) = patch.clearance.clone() {
+                        *clearance = new;
+                    }
                     if let Some(Some(new)) = patch.outline.clone() {
                         *outline = Some(new);
                     }

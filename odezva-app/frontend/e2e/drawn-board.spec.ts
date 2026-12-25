@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { details, newProject, open, row } from './api';
+import { call, details, newProject, open, row } from './api';
 
 // A board drawn in the app: "Draw a board" makes a 20 × 10 mm outline with
 // F.Cu, a core and B.Cu, and empty vias and parts.
@@ -122,4 +122,54 @@ test('Export to KiCad downloads a footprint and a symbol', async ({ page, reques
     page.on('download', (download) => downloads.push(download.suggestedFilename()));
     await page.getByRole('button', { name: 'Export to KiCad' }).click();
     await expect.poll(() => downloads.sort()).toEqual(['board_1.kicad_mod', 'board_1.kicad_sym']);
+});
+
+test('a gap under the clearance shows as a cross that follows the clearance', async ({
+    page,
+    request
+}) => {
+    const project = await newProject(request, 'Clearance');
+    const pt = (x: string, y: string) => ({ x, y });
+    const trace = (name: string, y: string, width: string) => ({
+        kind: 'copper',
+        name,
+        shape: { type: 'path', width, ends: 'flat', points: [pt('2', y), pt('18', y)] }
+    });
+    // A spans y 4.5 to 5.5; B, 0.1 mm above it.
+    await call(request, 'POST', `/projects/${project}/geometry`, {
+        kind: 'board',
+        name: 'b',
+        clearance: '0.05',
+        outline: { type: 'box', min: pt('0', '0'), max: pt('20', '10') },
+        children: [
+            {
+                kind: 'board_layer',
+                name: 'F.Cu',
+                material: 1,
+                copper: true,
+                children: [
+                    { kind: 'board_net', name: 'A', net: 'A', children: [trace('a', '5', '1')] },
+                    {
+                        kind: 'board_net',
+                        name: 'B',
+                        net: 'B',
+                        children: [trace('b', '5.85', '0.5')]
+                    }
+                ]
+            },
+            { kind: 'board_layer', name: 'core', material: 0, thickness: '0.5' },
+            { kind: 'board_layer', name: 'B.Cu', material: 1, copper: true }
+        ]
+    });
+    await open(page, project);
+    await openLayout(page);
+    const layout = page.getByRole('application', { name: 'Layout of the board' });
+    const cross = layout.locator('g > title', { hasText: "under the board's clearance" });
+    await expect(layout.locator('polygon').first()).toBeVisible();
+    await expect(cross).toHaveCount(0);
+
+    await row(page, 'b').click();
+    await page.getByRole('button', { name: 'Use 0.2 mm' }).click();
+    await expect(cross).toHaveCount(1);
+    await expect(cross).toHaveText(/is 0\.1 mm from .* of net B on F\.Cu/);
 });

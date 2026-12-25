@@ -511,3 +511,23 @@ Phase 5, the KiCad export:
   over nearby geometry in the mesh, and a custom pad's anchor inside
   its primitives no longer imports as a speck that made the imported
   board's cells 10 µm.
+
+The short and clearance check, after phase 5:
+
+- **Warnings, not issues**: a short in a model may be meant (a ground
+  split joined on purpose, a test of what a short does), and the run
+  shows what it does. The model's `warnings` already held what runs but
+  may mislead, so no severity was added to issues.
+- **One clearance per board**, 0.2 mm by default, KiCad's default net
+  class. Net classes, and clearances per net pair, wait for a use.
+- **Zones and fences are judged by shorts only.** Each keeps its own
+  clearance, which may be under the board's on purpose (a pour close to
+  a coplanar line); a gap a zone made can't be a mistake of drawing.
+- **Each pair once**, on its first node, at its narrowest: a zone in
+  pieces or a via across layers reports one warning per neighbor.
+- **Tested**: the matching network warns of nothing; a strip over its
+  feed is a short, one 0.1 mm off it a gap, a via of another net on it
+  a short on F.Cu but none on B.Cu, where the plane keeps clear; a
+  clearance of 0.05 mm clears the gap and keeps the shorts. A browser
+  test checks that the layout's cross follows the clearance as it
+  changes.

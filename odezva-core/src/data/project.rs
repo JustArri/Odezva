@@ -633,11 +633,19 @@ impl ProjectDefinition {
             NodeKind::Board {
                 source: Some(source),
                 outline,
+                clearance,
             } => {
                 if outline.is_some() {
                     return Err(ProjectError::InvalidNode(
                         "a board has its file or an outline, not both: a KiCad board's \
                          outline is its file's"
+                            .into(),
+                    ));
+                }
+                if clearance.is_some() {
+                    return Err(ProjectError::InvalidNode(
+                        "a KiCad board keeps the clearances checked there: `clearance` is \
+                         for a drawn board"
                             .into(),
                     ));
                 }
@@ -650,6 +658,7 @@ impl ProjectDefinition {
             NodeKind::Board {
                 source: None,
                 outline: None,
+                ..
             } => {
                 return Err(ProjectError::InvalidNode(
                     "a board needs `outline`, a plane shape in x and y, to be drawn here; \
@@ -2173,6 +2182,7 @@ impl ProjectDefinition {
             NodeKind::Board {
                 source: Some(source),
                 outline: None,
+                clearance: None,
             },
         );
         node.parent = input.parent;
@@ -2380,6 +2390,16 @@ impl ProjectDefinition {
             if let NodeKind::ViaFence { along: id, .. } = probe {
                 *along = id;
             }
+        }
+        if patch.clearance.is_some()
+            && let Some(node) = self.geometry.get(id)
+            && matches!(node.kind(), NodeKind::Board { .. })
+            && !crate::data::drawn_board::is_drawn(node.kind())
+        {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{}' takes no clearance: a KiCad board keeps the clearances checked there",
+                self.geometry.path(id)
+            )));
         }
         if patch.outline.is_some()
             && let Some(node) = self.geometry.get(id)
@@ -10603,6 +10623,7 @@ mod tests {
                 NodeKind::Board {
                     source,
                     outline: None,
+                    clearance: None,
                 },
             ))
             .unwrap();
@@ -11560,6 +11581,104 @@ mod tests {
             })))
             .unwrap();
         (project, board)
+    }
+
+    /// The model's clearance warnings, by message.
+    fn clearance_warnings(project: &mut Project) -> Vec<String> {
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        model
+            .warnings
+            .iter()
+            .filter(|w| w.code == IssueCode::Clearance)
+            .map(|w| w.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_clean_board_with_zones_fences_and_parts_warns_of_nothing() {
+        let (mut project, _) = matching_network();
+        assert_eq!(clearance_warnings(&mut project), Vec::<String>::new());
+    }
+
+    #[test]
+    fn copper_of_two_nets_that_touches_is_a_short_and_closer_copper_a_warning() {
+        let (mut project, board) = matching_network();
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        // The feed spans y 4.5 to 5.5: one strip overlaps it, one is 0.1
+        // from it, and a via sits on it.
+        for (name, y) in [("over", "5.5"), ("near", "5.7")] {
+            project
+                .create_node(node(serde_json::json!({
+                    "name": name, "kind": "copper", "parent": "match/F.Cu/RF_OUT",
+                    "shape": {"type": "path", "width": "0.2", "ends": "flat",
+                              "points": [{"x": "2", "y": y}, {"x": "4", "y": y}]}
+                })))
+                .unwrap();
+        }
+        project
+            .create_node(node(serde_json::json!({
+                "name": "RF_OUT", "kind": "board_net", "net": "RF_OUT", "parent": "match/vias",
+                "children": [{"name": "v", "kind": "via", "drill": "0.3", "size": "0.6",
+                              "from": "F.Cu", "to": "B.Cu",
+                              "position": {"x": "7", "y": "5"}}]
+            })))
+            .unwrap();
+        let warnings = clearance_warnings(&mut project);
+        let has = |text: &str| warnings.iter().any(|w| w.contains(text));
+        assert!(
+            has(
+                "'match/F.Cu/RF_IN/feed' of net RF_IN touches 'match/F.Cu/RF_OUT/over' of net RF_OUT on F.Cu: a short"
+            ),
+            "{warnings:#?}"
+        );
+        assert!(
+            has(
+                "is 0.1 mm from 'match/F.Cu/RF_OUT/near' of net RF_OUT on F.Cu, under the board's clearance of 0.2 mm"
+            ),
+            "{warnings:#?}"
+        );
+        assert!(
+            has("touches 'match/vias/RF_OUT/v' of net RF_OUT on F.Cu: a short"),
+            "{warnings:#?}"
+        );
+        // The via's pad on B.Cu sits in the ground plane, which keeps clear
+        // of it: no short there.
+        assert!(!has("on B.Cu"), "{warnings:#?}");
+        // A short comes first.
+        assert!(warnings[0].contains("a short"), "{warnings:#?}");
+
+        // A clearance under the gap clears that warning; the shorts stay.
+        project
+            .update_node(
+                board,
+                NodePatch {
+                    clearance: Some(Some("0.05".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let warnings = clearance_warnings(&mut project);
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        assert!(warnings.iter().all(|w| w.contains("a short")));
+    }
+
+    #[test]
+    fn a_kicad_board_takes_no_clearance() {
+        let mut project = Project::new(
+            "k".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "6".into()),
+        )
+        .unwrap();
+        let input: NodeInput = serde_json::from_value(serde_json::json!({
+            "name": "b", "kind": "board", "source": "x.kicad_pcb", "clearance": "0.2"
+        }))
+        .unwrap();
+        let error = project.create_node(input).unwrap_err().to_string();
+        assert!(error.contains("clearance"), "{error}");
     }
 
     #[test]

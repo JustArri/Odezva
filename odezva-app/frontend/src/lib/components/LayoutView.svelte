@@ -222,6 +222,8 @@
         const entry = details.geometry.find((e) => e.id === node);
         return entry?.kind === 'copper' && entry[end] != null;
     };
+    // Shorts and gaps under the clearance whose copper is shown.
+    const clashes = $derived((view?.drawn?.warnings ?? []).filter((w) => !hidden(w.node)));
     const flagged = $derived(
         view ? openEnds(view, anchoredEnd).filter((end) => !hidden(end.node)) : []
     );
@@ -797,6 +799,16 @@
                     </title>
                 </circle>
             {/each}
+            {#each clashes as clash, k (k)}
+                {@const [x, y] = [sx(clash.at[0]), sy(clash.at[1])]}
+                {@const d = `M ${x - 6} ${y - 6} L ${x + 6} ${y + 6} M ${x - 6} ${y + 6} L ${x + 6} ${y - 6}`}
+                <g stroke-linecap="round">
+                    <title>{clash.message}</title>
+                    <!-- A dark halo keeps it seen on copper of its own color. -->
+                    <path {d} stroke="#0b0f14" stroke-width="5.5" />
+                    <path {d} stroke={clash.short ? '#ef4444' : '#f59e0b'} stroke-width="2.5" />
+                </g>
+            {/each}
             {#each handles as handle (handle.k)}
                 {@const at = drag?.handle.k === handle.k ? drag.at : handle.at}
                 <rect
@@ -848,6 +860,14 @@
                     open end ·
                     <span class="text-warning">●</span>
                     on its net without an anchor
+                </span>
+            {/if}
+            {#if clashes.length}
+                <span>
+                    <span class="text-danger">✕</span>
+                    short ·
+                    <span class="text-warning">✕</span>
+                    under the board’s clearance
                 </span>
             {/if}
             {#each (view?.drawn?.issues ?? []).slice(0, 3) as issue, k (k)}
