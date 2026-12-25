@@ -330,7 +330,10 @@ outgoing waves, a and b of its profile at the mode frequency, as in 2D
 Each spans a path of the grid's edges from its position to its end,
 along x, then y, then z ([elements](../project/elements.md#in-3d)). The
 mesher puts mesh lines through both ends; the path's middle edge holds
-the device and the others hold E at 0, a perfect wire. The device is the
+the device and the others hold E at 0, a perfect wire. A middle edge
+the grid holds at 0 or a wall cuts passes the device to the free edge
+nearest it, so a part from pad center to pad center feeds across the
+gap whichever pad has more mesh lines. The device is the
 2D solver's, on one edge: the shared element engine steps it as a sheet
 of E = V/s against its J = I/s, s its pitch or 1 m, and its current I
 enters that edge's E as −b I/A, A the dual cell's face across the edge.

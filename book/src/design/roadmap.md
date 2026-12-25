@@ -229,13 +229,14 @@ Left from the [conversion results](conversion.md):
   Bloch-periodic cells for oblique plane waves. 3D projects take solids, six faces
   and rotations about any axis ([design](project-3d.md)); the GUI shows
   them in a three.js view and edits them in forms.
-- **Preempting jobs**: to do. A job submitted as *preempting* pauses the
-  job its service is running, saves its state and puts it back at the
+- **Preempting jobs**: to do. A project sent to a job service as a
+  *preempting* job pauses the job the service is running, saves its state and puts it back at the
   head of the queue, then runs at once; the paused job resumes from where
   it stopped once nothing preempting is left. Today's priorities only
   order the queue. It needs each solver to save and restore a run's state
   (fields, transforms and recorded signals) at a step, which also lets a
-  job survive a restart of its service.
+  job survive a restart of its service. Anyone may send one for now;
+  once services have users and API keys, a permission limits who may.
 
 ## 7. After the 3D FDTD
 

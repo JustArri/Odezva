@@ -101,15 +101,18 @@ An element spans a **path of the grid's edges** between `position` and
   `position`). The mesh puts mesh lines through both, and the path runs
   from `position` along x, then y, then z to `end`.
 - Its **device** sits on the path's middle edge and the rest is a
-  perfect wire. The device sees V = E Δ across that edge and carries a
+  perfect wire. Where the grid holds the middle edge at 0 or a
+  conductor's wall cuts it, the device takes the free edge nearest the
+  middle instead: a part from pad center to pad center gets the edge
+  across the gap between its pads. The device sees V = E Δ across that edge and carries a
   current I through it: RLC values, a Touchstone block's admittance and a
   diode or a circuit are the device's own, not per length or per square.
   `pitch` plays no part.
 - A diode's or a circuit's `angle` is 0° (current from `position` to
   `end`) or 180°.
-- The device may not sit on an edge the grid holds at 0: inside a perfect
-  conductor, on an electric or open face of the domain, or on the far face
-  of a periodic axis. Nor may it share an edge with another path, a
+- A path needs a free edge for its device: one the grid does not hold
+  at 0, as it does inside a perfect conductor, on an electric or open
+  face of the domain, or on the far face of a periodic axis. Nor may it share an edge with another path, a
   conductor's cut wall or a time-varying, dispersive or nonlinear
   material. A run refuses these.
 

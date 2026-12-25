@@ -337,8 +337,8 @@ launches and receives, and defines S-parameters referred to its impedance.
   brings in 1 √(W/m). Across the middle of a parallel-plate line of height
   d it sees both halves, η₀d/2.
 - In 3D it spans a path of edges, as a [3D element](elements.md#in-3d)
-  does: its source and impedance on the middle edge, a perfect wire on the
-  rest. Its one mode's angle is 0° (from `position` to `end`) or 180°, and
+  does: its source and impedance on the middle edge (or the free edge
+  nearest it), a perfect wire on the rest. Its one mode's angle is 0° (from `position` to `end`) or 180°, and
   it brings in 1 √W. Its S-parameters are referred to the path's ends, and
   its impedance is the device's: across a strip line of impedance Z it
   sees both halves, Z/2.
