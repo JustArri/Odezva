@@ -792,6 +792,9 @@ pub enum IssueCode {
     OutOfRange,
     /// Two elements in the same place.
     Overlap,
+    /// A drawn board's copper of two nets that touches, or comes closer
+    /// than the board's clearance.
+    Clearance,
     /// A shape that is not a simple figure: a polygon whose edges cross or
     /// that has no area, or a ring whose inner radius is not below its
     /// outer.
@@ -2782,6 +2785,14 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 field: None,
                 code: IssueCode::InvalidShape,
                 message: message.clone(),
+            });
+        }
+        for warning in &drawn.warnings {
+            self.warnings.push(ModelIssue {
+                target: IssueTarget::Node { id: warning.node },
+                field: None,
+                code: IssueCode::Clearance,
+                message: warning.message.clone(),
             });
         }
         let kept = |me: &Self, owners: &[NodeId]| owners.iter().all(|&o| me.enabled_here(o));

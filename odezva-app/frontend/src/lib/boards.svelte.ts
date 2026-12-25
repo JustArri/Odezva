@@ -27,6 +27,7 @@ const key = (details: ProjectDetails, node: BoardInfo) =>
     !node.source
         ? `${details.id}/${node.id}/drawn/${JSON.stringify([
               node.outline,
+              node.clearance,
               inside(details, node.id),
               details.footprints.map((f) => [f.name, f.source])
           ])}`

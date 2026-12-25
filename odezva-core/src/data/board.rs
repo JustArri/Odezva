@@ -795,6 +795,9 @@ pub struct DrawnView {
     pub features: Vec<FeatureView>,
     /// What could not be drawn, by node.
     pub issues: Vec<NodeIssueView>,
+    /// Copper of two nets that touches or comes closer than the board's
+    /// clearance, by node, the worst first.
+    pub warnings: Vec<NodeWarningView>,
 }
 
 /// A drawn copper path as it resolves, project units.
@@ -822,6 +825,18 @@ pub struct FeatureView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeIssueView {
     pub node: crate::data::node::NodeId,
+    pub message: String,
+}
+
+/// A short or a gap under the clearance, at where the two come closest,
+/// project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeWarningView {
+    pub node: crate::data::node::NodeId,
+    pub at: [Real; 2],
+    /// Whether the two touch.
+    pub short: bool,
     pub message: String,
 }
 

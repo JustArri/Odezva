@@ -31,7 +31,7 @@ const view = (paths: BoardView['drawn']): BoardView => ({
 });
 
 test('a click snaps to a pad on its layer, else to the grid', () => {
-    const v = view({ paths: [], features: [], issues: [] });
+    const v = view({ paths: [], features: [], issues: [], warnings: [] });
     const found = targets(v, 1, 1.5);
     expect(found.map((t) => t.label)).toEqual(['pad C1.1']);
     expect(snap([12.2, 5.1], found, 0.5, 1)).toEqual({
@@ -47,7 +47,8 @@ test('a click snaps to a pad on its layer, else to the grid', () => {
             { node: 7, name: 'end', point: [12, 5, 1.5] },
             { node: 7, name: 'corner 1', point: [5, 5, 1.5] }
         ],
-        issues: []
+        issues: [],
+        warnings: []
     });
     const all = targets(withEnds, 1, 1.5);
     expect(all.map((t) => t.label)).toEqual(['pad C1.1', 'end']);
@@ -70,7 +71,8 @@ test('ends on their net without an anchor, or on nothing, are flagged', () => {
             }
         ],
         features: [],
-        issues: []
+        issues: [],
+        warnings: []
     });
     // Its start is within its half width of the board's edge, where a port goes.
     expect(openEnds(v, () => false)).toEqual([{ node: 7, end: 'end', at: [12, 5], kind: 'loose' }]);
@@ -89,7 +91,8 @@ test('ends on their net without an anchor, or on nothing, are flagged', () => {
             }
         ],
         features: [],
-        issues: []
+        issues: [],
+        warnings: []
     });
     expect(openEnds(open, () => false).map((e) => e.kind)).toEqual(['open', 'open']);
 });

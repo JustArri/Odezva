@@ -420,6 +420,20 @@
                     axes={{ x: 'x', z: 'y' }}
                     commit={(shape) => patch(node.id, { outline: shapeBack(shape) })} />
             {/if}
+            <OptionalExpr
+                label="Clearance"
+                {unit}
+                info={node.clearance ?? undefined}
+                fallback="0.2 mm"
+                initial="0.2"
+                clearLabel="Use 0.2 mm"
+                commit={(value) => patch(node.id, { clearance: value ?? null })}>
+                {#snippet help()}
+                    The least gap between copper of two nets on a layer. Closer copper is a warning,
+                    touching copper a short; they show in Issues and as crosses in the layout view,
+                    and never stop a run.
+                {/snippet}
+            </OptionalExpr>
         </section>
         <section class="grid gap-1">
             <span class="label">Stackup, top first</span>

@@ -163,7 +163,25 @@ pub struct Drawn {
     pub parts: Vec<PlacedPart>,
     /// What could not be drawn, by node: it is left out.
     pub issues: Vec<(NodeId, String)>,
+    /// Copper of two nets that touches or comes closer than the board's
+    /// clearance, by node.
+    pub warnings: Vec<Warning>,
 }
+
+/// A short or a gap under the board's clearance: on `node`, at `at` (m),
+/// where the two come closest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Warning {
+    pub node: NodeId,
+    pub at: [Real; 2],
+    /// Whether the two touch.
+    pub short: bool,
+    pub message: String,
+}
+
+/// The clearance of a drawn board that gives none, m: KiCad's default
+/// net class.
+pub const DEFAULT_CLEARANCE: Real = 0.2e-3;
 
 impl Drawn {
     /// The height of copper layer `name`, m.
@@ -1021,11 +1039,22 @@ pub fn evaluate(
     let NodeKind::Board {
         source: None,
         outline: Some(stored),
+        ..
     } = node.kind()
     else {
         return Err(format!("'{path}' is no drawn board"));
     };
     let length = si(Quantity::Length);
+    let clearance = match field_values(node.kind(), &definition.expressions, si) {
+        NodeKind::Board {
+            clearance: Some(value),
+            ..
+        } => value
+            .constant()
+            .filter(|v| *v >= 0.0)
+            .ok_or_else(|| format!("the clearance of board '{path}' has no value of 0 or more"))?,
+        _ => DEFAULT_CLEARANCE,
+    };
     let outline = constant_shape(&crate::data::stretches::sampled(
         stored,
         field_values(stored, &definition.expressions, si),
@@ -1264,7 +1293,252 @@ pub fn evaluate(
             Err(message) => result.issues.push((*item, message)),
         }
     }
+    let unit = (definition.units.length.symbol(), length);
+    result.warnings = clearance_warnings(&result, &resolver, clearance, unit);
     Ok(result)
+}
+
+/// Copper of two nets on one layer that touches (a short) or comes closer
+/// than `clearance` (m): pieces, pads and the vias' pads on the layers they
+/// cross, each pair once, on its first one's node. A zone's fill and a
+/// fence's vias keep their own clearance, so only their shorts count.
+fn clearance_warnings(
+    drawn: &Drawn,
+    resolver: &Resolver,
+    clearance: Real,
+    (unit, length): (&str, Real),
+) -> Vec<Warning> {
+    use crate::data::{
+        drawn_fill::areas_of,
+        regions::{Area, circle},
+    };
+    struct Item<'a> {
+        node: NodeId,
+        label: String,
+        net: &'a str,
+        layer: &'a str,
+        areas: Vec<Area>,
+        bounds: [Real; 4],
+        made: bool,
+    }
+    let nodes = &resolver.definition.geometry;
+    let kind = |id: NodeId| nodes.get(id).map(|node| node.kind());
+    let bounds = |areas: &[Area]| {
+        areas.iter().flat_map(|area| area.edges()).fold(
+            [
+                Real::INFINITY,
+                Real::INFINITY,
+                Real::NEG_INFINITY,
+                Real::NEG_INFINITY,
+            ],
+            |b, [p, _]| {
+                [
+                    b[0].min(p[0]),
+                    b[1].min(p[1]),
+                    b[2].max(p[0]),
+                    b[3].max(p[1]),
+                ]
+            },
+        )
+    };
+    let mut items = Vec::new();
+    for piece in drawn.copper.iter().filter(|p| resolver.kept(&p.owners)) {
+        let areas = areas_of(&piece.shape);
+        let label = match kind(piece.id) {
+            Some(NodeKind::BoardPart { .. }) => {
+                format!("pad {}", piece.name.trim_end_matches(" pad"))
+            }
+            _ => format!("'{}'", nodes.path(piece.id)),
+        };
+        items.push(Item {
+            node: piece.id,
+            label,
+            net: &piece.net,
+            layer: &piece.layer,
+            bounds: bounds(&areas),
+            areas,
+            made: matches!(kind(piece.id), Some(NodeKind::Zone { .. })),
+        });
+    }
+    for hole in drawn.holes.iter().filter(|h| resolver.kept(&h.owners)) {
+        let (a, b) = (resolver.heights[&hole.from], resolver.heights[&hole.to]);
+        let label = match kind(hole.id) {
+            Some(NodeKind::BoardPart { .. }) => {
+                format!("pad {}", hole.name.trim_end_matches(" hole"))
+            }
+            Some(NodeKind::ViaFence { .. }) => {
+                format!("via {} of '{}'", hole.name, nodes.path(hole.id))
+            }
+            _ => format!("'{}'", nodes.path(hole.id)),
+        };
+        for (layer, z) in &resolver.heights {
+            if *z < a.min(b) || *z > a.max(b) {
+                continue;
+            }
+            let areas = vec![Area::of(circle(hole.at, hole.size / 2.0))];
+            items.push(Item {
+                node: hole.id,
+                label: label.clone(),
+                net: &hole.net,
+                layer,
+                bounds: bounds(&areas),
+                areas,
+                made: matches!(kind(hole.id), Some(NodeKind::ViaFence { .. })),
+            });
+        }
+    }
+    let shown = |value: Real| {
+        let value = (value / length * 1e3).round() / 1e3;
+        format!("{value} {unit}")
+    };
+    let net = |name: &str| {
+        if name.is_empty() {
+            "no net".to_owned()
+        } else {
+            format!("net {name}")
+        }
+    };
+    // The closest gap of each pair of labels, so that a zone's pieces or a
+    // via's layers report it once.
+    let mut found: BTreeMap<(String, String), (Real, [Real; 2], usize, usize)> = BTreeMap::new();
+    for (i, a) in items.iter().enumerate() {
+        for (j, b) in items.iter().enumerate().skip(i + 1) {
+            if a.layer != b.layer || a.net == b.net {
+                continue;
+            }
+            let limit = if a.made || b.made { 0.0 } else { clearance };
+            if a.bounds[0] > b.bounds[2] + limit
+                || b.bounds[0] > a.bounds[2] + limit
+                || a.bounds[1] > b.bounds[3] + limit
+                || b.bounds[1] > a.bounds[3] + limit
+            {
+                continue;
+            }
+            let Some((gap, at)) = a
+                .areas
+                .iter()
+                .flat_map(|p| b.areas.iter().map(move |q| copper_gap(p, q, limit)))
+                .flatten()
+                .min_by(|x, y| x.0.total_cmp(&y.0))
+            else {
+                continue;
+            };
+            // Fills and fences are made a hair inside their clearance.
+            let short = gap <= 1e-9;
+            if !short && gap >= limit * (1.0 - 1e-6) {
+                continue;
+            }
+            let (first, second) = if a.made && !b.made { (j, i) } else { (i, j) };
+            let key = (items[first].label.clone(), items[second].label.clone());
+            match found.get(&key) {
+                Some(&(old, ..)) if old <= gap => {}
+                _ => {
+                    found.insert(key, (gap, at, first, second));
+                }
+            }
+        }
+    }
+    let mut warnings: Vec<(Real, Warning)> = found
+        .into_values()
+        .map(|(gap, at, first, second)| {
+            let (a, b) = (&items[first], &items[second]);
+            let message = if gap <= 1e-9 {
+                format!(
+                    "{} of {} touches {} of {} on {}: a short{}",
+                    a.label,
+                    net(a.net),
+                    b.label,
+                    net(b.net),
+                    a.layer,
+                    if a.net.is_empty() || b.net.is_empty() {
+                        "; give the pad its net"
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                format!(
+                    "{} of {} is {} from {} of {} on {}, under the board's clearance of {}",
+                    a.label,
+                    net(a.net),
+                    shown(gap),
+                    b.label,
+                    net(b.net),
+                    a.layer,
+                    shown(clearance)
+                )
+            };
+            (
+                gap,
+                Warning {
+                    node: a.node,
+                    at,
+                    short: gap <= 1e-9,
+                    message,
+                },
+            )
+        })
+        .collect();
+    warnings.sort_by(|x, y| x.0.total_cmp(&y.0));
+    warnings.into_iter().map(|(_, warning)| warning).collect()
+}
+
+/// How far apart two areas are, with where they come closest: 0 where
+/// they overlap, touch or their edges cross. `None` when they are farther
+/// apart than `limit`, judged edge by edge.
+fn copper_gap(
+    a: &crate::data::regions::Area,
+    b: &crate::data::regions::Area,
+    limit: Real,
+) -> Option<(Real, [Real; 2])> {
+    if let Some([p, _]) = b.edges().next().filter(|[p, _]| a.contains(*p)) {
+        return Some((0.0, p));
+    }
+    if let Some([p, _]) = a.edges().next().filter(|[p, _]| b.contains(*p)) {
+        return Some((0.0, p));
+    }
+    let nearest = |p: [Real; 2], a: [Real; 2], b: [Real; 2]| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let length = d[0] * d[0] + d[1] * d[1];
+        let t = if length > 0.0 {
+            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let foot = [a[0] + t * d[0], a[1] + t * d[1]];
+        (
+            (p[0] - foot[0]).hypot(p[1] - foot[1]),
+            [(p[0] + foot[0]) / 2.0, (p[1] + foot[1]) / 2.0],
+        )
+    };
+    let side = |a: [Real; 2], b: [Real; 2], p: [Real; 2]| {
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    };
+    let mut best: Option<(Real, [Real; 2])> = None;
+    for [p, q] in a.edges() {
+        for [r, t] in b.edges() {
+            if p[0].min(q[0]) > r[0].max(t[0]) + limit
+                || r[0].min(t[0]) > p[0].max(q[0]) + limit
+                || p[1].min(q[1]) > r[1].max(t[1]) + limit
+                || r[1].min(t[1]) > p[1].max(q[1]) + limit
+            {
+                continue;
+            }
+            let (s1, s2) = (side(p, q, r), side(p, q, t));
+            let (s3, s4) = (side(r, t, p), side(r, t, q));
+            if s1 * s2 < 0.0 && s3 * s4 < 0.0 {
+                let k = s1 / (s1 - s2);
+                return Some((0.0, [r[0] + k * (t[0] - r[0]), r[1] + k * (t[1] - r[1])]));
+            }
+            for (point, from, to) in [(p, r, t), (q, r, t), (r, p, q), (t, p, q)] {
+                let found = nearest(point, from, to);
+                if best.is_none_or(|(gap, _)| found.0 < gap) {
+                    best = Some(found);
+                }
+            }
+        }
+    }
+    best.filter(|(gap, _)| *gap <= limit)
 }
 
 /// A plane shape's loops of (x, y), for drawing: a path as one stadium
@@ -1553,6 +1827,16 @@ pub fn view(
                 .map(|(node, message)| NodeIssueView {
                     node: *node,
                     message: message.clone(),
+                })
+                .collect(),
+            warnings: drawn
+                .warnings
+                .iter()
+                .map(|warning| crate::data::board::NodeWarningView {
+                    node: warning.node,
+                    at: warning.at.map(unit),
+                    short: warning.short,
+                    message: warning.message.clone(),
                 })
                 .collect(),
         }),
