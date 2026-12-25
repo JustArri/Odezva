@@ -441,6 +441,38 @@ The tests compare against analytic answers:
   what the S-parameters miss within 10⁻³;
 - port signals carry a pulse through a straight guide with its peak.
 
+## Mirror planes
+
+With `symmetry: auto` (the default) the solver steps half the grid, or a
+quarter or an eighth, where the model and a run's drives mirror through
+the domain's middle ([design](../design/fdtd-3d-symmetry.md)):
+
+1. The mesher meshes an axis whose faces are alike, whose materials
+   mirror and which no element's or discrete port's path crosses with
+   lines that mirror exactly about a line in the middle.
+2. The solver checks the built grid against its image through that
+   line: materials, conductors' walls, varying and lossy points, thin
+   wires and elements, each element on the plane or with an image of
+   its kind (resistors, inductors and capacitors of the same values,
+   discrete ports of the same impedance). An axis that fails is noted:
+   `no mirror plane at y = 10 mm: …`.
+3. A run whose drives, discrete ports and sources, all lie on a plane
+   has an even field there: it steps the half below it, a magnetic wall
+   on the plane, and reads the other half as its image. It notes
+   `excitation 'feed' stepped half the grid or less: it mirrors through
+   x = 20 mm (magnetic wall)`.
+
+Results come back whole: S-parameters, port signals, probes, V/I,
+monitors and far fields read the image above the plane, and the energy
+counts it. A run steps the whole grid when a drive lies off the plane,
+for Bloch-periodic runs, ferrites, waveguide ports and plane waves, and
+on [`fdtd_3d_gpu`](fdtd-3d-gpu.md) with nonlinear materials. The half run
+keeps the whole grid's memory.
+
+A centered dipole steps a quarter of its grid, in 4.95 s against 10.0 s
+on 32 threads and 1.68 s against 2.55 s on an RTX 3090 for a small box;
+the results match the whole run's to rounding.
+
 ## Subgridding
 
 A rectilinear mesh runs each line the model needs through the whole
