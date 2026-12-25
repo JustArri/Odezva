@@ -19,7 +19,6 @@ use super::{
     space::{Component, Lattice, NONE, Space, span},
     walls::WallState,
 };
-use odezva_fdtd::grid::End;
 
 /// The precision the fields are kept and stepped in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -468,8 +467,10 @@ impl<T: Real> Arrays<T> {
         space.pool.run(shell.bounds.len() - 1, &task);
     }
 
-    /// Fills H's ghost cells: mirrored (negated) on magnetic walls, the
-    /// wrapped cell on periodic axes; 0 elsewhere, where E's walls hold.
+    /// Fills H's ghost cells on periodic axes with the wrapped cell; they
+    /// stay 0 elsewhere. On a magnetic wall that is tangential H's image
+    /// across it: the face's E is half a cell's dual, so 0 there gives
+    /// the curl the mirrored ghost would give over a whole one.
     fn ghosts(&mut self, space: &Space) {
         let layout = space.layout;
         let size = layout.size();
@@ -487,16 +488,8 @@ impl<T: Real> Arrays<T> {
                         f[base + target] = T::of(sign) * f[base + source];
                     }
                 };
-                match line.ends {
-                    [End::Periodic, _] => copy(&mut self.f, n - 1, 0, 1.0),
-                    [low, high] => {
-                        if low == End::Magnetic {
-                            copy(&mut self.f, 1, 0, -1.0);
-                        }
-                        if high == End::Magnetic {
-                            copy(&mut self.f, n - 1, n, -1.0);
-                        }
-                    }
+                if line.periodic() {
+                    copy(&mut self.f, n - 1, 0, 1.0);
                 }
             }
         }

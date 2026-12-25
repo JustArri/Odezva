@@ -1070,6 +1070,82 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
 /// along the open ends' PML. Without its stretch κ, a scatterer kept them
 /// growing long after the pulse had passed: from 2·10⁻⁴ at 12 ns to
 /// 1.3·10⁻³ at 40 ns here, where with κ they keep decaying.
+/// A lossy block, on a mesh of 1 mm cubes, lit along z with E along x, in a cell periodic along x; along
+/// y either a whole period, `periodic`, or its half between magnetic walls
+/// on its planes of symmetry y = 0 and y = 24 mm. The probes' signals.
+fn block_in_a_cell(periodic: bool, solver: &dyn Solver) -> Vec<Vec<f64>> {
+    let height = if periodic { "48" } else { "24" };
+    let mut project = project(("24", height, "40"), Boundary::Periodic, Boundary::Open);
+    if !periodic {
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces {
+                    x_min: Some(Boundary::Periodic),
+                    x_max: Some(Boundary::Periodic),
+                    y_min: Some(Boundary::Magnetic),
+                    y_max: Some(Boundary::Magnetic),
+                    z_min: Boundary::Open,
+                    z_max: Boundary::Open,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let lossy = material(&mut project, "1", "0.5");
+    let top = if periodic { "28" } else { "24" };
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            lossy,
+            cuboid(("8", "20", "16"), ("16", top, "24")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    for at in [("12", "12", "8"), ("12", "20", "20"), ("4", "22", "32")] {
+        probe(&mut project, Component::X, at);
+    }
+    let results = run_on(
+        &mut project,
+        SolverSetup::new(&solver.info().id)
+            .with("cells_per_wavelength", "29.5")
+            .with_choice("stop", "duration")
+            .with("duration", "2"),
+        solver,
+    )
+    .unwrap();
+    (0..3).map(|index| signal(&results, index).2).collect()
+}
+
+#[test]
+fn a_magnetic_wall_on_a_plane_of_symmetry_leaves_the_fields_as_they_were() {
+    // Each cell of the whole period's half takes the same update as its
+    // image; only the order of sums differs.
+    let whole = block_in_a_cell(true, &Fdtd3d);
+    let half = block_in_a_cell(false, &Fdtd3d);
+    differ_by_at_most(&whole, &half, 1e-12);
+    match super::gpu::probe() {
+        Ok(_) => differ_by_at_most(&whole, &block_in_a_cell(false, &Fdtd3dGpu), 1e-4),
+        Err(why) => eprintln!("skipped: {why}"),
+    }
+}
+
+fn differ_by_at_most(whole: &[Vec<f64>], half: &[Vec<f64>], share: f64) {
+    for (index, (a, b)) in whole.iter().zip(half).enumerate() {
+        let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let worst = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        eprintln!("probe {index}: off by {:.2e} of {peak:.3e}", worst / peak);
+        assert!(
+            worst < share * peak,
+            "probe {index}: off by {}",
+            worst / peak
+        );
+    }
+}
+
 #[test]
 fn metal_walls_with_a_scatterer_stay_stable() {
     // E across the electric x faces and H across the magnetic y faces, as

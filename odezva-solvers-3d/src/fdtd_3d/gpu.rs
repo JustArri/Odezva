@@ -19,7 +19,7 @@ use super::{
 };
 use crate::recording::Needs;
 use bytemuck::{Pod, Zeroable};
-use odezva_fdtd::{bloch::Field, elements::Affine, grid::End, point::Coefficients};
+use odezva_fdtd::{bloch::Field, elements::Affine, point::Coefficients};
 use std::collections::{HashMap, VecDeque};
 
 /// The most steps one batch takes.
@@ -823,8 +823,8 @@ impl Gpu {
                 })
         );
 
-        // H's ghosts and E's periodic copies, per axis in order, as the CPU
-        // makes them.
+        // H's ghosts and E's last nodes on periodic axes, per axis in
+        // order, as the CPU makes them; a magnetic wall's ghosts stay 0.
         let mut copies: Vec<[u32; 2]> = Vec::new();
         let mut ranges_h = Vec::new();
         let mut ranges_e = Vec::new();
@@ -832,16 +832,11 @@ impl Gpu {
             let line = &space.lines[axis];
             let count = line.len();
             let stride = layout.strides()[axis];
-            let add = |copies: &mut Vec<[u32; 2]>,
-                       component: Component,
-                       to: usize,
-                       from: usize,
-                       negate: bool| {
+            let add = |copies: &mut Vec<[u32; 2]>, component: Component, to: usize, from: usize| {
                 let base = component.index() * size;
                 for index in plane_indices(&layout, axis, to) {
                     let source = index - to * stride + from * stride;
-                    let target = (base + index) as u32 | if negate { NEGATE } else { 0 };
-                    copies.push([target, (base + source) as u32]);
+                    copies.push([(base + index) as u32, (base + source) as u32]);
                 }
             };
             let start = copies.len();
@@ -849,23 +844,15 @@ impl Gpu {
                 if component.lattice()[axis] != Lattice::Cell {
                     continue;
                 }
-                match line.ends {
-                    [End::Periodic, _] => add(&mut copies, component, 0, count - 1, false),
-                    [low, high] => {
-                        if low == End::Magnetic {
-                            add(&mut copies, component, 0, 1, true);
-                        }
-                        if high == End::Magnetic {
-                            add(&mut copies, component, count, count - 1, true);
-                        }
-                    }
+                if line.periodic() {
+                    add(&mut copies, component, 0, count - 1);
                 }
             }
             ranges_h.push(start..copies.len());
             let start = copies.len();
             for component in Component::E {
                 if component.lattice()[axis] == Lattice::Node && line.periodic() {
-                    add(&mut copies, component, count, 1, false);
+                    add(&mut copies, component, count, 1);
                 }
             }
             ranges_e.push(start..copies.len());

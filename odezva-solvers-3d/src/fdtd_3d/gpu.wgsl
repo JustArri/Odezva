@@ -124,7 +124,7 @@ struct Record {
 // Per place, H's then E's: its index in `f`, its first term and terms.
 @group(0) @binding(5) var<storage, read> targets: array<vec4<u32>>;
 @group(0) @binding(6) var<storage, read> terms: array<Term>;
-// Ghosts and periodic copies: place (NEGATE set to negate), source.
+// Periodic copies: place, source.
 @group(0) @binding(7) var<storage, read> copies: array<vec2<u32>>;
 // The plane waves' 1D grids: every E, then every H.
 @group(0) @binding(8) var<storage, read_write> aux: array<f32>;
@@ -560,11 +560,7 @@ fn correct_e(@builtin(global_invocation_id) id: vec3<u32>) {
 
 fn copy(o: u32) {
     let pair = copies[o];
-    var value = f[pair.y];
-    if (pair.x & NEGATE) != 0u {
-        value = -value;
-    }
-    f[pair.x & ~NEGATE] = value;
+    f[pair.x] = f[pair.y];
 }
 
 // A Bloch-periodic run's wrap: `f` (the real part) and `other` take
