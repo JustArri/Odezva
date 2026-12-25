@@ -10729,13 +10729,15 @@ mod tests {
         assert!(top.contains(mm(1.0, 1.0)));
         // Below, nothing of another net: the plane is whole.
         assert!(bottom.contains(mm(3.0, 5.0)));
-        // The fence: 11 vias a side, every 2 mm, 1.5 mm off the line.
+        // The fence: every 2 mm, 1.5 mm off the line; of 11 vias a side
+        // the two at the board's edges are left out, their pads off it.
         let fence: Vec<_> = drawn
             .holes
             .iter()
             .filter(|h| h.name.starts_with("fence"))
             .collect();
-        assert_eq!(fence.len(), 22);
+        assert_eq!(fence.len(), 18);
+        assert!(fence.iter().all(|h| h.at[0] > 0.0 && h.at[0] < 20e-3));
         assert!(
             fence
                 .iter()

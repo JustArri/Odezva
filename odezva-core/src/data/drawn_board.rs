@@ -764,12 +764,21 @@ impl Resolver<'_> {
         let name = self.name(id);
         let points = crate::data::drawn_fill::fence_points(&line, pitch, offset, rows);
         let reach = size / 2.0 + clearance;
+        let board: Vec<crate::data::regions::Area> = drawn
+            .outline
+            .iter()
+            .flat_map(crate::data::drawn_fill::areas_of)
+            .collect();
         let holes: Vec<Hole> = points
             .into_iter()
             .filter(|&p| {
-                others
+                // Its pad on the board, whole.
+                board
                     .iter()
-                    .all(|area| crate::data::drawn_fill::distance(area, p) >= reach)
+                    .any(|area| crate::data::drawn_fill::inside_by(area, p, size / 2.0))
+                    && others
+                        .iter()
+                        .all(|area| crate::data::drawn_fill::distance(area, p) >= reach)
                     && drawn
                         .holes
                         .iter()

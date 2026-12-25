@@ -120,6 +120,14 @@ pub fn distance(area: &Area, p: [Real; 2]) -> Real {
         .fold(Real::INFINITY, Real::min)
 }
 
+/// Whether `p` is inside `area` and at least `margin` from its edges.
+pub fn inside_by(area: &Area, p: [Real; 2], margin: Real) -> bool {
+    area.contains(p)
+        && area
+            .edges()
+            .all(|[a, b]| segment_distance(p, a, b) >= margin * (1.0 - 1e-9))
+}
+
 /// Where a fence's vias go beside `line`: every `pitch` or a little less
 /// from its first point to its last, `offset` to its left, its right or
 /// both; a point nearer the line than `offset`, inside a bend, or nearer
