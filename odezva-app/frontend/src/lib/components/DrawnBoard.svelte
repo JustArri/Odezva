@@ -216,10 +216,12 @@
             }
             const bottom = copper[copper.length - 1];
             const index = bottom.index;
-            const inner = await edits.nodes.create(store, layer(`In${copper.length - 1}.Cu`));
-            await edits.nodes.update(store, inner, { parent: boardId, index });
-            const between = await edits.nodes.create(store, dielectricLayer());
-            await edits.nodes.update(store, between, { parent: boardId, index: index + 1 });
+            // The dielectric first, so copper never touches copper.
+            await edits.nodes.create(store, { ...dielectricLayer(), index } as NodeInput);
+            const inner = await edits.nodes.create(store, {
+                ...layer(`In${copper.length - 1}.Cu`),
+                index
+            } as NodeInput);
             selectGroup(store.id, inner);
         });
 

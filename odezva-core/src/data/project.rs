@@ -11717,17 +11717,20 @@ mod tests {
         let (mut project, board) = matching_network();
         let node =
             |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
-        let core = project
-            .resolve_node(&NodeRef::Path("match/core".into()))
-            .unwrap();
         let inner: NodeInput = node(serde_json::json!({
             "name": "In1.Cu", "kind": "board_layer", "material": PEC, "copper": true,
-            "parent": board, "after": core,
+            "parent": board, "index": 2,
             "children": [{"name": "RF_IN", "kind": "board_net", "net": "RF_IN", "children": [
                 {"name": "strip", "kind": "copper", "shape": {"type": "path", "width": "0.3",
                     "points": [{"x": "2", "y": "2"}, {"x": "5", "y": "2"}]}}]}]
         }));
         project.create_node(inner).unwrap();
+        project
+            .create_node(node(serde_json::json!({
+                "name": "prepreg", "kind": "board_layer", "material": VACUUM,
+                "thickness": "0.2", "parent": board, "index": 3
+            })))
+            .unwrap();
         let error = project.export_kicad(board).unwrap_err().to_string();
         assert!(error.contains("inner layer"), "{error}");
         // Not a drawn board: refused.
