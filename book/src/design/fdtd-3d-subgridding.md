@@ -359,6 +359,64 @@ grows against the box, and lose only on small domains, where each
 coarse step's fixed costs (dispatches, the solve) outweigh what they
 save. So `local` is the default.
 
+## Local refinement: boxes in boxes
+
+Status: accepted on 2026-12-25 ("I care about the software performance in
+general"): a tree of fine boxes found automatically, subgridding on by
+default once the validation suite passes, and small vias as thin wires.
+
+### Why one box is not enough
+
+The one box spans the whole model, so inside it every line a small
+feature needs still runs through the model. Meshed with their own
+setups, eleven projects put most of their cells in slabs, fine along one
+or two axes only (fine: below a quarter of the largest cell):
+
+| Project | Cells | Smallest | Fine along 3 axes | Slabs | If only the 3-axis fine cells stayed fine |
+|---|---|---|---|---|---|
+| KiCad match, imported | 1 641 k | 30 µm | 4.8 % | 80.9 % | 6.8× fewer |
+| Drawn match | 1 688 k | 30 µm | 4.8 % | 80.6 % | 6.9× |
+| RFID tag, flex PCB | 463 k | 354 µm | 6.6 % | 77.5 % | 4.8× |
+| RFID tag, coupled loop | 499 k | 177 µm | 7.1 % | 78.2 % | 4.9× |
+| probe-fed patch | 500 k | 242 µm | 0 | 51 % | 5.0× |
+| Wilkinson divider | 356 k | 91 µm | 27 % | 73 % | 3.3× |
+| axial helix | 745 k | 288 µm | 0 | 24 % | 3.6× |
+| Y-junction circulator | 458 k | 267 µm | 5.2 % | 94.8 % | 5.6× |
+| wire dipole, Mie sphere, magic tee | | | | 0–5.5 % | 1.2–2.2× |
+
+(The last column is a bound: the rest at the largest cell, with no
+grading between.) On the two boards, the via fence's barrels alone make
+half the cells: with `cells_per_radius` 0 they mesh to 809 k and 845 k.
+Relaxing the other rules gains little elsewhere (`sheet_cells` 0: 1.4×
+on the RFID tags, nothing on the rest).
+
+### The plan
+
+1. **Small vias and cylinders as thin wires.** A barrel whose radius is
+   small against the cell the rest of the model asks for there runs on
+   the solver's subcell wire model, with no lines of its own; larger
+   ones stay meshed.
+2. **The coarse grid carries what the model's surroundings hold**:
+   plane waves (the TF/SF box on the coarse grid), far-field boxes, and
+   waveguide ports, whose box reaches the domain's face.
+3. **Several boxes.** The features are clustered by the cell size they
+   need; each cluster's box is meshed on its own, and boxes merge where
+   one box costs fewer cells than two. Each couples to the coarse grid
+   as the one box does.
+4. **Boxes in boxes.** A box may hold finer boxes, and objects may cross
+   a box's surface, such as a board's substrate and planes around a
+   via's box: the coupling takes materials on both sides from the same
+   samples, and a conductor's edges are held on both.
+5. **Local time steps per level**, each box stepping its own step, as
+   phase 4 does for one box.
+6. **On the GPU.**
+7. **On by default**: a setting `subgrid`, `auto` or `off`, once the
+   validation suite runs to its tolerances with it; the run notes the
+   boxes it made.
+
+Each phase is measured on these projects: cells, time step, run time,
+and the change of their S-parameters against the full mesh.
+
 ## Choices
 
 - **Structured blocks over a sparse system**: the experiment's sparse
