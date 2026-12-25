@@ -350,10 +350,10 @@ pub fn export(
         });
     }
     if !listed.is_empty() {
-        notes.push(format!(
-            "{} parts to place as footprints of their own, listed in parts",
-            listed.len()
-        ));
+        notes.push(match listed.len() {
+            1 => "1 part to place as a footprint of its own, listed in parts".to_owned(),
+            n => format!("{n} parts to place as footprints of their own, listed in parts"),
+        });
     }
     Ok(KicadExport {
         file_name: format!("{name}.kicad_mod"),

@@ -11738,6 +11738,19 @@ mod tests {
     }
 
     #[test]
+    fn copper_layers_that_touch_are_refused() {
+        let (mut project, board) = matching_network();
+        let below: NodeInput = serde_json::from_value(serde_json::json!({
+            "name": "X.Cu", "kind": "board_layer", "material": PEC, "copper": true, "parent": board
+        }))
+        .unwrap();
+        project.create_node(below).unwrap();
+        let error = project.export_kicad(board).unwrap_err().to_string();
+        assert!(error.contains("'B.Cu' and 'X.Cu'"), "{error}");
+        assert!(error.contains("dielectric layer between"), "{error}");
+    }
+
+    #[test]
     fn a_file_read_as_a_block_places_in_3d_and_warns_of_its_band() {
         use crate::data::{
             element::{ElementInput, ElementPort},

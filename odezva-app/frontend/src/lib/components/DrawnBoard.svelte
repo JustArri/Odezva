@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { untrack } from 'svelte';
     import Help from './Help.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
@@ -10,7 +11,7 @@
     import { footprintName, pickTextFile } from '$lib/boards';
     import * as api from '$lib/generated/editor/api';
     import { intoXZ, inverse, renameAxes } from '$lib/planeFrame';
-    import { select, selectGroup } from '$lib/selection';
+    import { select, selectGroup, selectLoad } from '$lib/selection';
     import { toSource } from '$lib/source';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import type { BoardInfo } from '$lib/boards';
@@ -54,6 +55,32 @@
             : (details.footprints.find((f) => f.name === name)?.pads ?? []);
     let readNotes = $state<string[]>([]);
     let exported = $state<KicadExport | null>(null);
+
+    /**
+     * Adds a part's element across its first two pads, in it: an R, L or C
+     * by its reference's letter, a capacitor else.
+     */
+    const addElement = (part: NodeInfo) =>
+        attempt(async () => {
+            const letter = part.name[0]?.toUpperCase();
+            const value =
+                letter === 'R'
+                    ? { resistance: '50' }
+                    : letter === 'L'
+                      ? { inductance: '1' }
+                      : { capacitance: '1' };
+            const pads = padsOf(part.kind === 'board_part' ? (part.footprint?.package ?? '') : '');
+            const id = await edits.elements.create(store, {
+                name: part.name,
+                parent: part.id,
+                position: {
+                    anchor: { node: board.id, at: `${part.name}.${pads[0] ?? '1'}` }
+                },
+                end: { anchor: { node: board.id, at: `${part.name}.${pads[1] ?? '2'}` } },
+                circuit: { type: 'rlc', topology: 'series', ...value }
+            });
+            selectLoad(details.id, 'elements', id);
+        });
 
     /** Saves `text` as a file named `name` through the browser. */
     function save(name: string, text: string) {
@@ -104,7 +131,17 @@
         }
     }
 
-    const patch = (id: number, fields: NodePatch) => edits.nodes.update(store, id, fields);
+    async function patch(id: number, fields: NodePatch) {
+        pending++;
+        try {
+            await edits.nodes.update(store, id, fields);
+        } catch (failure) {
+            delete sent[id];
+            throw failure;
+        } finally {
+            pending--;
+        }
+    }
     const childrenOf = (id: number) =>
         details.geometry.filter((entry) => entry.parent === id).sort((a, b) => a.index - b.index);
     const parentOf = (entry: NodeInfo) =>
@@ -142,6 +179,49 @@
         attempt(async () =>
             selectGroup(store.id, await edits.nodes.create(store, { ...input, parent }))
         );
+
+    /**
+     * Adds copper: F.Cu to a board without any, a dielectric and B.Cu
+     * under a board's only copper, else In1.Cu… with a dielectric under it,
+     * just above the bottom copper.
+     */
+    const addCopperLayer = (boardId: number) =>
+        attempt(async () => {
+            const own = childrenOf(boardId).filter((entry) => entry.kind === 'board_layer');
+            const copper = own.filter((entry) => entry.kind === 'board_layer' && entry.copper);
+            const layer = (name: string): NodeInput => ({
+                kind: 'board_layer',
+                name: fresh(name, boardId),
+                material: pec,
+                copper: true,
+                parent: boardId
+            });
+            const dielectricLayer = (): NodeInput => ({
+                kind: 'board_layer',
+                name: fresh('dielectric', boardId),
+                material: dielectric,
+                thickness: '1.6',
+                parent: boardId
+            });
+            if (copper.length === 0) {
+                selectGroup(store.id, await edits.nodes.create(store, layer('F.Cu')));
+                return;
+            }
+            const last = own[own.length - 1];
+            if (copper.length === 1) {
+                if (last.kind === 'board_layer' && last.copper)
+                    await edits.nodes.create(store, dielectricLayer());
+                selectGroup(store.id, await edits.nodes.create(store, layer('B.Cu')));
+                return;
+            }
+            const bottom = copper[copper.length - 1];
+            const index = bottom.index;
+            const inner = await edits.nodes.create(store, layer(`In${copper.length - 1}.Cu`));
+            await edits.nodes.update(store, inner, { parent: boardId, index });
+            const between = await edits.nodes.create(store, dielectricLayer());
+            await edits.nodes.update(store, between, { parent: boardId, index: index + 1 });
+            selectGroup(store.id, inner);
+        });
 
     const remove = (entry: NodeInfo) =>
         attempt(async () => {
@@ -238,30 +318,62 @@
     const shapeBack = (shape: ShapeString) => renameAxes(shape, inverse(frame));
 
     /** A part's footprint as a request, with `change` applied. */
+    /**
+     * The footprints sent and not yet back, by part, with the revision
+     * they were sent at: a quick second edit builds on the first.
+     */
+    let sent = $state<Record<number, { footprint: FootprintString; revision: number }>>({});
+    let pending = $state(0);
+    $effect(() => {
+        const revision = details.revision;
+        if (pending === 0)
+            untrack(() => {
+                for (const [id, entry] of Object.entries(sent))
+                    if (revision > entry.revision) delete sent[Number(id)];
+            });
+    });
+
     function footprintWith(
         entry: Extract<NodeInfo, { kind: 'board_part' }>,
-        change: Partial<FootprintString>
+        change: Partial<FootprintString> | ((base: FootprintString) => Partial<FootprintString>)
     ): FootprintString {
         const own = entry.footprint!;
-        return {
+        const base: FootprintString = sent[entry.id]?.footprint ?? {
             package: own.package,
             layer: own.layer,
             position: pointWith(own.position, own.position.anchor ?? null),
             ...(own.angle ? { angle: own.angle.expression } : {}),
-            pads: { ...(own.pads ?? {}) },
-            ...change
+            pads: { ...(own.pads ?? {}) }
         };
+        const changed = typeof change === 'function' ? change(base) : change;
+        const footprint = { ...base, pads: { ...(base.pads ?? {}) }, ...changed };
+        sent[entry.id] = { footprint, revision: details.revision };
+        return footprint;
     }
+
+    const kindTitle: Record<string, string> = {
+        board: 'Drawn board',
+        board_layer: 'Board layer',
+        board_net: 'Net',
+        board_vias: 'Vias',
+        board_parts: 'Parts',
+        board_part: 'Part',
+        copper: 'Copper',
+        via: 'Via',
+        zone: 'Zone',
+        via_fence: 'Via fence'
+    };
 
     const kindHelp: Record<string, string> = {
         board: 'A board drawn here: its outline, and in it the layers top down, the vias and the parts. Bottom copper sits at z = 0; copper takes no height of its own.',
         board_layer:
             'A layer of the stackup: copper holds nets, a dielectric is the outline extruded through its thickness.',
-        board_net: 'Copper of one net on its layer, or the vias of one net.',
+        board_net:
+            'The copper of one net on its layer, or the vias of one net. Its name is the net’s name: copper of nets of one name joins up across layers, and zones keep clear of other nets. Add copper, a zone or a fence to it here, or draw them in the layout view with this net chosen.',
         board_vias: 'The board’s plated holes, by net.',
         board_parts: 'The board’s footprints, by reference.',
         board_part:
-            'A footprint: a built-in chip size, or a KiCad footprint file read into the project (its pads only). Its pads are named by reference and number (R1.1). Add its element yourself, anchored on its pads.',
+            'A footprint: a built-in chip size, or a KiCad footprint file read into the project (its pads only). Its pads are named by reference and number (R1.1). Its element sits across its pads: Add its element makes one.',
         copper: 'A piece of copper on its net’s layer: a path’s ends may sit on pads, other copper ends or vias.',
         via: 'A plated hole from one copper layer to another, with a pad on each.',
         zone: 'A copper fill of its net: its outline or the whole board, less other nets’ copper grown by its clearance.',
@@ -275,7 +387,7 @@
         <div class="flex min-w-48 flex-1 flex-col gap-1">
             <span class="label flex items-center gap-1">
                 Name
-                <Help title="Drawn board">
+                <Help title={kindTitle[node.kind] ?? 'Drawn board'}>
                     <p>{kindHelp[node.kind] ?? ''}</p>
                 </Help>
             </span>
@@ -325,13 +437,8 @@
             <button
                 type="button"
                 class="btn btn-sm"
-                onclick={() =>
-                    add(node.id, {
-                        kind: 'board_layer',
-                        name: fresh('L', node.id),
-                        material: pec,
-                        copper: true
-                    })}>
+                title="Top copper first, then bottom copper under a dielectric, then inner layers above the bottom one"
+                onclick={() => addCopperLayer(node.id)}>
                 Add a copper layer
             </button>
             <button
@@ -373,7 +480,8 @@
         {#if exported}
             <section class="grid gap-1 text-xs">
                 <span class="label">
-                    Saved {exported.file_name} and {exported.symbol_file_name}
+                    Downloaded {exported.file_name} and {exported.symbol_file_name}, as the browser
+                    saves downloads
                 </span>
                 {#each exported.notes as note, k (k)}
                     <p class="text-muted">{note}.</p>
@@ -930,9 +1038,9 @@
                     info={footprint.position[axis] ?? undefined}
                     commit={(value) =>
                         patch(part.id, {
-                            footprint: footprintWith(part, {
-                                position: pointAxis(footprint.position, axis, value)
-                            })
+                            footprint: footprintWith(part, (base) => ({
+                                position: { ...base.position, [axis]: value }
+                            }))
                         })} />
             {/each}
             <div></div>
@@ -945,9 +1053,9 @@
                         value={footprint.pads?.[pad] ?? ''}
                         commit={(net) =>
                             patch(part.id, {
-                                footprint: footprintWith(part, {
-                                    pads: { ...(footprint.pads ?? {}), [pad]: net.trim() }
-                                })
+                                footprint: footprintWith(part, (base) => ({
+                                    pads: { ...(base.pads ?? {}), [pad]: net.trim() }
+                                }))
                             })} />
                 </div>
             {/each}
@@ -955,9 +1063,25 @@
         {#if readNotes.length}
             <p class="text-muted text-xs">Read: {readNotes.join('; ')}.</p>
         {/if}
-        <p class="text-muted text-xs">
-            Its element is yours to add, from pad {part.name}.1 to {part.name}.2, as an R, L, C or a
-            block.
-        </p>
+        {@const element = details.elements.find((entry) => entry.parent === part.id)}
+        <div class="flex items-center gap-2 text-xs">
+            {#if element}
+                <span class="text-muted">Its element:</span>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    onclick={() => selectLoad(details.id, 'elements', element.id)}>
+                    {element.name}
+                </button>
+            {:else}
+                <button type="button" class="btn btn-sm" onclick={() => addElement(part)}>
+                    Add its element
+                </button>
+                <span class="text-muted">
+                    from pad {part.name}.1 to {part.name}.2: an R, L or C by its reference's letter,
+                    to change to any circuit or block.
+                </span>
+            {/if}
+        </div>
     {/if}
 </div>

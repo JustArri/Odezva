@@ -1081,6 +1081,15 @@ pub fn evaluate(
             top: 0.0,
         });
     }
+    if let Some(pair) = layers
+        .windows(2)
+        .find(|pair| pair[0].copper && pair[1].copper)
+    {
+        return Err(format!(
+            "copper layers '{}' and '{}' of board '{path}' touch: put a dielectric layer between them",
+            pair[0].name, pair[1].name
+        ));
+    }
     let total: Real = layers
         .iter()
         .filter(|layer| !layer.copper)

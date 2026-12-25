@@ -2349,15 +2349,18 @@
                                         : conductorIcons[entry.kind]}
                                     class="size-3" />
                             </span>
-                            <span class="truncate" class:text-muted={!entry.enabled}>
+                            <span
+                                class="truncate"
+                                class:text-muted={!entry.enabled}
+                                class:line-through={!entry.enabled}
+                                title={entry.enabled
+                                    ? undefined
+                                    : `${entry.name}: disabled, left out of the model`}>
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                             {@render placeMarks(entry)}
                             {@render tagChips(entry.tags ?? [])}
-                            {#if !entry.enabled}
-                                <span class="text-muted ml-auto text-xs">disabled</span>
-                            {/if}
                             {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
@@ -2429,16 +2432,20 @@
                         {:else}
                             <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
                         {/if}
-                        <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
+                        <span
+                            class="truncate"
+                            class:text-muted={!entry.enabled}
+                            class:line-through={!entry.enabled}
+                            title={entry.enabled
+                                ? undefined
+                                : `${entry.name}: disabled, left out of the model`}>
+                            {entry.name}
+                        </span>
                         {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                         {@render placeMarks(entry)}
                         {@render tagChips(ownTags(entry))}
                         <span class="text-muted ml-auto text-xs">
-                            {entry.enabled
-                                ? isBoardLeaf(entry, details)
-                                    ? ''
-                                    : row.size
-                                : 'disabled'}
+                            {entry.enabled && !isBoardLeaf(entry, details) ? row.size : ''}
                         </span>
                         {@render rowToggles(entry.id, entry.enabled, true)}
                         {@render dropLine(row)}
@@ -2476,15 +2483,18 @@
                                 ]}
                                 style:background={material ? cssColor(material) : undefined}>
                             </span>
-                            <span class="truncate" class:text-muted={!entry.enabled}>
+                            <span
+                                class="truncate"
+                                class:text-muted={!entry.enabled}
+                                class:line-through={!entry.enabled}
+                                title={entry.enabled
+                                    ? undefined
+                                    : `${entry.name}: disabled, left out of the model`}>
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                             {@render placeMarks(entry)}
                             {@render tagChips(entry.tags ?? [])}
-                            {#if !entry.enabled}
-                                <span class="text-muted ml-auto text-xs">disabled</span>
-                            {/if}
                             {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">

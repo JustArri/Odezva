@@ -7,7 +7,7 @@
 import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
 import type { BoardView, ProjectDetails } from '$lib/generated/editor/models';
-import { isBoard, type BoardInfo } from '$lib/boards';
+import { drawnBoardOf, isBoard, type BoardInfo } from '$lib/boards';
 import { useBoardViews } from '$lib/conductors';
 import { useBoardAnchors } from '$lib/anchors';
 
@@ -66,12 +66,23 @@ export function boardError(details: ProjectDetails, node: BoardInfo): string | n
 // Conductors draw boards' copper from these views.
 useBoardViews(boardView);
 // Anchors find boards' pads in them.
-useBoardAnchors((details, node) =>
-    isBoard(node)
-        ? (boardView(details, node)?.anchors.map(({ name, point }) => ({
-              name,
-              point: point as [number, number, number],
-              face: null
-          })) ?? null)
-        : null
-);
+// Anchors find boards' pads, and drawn copper's and vias' ends, in them.
+useBoardAnchors((details, node) => {
+    if (isBoard(node))
+        return (
+            boardView(details, node)?.anchors.map(({ name, point }) => ({
+                name,
+                point: point as [number, number, number],
+                face: null
+            })) ?? null
+        );
+    const board = drawnBoardOf(details, node);
+    if (!board) return null;
+    return (boardView(details, board)?.drawn?.features ?? [])
+        .filter((feature) => feature.node === node.id)
+        .map(({ name, point }) => ({
+            name,
+            point: point as [number, number, number],
+            face: null
+        }));
+});

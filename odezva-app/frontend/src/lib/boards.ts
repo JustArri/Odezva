@@ -23,6 +23,17 @@ export function drawnBoardOf(details: ProjectDetails, node: NodeInfo): BoardInfo
     return null;
 }
 
+/** The board a node is or is in, drawn or read from a file. */
+export function boardOf(details: ProjectDetails, node: NodeInfo): BoardInfo | null {
+    let at: NodeInfo | undefined = node;
+    for (let depth = 0; at && depth <= details.geometry.length; depth++) {
+        if (isBoard(at)) return at;
+        const parent: number | null | undefined = at.parent;
+        at = details.geometry.find((entry) => entry.id === parent);
+    }
+    return null;
+}
+
 /** A board's child kinds: its layers, nets, vias, parts and a part, and drawn copper, zones, vias and fences. */
 export const boardChildKinds = [
     'board_layer',

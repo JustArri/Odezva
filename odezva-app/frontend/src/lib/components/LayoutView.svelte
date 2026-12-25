@@ -34,6 +34,7 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import type {
         Anchor,
+        NodePatch,
         NodeInfo,
         NodeInput,
         PointString,
@@ -69,6 +70,10 @@
     const hiddenNodes = $derived(ui.hidden(store.id));
     const hidden = (id: number | null | undefined) =>
         id != null && hiddenNodes.some((node) => isWithin(details, id, node));
+    /** Whether a node or one it is in is disabled: drawn faint, as it is left out. */
+    const disabled = (id: number | null | undefined) =>
+        id != null &&
+        details.geometry.some((node) => !node.enabled && isWithin(details, id, node.id));
 
     /** The board's layer nodes, top first, and its copper layers' names. */
     const layerNodes = $derived(
@@ -415,7 +420,27 @@
             };
         });
     });
-    let drag = $state<{ handle: Handle; at: Pt } | null>(null);
+    let drag = $state<{ handle: Handle; at: Pt; anchor: Anchor | null } | null>(null);
+
+    /** Whether a handle is a path's first or last point, which may anchor. */
+    const isEnd = (handle: Handle) => {
+        const entry = details.geometry.find((e) => e.id === handle.node);
+        return (
+            entry?.kind === 'copper' &&
+            entry.shape?.type === 'path' &&
+            (handle.k === 0 || handle.k === entry.shape.points.length - 1)
+        );
+    };
+
+    /** Where a dragged point snaps: a path's end to anchors on its layer, but its own. */
+    function dragSnap(handle: Handle, p: Pt) {
+        if (!isEnd(handle) || !view || !board) return { ...snap(p, [], 0, grid), anchor: null };
+        const own = view.drawn?.paths.find((path) => path.node === handle.node)?.layer;
+        const z = view.layers.find((l) => l.name === own)?.top ?? layerZ;
+        const found = targets(view, board.id, z).filter((t) => t.anchor.node !== handle.node);
+        const s = snap(p, found, 8 / scale, grid);
+        return { at: s.at, anchor: s.anchor };
+    }
     let pan = $state<{ from: Pt; center: Pt } | null>(null);
 
     function pointer(event: PointerEvent): Pt {
@@ -433,7 +458,7 @@
         if (tool === 'select') {
             const handle = hitHandle(px, py);
             if (handle) {
-                if (handle.free) drag = { handle, at: handle.at };
+                if (handle.free) drag = { handle, at: handle.at, anchor: null };
                 else error = 'This point is a formula or an anchor: change it in the form.';
                 return;
             }
@@ -467,7 +492,9 @@
         }
         const s = snap(world(px, py), snapTargets, 8 / scale, grid);
         if (drag) {
-            drag = { ...drag, at: snap(world(px, py), [], 0, grid).at };
+            const { at, anchor } = dragSnap(drag.handle, world(px, py));
+            drag = { ...drag, at, anchor };
+            hover = anchor ? { at, anchor, label: null } : null;
             return;
         }
         hover = tool === 'select' ? null : s;
@@ -482,8 +509,9 @@
             if (tool === 'select') return choose(board?.id ?? null);
         }
         if (drag) {
-            const { handle, at } = drag;
+            const { handle, at, anchor } = drag;
             drag = null;
+            hover = null;
             const entry = details.geometry.find((e) => e.id === handle.node);
             if (!entry || (entry.kind !== 'copper' && entry.kind !== 'zone')) return;
             const info = entry.kind === 'copper' ? entry.shape : entry.outline;
@@ -491,6 +519,17 @@
             const shape = toSource(info) as ShapeString;
             if (shape.type !== 'path' && shape.type !== 'polygon') return;
             const points = [...shape.points];
+            // An end dropped on a pad or another end follows it.
+            if (anchor && entry.kind === 'copper') {
+                points[handle.k] = { ...points[handle.k], x: '0', y: '0' };
+                const end = handle.k === 0 ? 'start' : 'end';
+                return attempt(() =>
+                    edits.nodes.update(store, handle.node, {
+                        shape: { ...shape, points },
+                        [end]: anchor
+                    } as NodePatch)
+                );
+            }
             points[handle.k] = { ...points[handle.k], x: literal(at[0]), y: literal(at[1]) };
             return attempt(() =>
                 edits.nodes.update(store, handle.node, { [handle.field]: { ...shape, points } })
@@ -555,7 +594,8 @@
 </script>
 
 <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
-    <div class="border-line bg-panel flex flex-wrap items-center gap-1 border-b px-2 py-1 text-xs">
+    <div
+        class="border-line bg-panel flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b px-2 text-xs whitespace-nowrap">
         {#each tools as t (t.id)}
             <button
                 type="button"
@@ -685,7 +725,8 @@
                         ? 'var(--color-accent, #2563eb)'
                         : colorOf(piece.layer)}
                     fill-opacity={(current ? (fill ? 0.38 : 0.85) : fill ? 0.1 : 0.25) *
-                        (picked(piece.node) ? 0.9 : 1)} />
+                        (picked(piece.node) ? 0.9 : 1) *
+                        (disabled(piece.node) ? 0.25 : 1)} />
             {/each}
             {#each view?.barrels ?? [] as barrel, k (k)}
                 {#if !hidden(barrel.node)}
@@ -694,6 +735,7 @@
                         cy={sy(barrel.at[1])}
                         r={Math.max(barrel.radius * scale, 1)}
                         fill="#222"
+                        fill-opacity={disabled(barrel.node) ? 0.25 : 1}
                         stroke={picked(barrel.node) ? 'var(--color-accent, #2563eb)' : 'none'}
                         stroke-width="2" />
                 {/if}
@@ -811,7 +853,10 @@
             {#each (view?.drawn?.issues ?? []).slice(0, 3) as issue, k (k)}
                 <span class="text-danger">{issue.message}</span>
             {/each}
-            <span>{unit} · drag pans, wheel zooms; Enter ends a line, Esc cancels</span>
+            <span>
+                {unit} · drag pans, wheel zooms; Enter ends a line, Esc cancels · keys: T trace, P polygon,
+                Z zone, V via, F fence, C part, Esc select, Delete removes, Ctrl+Z undoes
+            </span>
         </div>
         {#if error}
             <button

@@ -236,9 +236,12 @@ export function complete(
         if (label.includes(lower)) return 1;
         return -1;
     };
+    // A word that already names something is offered only longer names
+    // that start with it: Tab must not turn `er` into `interp(`.
+    const exact = candidates.some((item) => item.label === word);
     const items = candidates
         .map((item) => ({ item, rank: rank(item) }))
-        .filter(({ rank, item }) => rank >= 0 && item.label !== word)
+        .filter(({ rank, item }) => rank >= 0 && item.label !== word && !(exact && rank > 0))
         .sort((a, b) => a.rank - b.rank)
         .map(({ item }) => item)
         .slice(0, 12);

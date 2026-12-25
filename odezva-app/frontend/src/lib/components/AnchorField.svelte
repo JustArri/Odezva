@@ -5,6 +5,7 @@
     import { anchorNames, nodeChoices, offsetsFor, placePoint } from '$lib/anchors';
     import { constant } from '$lib/geometry';
     import { nodeOf } from '$lib/nodes';
+    import { boardOf } from '$lib/boards';
     import { axesOf } from '$lib/points';
     import { axisIndex, type Vec3 } from '$lib/solids';
     import { projectContext } from '$lib/state/context';
@@ -47,6 +48,10 @@
 
     /** Anchors at the node's feature, or frees the point where it is now. */
     function setNode(value: string) {
+        const chosen = value ? nodeOf(details, Number(value)) : null;
+        // A part's pads are its board's anchors: its first pad, then any.
+        const board = chosen?.kind === 'board_part' ? boardOf(details, chosen) : null;
+        if (chosen && board) return send({ anchor: { node: board.id, at: `${chosen.name}.1` } });
         if (value) return send({ anchor: { node: Number(value), at: null } });
         const placed = placePoint(details, point, owner);
         const world = placed
@@ -96,7 +101,9 @@
                         <p>
                             The point sits at this place of the anchor node, with the offsets below
                             from it in the place's frame: z out of a face, x and y across it. It
-                            moves, turns and resizes with the node.
+                            moves, turns and resizes with the node. A board's pads are its anchors,
+                            by reference and number (C1.1, or C1.1@B.Cu dropped to another copper
+                            layer): choosing a part picks its board at its pad 1.
                         </p>
                     </Help>
                 </span>
