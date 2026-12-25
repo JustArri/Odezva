@@ -334,6 +334,16 @@ impl General {
         Ok(())
     }
 
+    /// Whether any E point is nonlinear: it reads the other components
+    /// around it.
+    pub fn nonlinear(&self) -> bool {
+        Component::E.iter().any(|c| {
+            self.points[c.index()]
+                .iter()
+                .any(|p| p.nonlinear != (0.0, 0.0))
+        })
+    }
+
     /// How many H points lie in magnetized ferrites.
     pub fn ferrite_points(&self) -> usize {
         self.ferrite.as_ref().map_or(0, Ferrite::len)

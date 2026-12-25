@@ -2076,9 +2076,9 @@ impl<'a> Problem<'a> {
     }
 
     /// The planes a run steps below: those every drive, each a discrete
-    /// port's or a source's sheet, lies on, where its field is even. Runs
-    /// on a GPU, Bloch-periodic ones, with ferrites or a model with
-    /// waveguide ports step the whole grid.
+    /// port's or a source's sheet, lies on, where its field is even.
+    /// Bloch-periodic runs, ferrites, a model with waveguide ports and,
+    /// on a GPU, nonlinear materials step the whole grid.
     fn mirror(
         &self,
         drivers: &[Driver],
@@ -2087,7 +2087,7 @@ impl<'a> Problem<'a> {
         general: &General,
     ) -> Option<symmetry::Mirror> {
         if self.planes.is_empty()
-            || gpu
+            || (gpu && general.nonlinear())
             || bloch
             || general.ferrite_points() > 0
             || !self.ports.modes.is_empty()
@@ -2631,7 +2631,9 @@ impl<'a> Problem<'a> {
         if general.ferrite_points() > 0 && opened.is_some() {
             return Err(failed("ferrites step on the CPU only".into()));
         }
-        let mirror = self.mirror(&drivers, opened.is_some(), bloch.is_some(), &general);
+        let mirror = self
+            .mirror(&drivers, opened.is_some(), bloch.is_some(), &general)
+            .map(std::sync::Arc::new);
         if let Some(mirror) = &mirror {
             let name = match terminal {
                 Some(_) => format!("excitation '{}'", drivers[0].name),
@@ -2642,7 +2644,7 @@ impl<'a> Problem<'a> {
                 mirror.describe(1e-3, "mm")
             ));
         }
-        fields.set_mirror(mirror.map(std::sync::Arc::new));
+        fields.set_mirror(mirror.clone());
         let mut outer_run = match &self.outer {
             Some(outer) if opened.is_none() => Some(outer.run(
                 General::new(input, &outer.space, &self.materials).map_err(failed)?,
@@ -2761,6 +2763,7 @@ impl<'a> Problem<'a> {
                     &general,
                     &lumped,
                     bloch.as_ref().map(|(bloch, ..)| (bloch, &bloch_waves[..])),
+                    mirror.as_deref(),
                 )
                 .map_err(failed)?;
                 let mut gpu = gpu;
@@ -2781,6 +2784,7 @@ impl<'a> Problem<'a> {
                             first: Vec::new(),
                             varies: Vec::new(),
                         },
+                        None,
                         None,
                     )
                     .map_err(failed)?;

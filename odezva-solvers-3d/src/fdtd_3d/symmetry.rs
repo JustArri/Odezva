@@ -90,16 +90,29 @@ impl Mirror {
     /// for: two per plane it lies below, one on it, none above.
     pub fn weight(&self, component: Component, p: [usize; 3]) -> f64 {
         let lattice = component.lattice();
-        self.planes.iter().fold(1.0, |weight, (plane, _)| {
-            let (q, m) = (p[plane.axis], plane.p);
-            weight
-                * match lattice[plane.axis] {
-                    Lattice::Node if q == m => 1.0,
-                    Lattice::Node if q < m => 2.0,
-                    Lattice::Cell if q < m => 2.0,
-                    _ => 0.0,
-                }
-        })
+        (0..3)
+            .map(|axis| self.axis_weight(axis, lattice[axis], p[axis]))
+            .product()
+    }
+
+    /// [`Mirror::weight`]'s share along `axis`, for point `p` of `lattice`.
+    pub fn axis_weight(&self, axis: usize, lattice: Lattice, p: usize) -> f64 {
+        match self.planes.iter().find(|(plane, _)| plane.axis == axis) {
+            None => 1.0,
+            Some((plane, _)) => match lattice {
+                Lattice::Node if p == plane.p => 1.0,
+                Lattice::Node | Lattice::Cell if p < plane.p => 2.0,
+                _ => 0.0,
+            },
+        }
+    }
+
+    /// A GPU's copy of point `index` of a component at `base` from its
+    /// image, the source's top bit set where the image is negated.
+    pub fn copy(&self, component: Component, base: usize, index: usize) -> [u32; 2] {
+        let (source, sign) = self.fold(component, index);
+        let negate = if sign < 0.0 { 1 << 31 } else { 0 };
+        [(base + index) as u32, (base + source) as u32 | negate]
     }
 
     /// The planes' notes for a run's warnings.

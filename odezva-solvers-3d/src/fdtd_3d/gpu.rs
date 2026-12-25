@@ -16,6 +16,7 @@ use super::{
     source::{Correction, Corrections, Incident},
     space::{Component, Lattice, NONE, Space, plane_indices},
     subgrid::coupling::GpuLists,
+    symmetry::Mirror,
 };
 use crate::recording::Needs;
 use bytemuck::{Pod, Zeroable};
@@ -389,6 +390,10 @@ struct Pipelines {
     /// Per axis, H's ghosts' copies and E's periodic ones, with their count.
     copies_h: Vec<(wgpu::ComputePipeline, usize)>,
     copies_e: Vec<(wgpu::ComputePipeline, usize)>,
+    /// A half run's values above its planes taken from their images after
+    /// H's and E's update, with their count.
+    mirror_h: Option<(wgpu::ComputePipeline, usize)>,
+    mirror_e: Option<(wgpu::ComputePipeline, usize)>,
     /// Per periodic axis of a Bloch-periodic run, H's ghosts and E's last
     /// nodes turned by the phase across the period, with their count.
     wraps_h: Vec<(wgpu::ComputePipeline, usize)>,
@@ -615,6 +620,7 @@ impl Gpu {
         general: &General,
         lumped: &Lumped,
         bloch: Option<(&Bloch, &[BlochWave])>,
+        mirror: Option<&Mirror>,
     ) -> Result<Self, String> {
         let parts = if bloch.is_some() { 2 } else { 1 };
         let Opened {
@@ -627,7 +633,11 @@ impl Gpu {
         let layout = space.layout;
         let s = layout.s;
         let size = layout.size();
-        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        // A half run's update ends at its planes' nodes.
+        let half = |axis: usize| mirror.and_then(|mirror| mirror.end(axis, Lattice::Node));
+        let n: [usize; 3] =
+            std::array::from_fn(|axis| half(axis).map_or(space.lines[axis].len(), |end| end - 1));
+        let stepped: [usize; 3] = std::array::from_fn(|axis| half(axis).unwrap_or(s[axis]));
         if 6 * size >= NEGATE as usize {
             return Err("the grid has too many points for the GPU's indices".into());
         }
@@ -640,6 +650,10 @@ impl Gpu {
         let mut axes = Vec::with_capacity(s.iter().sum());
         for (axis, pml) in space.pml.iter().enumerate() {
             let (node, cell) = (Lattice::Node.index(), Lattice::Cell.index());
+            // A half run's points weigh their images in the energy.
+            let weight = |lattice: Lattice, p: usize| {
+                mirror.map_or(1.0, |mirror| mirror.axis_weight(axis, lattice, p))
+            };
             for p in 0..s[axis] {
                 axes.push(Axis {
                     inv_node: space.inverse[axis][node][p] as f32,
@@ -650,8 +664,8 @@ impl Gpu {
                     c_cell: pml.c[cell][p] as f32,
                     slab_node: pml.slab[node][p],
                     slab_cell: pml.slab[cell][p],
-                    len_node: space.length[axis][node][p] as f32,
-                    len_cell: space.length[axis][cell][p] as f32,
+                    len_node: (space.length[axis][node][p] * weight(Lattice::Node, p)) as f32,
+                    len_cell: (space.length[axis][cell][p] * weight(Lattice::Cell, p)) as f32,
                 });
             }
         }
@@ -848,6 +862,19 @@ impl Gpu {
                     add(&mut copies, component, 0, count - 1);
                 }
             }
+            // A half run's first cells above its plane take their images.
+            if let Some(mirror) = mirror
+                && let Some(end) = mirror.end(axis, Lattice::Cell)
+            {
+                for component in Component::H {
+                    if component.lattice()[axis] == Lattice::Cell {
+                        let base = component.index() * size;
+                        for index in plane_indices(&layout, axis, end) {
+                            copies.push(mirror.copy(component, base, index));
+                        }
+                    }
+                }
+            }
             ranges_h.push(start..copies.len());
             let start = copies.len();
             for component in Component::E {
@@ -896,6 +923,68 @@ impl Gpu {
             }
         }
 
+        // A half run's values above its planes that walls, general points,
+        // sheets and wires read or write, from their images after each
+        // update, H's then E's: each steps there as its partner below.
+        let mut mirrored = (0..0, 0..0);
+        if let Some(mirror) = mirror {
+            let mut points: Vec<(Component, usize)> = Vec::new();
+            for wall in &space.walls.list {
+                points.push((wall.component, wall.index));
+                points.extend(wall.terms.iter().map(|&(c, i, _)| (c, i)));
+            }
+            for lent in &space.walls.electric {
+                points.push((lent.component, lent.index));
+                points.extend(lent.terms.iter().map(|&(c, i, _)| (c, i)));
+            }
+            for component in Component::ALL {
+                points.extend(
+                    space.sites[component.index()]
+                        .iter()
+                        .map(|site| (component, site.index)),
+                );
+            }
+            for sheet in &lumped.sheets {
+                points.push((Component::ALL[sheet.place / size], sheet.place % size));
+            }
+            for segment in &space.oblique.segments {
+                points.extend(segment.taps.iter().map(|&(c, i, ..)| (c, i)));
+            }
+            points.sort_by_key(|&(c, i)| (c.index(), i));
+            points.dedup_by_key(|&mut (c, i)| (c.index(), i));
+            for electric in [false, true] {
+                let start = copies.len();
+                for &(component, index) in points.iter().filter(|(c, _)| c.electric() == electric) {
+                    if mirror.fold(component, index).0 != index {
+                        copies.push(mirror.copy(component, component.index() * size, index));
+                    }
+                }
+                if electric {
+                    mirrored.1 = start..copies.len();
+                } else {
+                    mirrored.0 = start..copies.len();
+                }
+            }
+        }
+        // What the recording reads above a half run's planes it reads at
+        // their images, as the CPU's fields do.
+        let fold_reads = |reads: Vec<u32>| -> Vec<u32> {
+            match mirror {
+                None => reads,
+                Some(mirror) => reads
+                    .into_iter()
+                    .map(|index| {
+                        let index = index as usize;
+                        if index >= 6 * size {
+                            return index as u32;
+                        }
+                        let component = Component::ALL[index / size];
+                        (component.index() * size + mirror.fold(component, index % size).0) as u32
+                    })
+                    .collect(),
+            }
+        };
+
         // The recording's reads, per tap.
         let mut taps = HashMap::new();
         let mut largest = 0;
@@ -903,7 +992,7 @@ impl Gpu {
         for tap in 0..tap_count {
             let mesh = mesh.expect("taps come from a mesh");
             for needs in [Needs::Both, Needs::Electric, Needs::Magnetic] {
-                let reads = mesh.tap_reads(tap, needs);
+                let reads = fold_reads(mesh.tap_reads(tap, needs));
                 if needs == Needs::Both {
                     largest += reads.len();
                 }
@@ -917,7 +1006,7 @@ impl Gpu {
                     .into(),
             );
         }
-        let mut every_step = mesh.map(GridMesh::step_reads).unwrap_or_default();
+        let mut every_step = fold_reads(mesh.map(GridMesh::step_reads).unwrap_or_default());
         let wall_losses = mesh.map(GridMesh::wall_losses).unwrap_or_default();
         // A batch takes at least one step, whatever it reads.
         let extra_reads = lumped.sheets.len()
@@ -1231,7 +1320,8 @@ impl Gpu {
         let source = shader(ShaderSpec {
             n,
             s,
-            grid: grid(s),
+            grid: grid(stepped),
+            mirrored: (mirrored.0.clone(), mirrored.1.clone()),
             size,
             targets: (jh, je),
             aux: (ae, ah),
@@ -1445,6 +1535,10 @@ impl Gpu {
             general_h: some(counts[1], "general_h").map(|pipeline| (pipeline, counts[1])),
             copies_h: copy_pipelines(&ranges_h, "h"),
             copies_e: copy_pipelines(&ranges_e, "e"),
+            mirror_h: some(mirrored.0.len(), "mirror_h")
+                .map(|pipeline| (pipeline, mirrored.0.len())),
+            mirror_e: some(mirrored.1.len(), "mirror_e")
+                .map(|pipeline| (pipeline, mirrored.1.len())),
             wraps_h: wraps_h
                 .iter()
                 .map(|(axis, range, ..)| (pipeline(&format!("wrap_h{axis}")), range.len()))
@@ -1461,7 +1555,7 @@ impl Gpu {
         };
         Ok(Self {
             adapter: name,
-            s,
+            s: stepped,
             targets: (jh, je),
             waves,
             values,
@@ -1881,6 +1975,11 @@ impl Gpu {
                     pass.set_pipeline(&p.update_h);
                     pass.dispatch_workgroups(grid[0], grid[1], z_h);
                     stamp(&mut pass, "update_h");
+                    if let Some((pipeline, count)) = &p.mirror_h {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "mirror_h");
+                    }
                     if let Some((pipeline, count)) = &p.walls_h {
                         pass.set_pipeline(pipeline);
                         pass.dispatch_workgroups(linear(*count), 1, 1);
@@ -1925,6 +2024,11 @@ impl Gpu {
                     pass.set_pipeline(&p.update_e);
                     pass.dispatch_workgroups(grid[0], grid[1], z_e);
                     stamp(&mut pass, "update_e");
+                    if let Some((pipeline, count)) = &p.mirror_e {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                        stamp(&mut pass, "mirror_e");
+                    }
                     // Before the walls, which read E, as on the CPU.
                     if let Some((pipeline, count)) = &p.wire_inject {
                         pass.set_pipeline(pipeline);
@@ -2265,6 +2369,8 @@ struct ShaderSpec<'a> {
     s: [usize; 3],
     /// The update's workgroups along each axis.
     grid: [u32; 3],
+    /// A half run's copies from images after H's and E's update.
+    mirrored: (std::ops::Range<usize>, std::ops::Range<usize>),
     size: usize,
     targets: (usize, usize),
     aux: (usize, usize),
@@ -2471,6 +2577,22 @@ fn shader(spec: ShaderSpec) -> String {
             copies += &format!(
                 "@compute @workgroup_size(64)
 fn copy_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
+    if id.x < {count}u {{
+        copy({start}u + id.x);
+    }}
+}}
+
+",
+                count = range.len(),
+                start = range.start,
+            );
+        }
+    }
+    for (field, range) in [("h", &spec.mirrored.0), ("e", &spec.mirrored.1)] {
+        if !range.is_empty() {
+            copies += &format!(
+                "@compute @workgroup_size(64)
+fn mirror_{field}(@builtin(global_invocation_id) id: vec3<u32>) {{
     if id.x < {count}u {{
         copy({start}u + id.x);
     }}

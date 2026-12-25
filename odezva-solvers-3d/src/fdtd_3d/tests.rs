@@ -8182,7 +8182,7 @@ fn a_free_wire_along_the_axes_holds_under_a_plane_wave() {
 /// A dipole of two bars along z, centered in a 40 × 40 × 60 mm box, fed
 /// by a discrete port across its gap; with an E monitor over the box at
 /// 2.5 GHz. Run with `symmetry` set as given, over a fixed time.
-fn mirrored_dipole(symmetry: &str) -> Results<Array> {
+fn mirrored_dipole(symmetry: &str, solver: &dyn Solver) -> Results<Array> {
     let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
     for (name, low, high) in [("lower", "10", "29"), ("upper", "31", "50")] {
         project
@@ -8213,25 +8213,36 @@ fn mirrored_dipole(symmetry: &str) -> Results<Array> {
         .unwrap();
     s_parameters(&mut project);
     region_monitor(&mut project, "2.5", ("0", "0", "0"), ("40", "40", "60"));
-    run_setup(
+    run_on(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        SolverSetup::new(&solver.info().id)
             .with("cells_per_wavelength", "15")
             .with("frequency_points", "11")
             .with_choice("symmetry", symmetry)
             .with_choice("stop", "duration")
             .with_choice("time_limit", "set")
             .with("max_time", "3"),
+        solver,
     )
     .unwrap()
 }
 
 #[test]
 fn a_dipole_on_two_mirror_planes_steps_a_quarter_of_the_grid_alike() {
+    quarter_alike(&Fdtd3d, 1e-9);
+    match super::gpu::probe() {
+        Ok(_) => quarter_alike(&Fdtd3dGpu, 1e-5),
+        Err(error) => eprintln!("GPU part skipped: {error}"),
+    }
+}
+
+/// The dipole's S11 and monitor stepping a quarter of the grid on
+/// `solver` against the whole, within `tolerance` of their largest.
+fn quarter_alike(solver: &dyn Solver, tolerance: f64) {
     let started = std::time::Instant::now();
-    let whole = mirrored_dipole("off");
+    let whole = mirrored_dipole("off", solver);
     let between = std::time::Instant::now();
-    let quarter = mirrored_dipole("auto");
+    let quarter = mirrored_dipole("auto", solver);
     eprintln!(
         "whole {:.2} s, quarter {:.2} s",
         (between - started).as_secs_f64(),
@@ -8255,7 +8266,7 @@ fn a_dipole_on_two_mirror_planes_steps_a_quarter_of_the_grid_alike() {
         .map(|(a, b)| (*a - *b).abs())
         .fold(0.0, f64::max);
     eprintln!("S11 differs by up to {worst:.2e}");
-    assert!(worst < 1e-9, "S11 differs by up to {worst}");
+    assert!(worst < tolerance, "S11 differs by up to {worst}");
     let index = |results: &Results<Array>| {
         results
             .outputs
@@ -8282,7 +8293,7 @@ fn a_dipole_on_two_mirror_planes_steps_a_quarter_of_the_grid_alike() {
         worst / scale
     );
     assert!(
-        worst < 1e-9 * scale,
+        worst < tolerance * scale,
         "the monitor differs by up to {worst} of {scale}"
     );
 }
