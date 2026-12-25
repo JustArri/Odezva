@@ -1,6 +1,7 @@
 //! Lumped elements, discrete ports and sources on the 3D grid: each a path
-//! of E edges between two nodes, its device on the path's middle edge and
-//! the rest a perfect wire, as CST's discrete edge ports are.
+//! of E edges between two nodes, its device on the path's middle edge (or
+//! the free edge nearest it) and the rest a perfect wire, as CST's
+//! discrete edge ports are.
 //!
 //! A path runs from the element's position to its end along x, then y,
 //! then z, through the grid's nodes. Its wire edges hold E at 0; its device
@@ -131,7 +132,28 @@ impl Edges {
             if path.is_empty() {
                 return Err(format!("{what} ends where it starts"));
             }
-            let middle = path.len() / 2;
+            // The device takes the middle edge, or if the grid holds that one
+            // at 0 or a wall cuts it, the free edge nearest the middle: a
+            // part from pad center to pad center has its one free edge in
+            // the gap, wherever the pads' mesh lines fall.
+            let free = |&(axis, p, _): &(usize, [usize; 3], f64)| {
+                let component = Component::along(true, axis);
+                let index = space.layout.at(p);
+                let place = component.index() * size + index;
+                let entry = match space.walls.wire_edge(place) {
+                    Some(before) => &space.table[before as usize],
+                    None => space.entry(component, index),
+                };
+                let site = space.sites[component.index()]
+                    .iter()
+                    .any(|site| site.index == index);
+                (site || entry.a != 0.0 || entry.b != 0.0)
+                    && space.walls.share(component, index) >= 1.0
+            };
+            let middle = (0..path.len())
+                .filter(|&k| free(&path[k]))
+                .min_by_key(|&k| (k.abs_diff(path.len() / 2), k))
+                .unwrap_or(path.len() / 2);
             for (k, &(axis, p, sign)) in path.iter().enumerate() {
                 let component = Component::along(true, axis);
                 let index = space.layout.at(p);

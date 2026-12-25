@@ -3173,6 +3173,62 @@ fn strip_run(project: &mut Project) -> Results<Array> {
 }
 
 #[test]
+fn a_part_from_pad_center_to_pad_center_feeds_across_the_gap() {
+    // A long pad and a short one along z with a 1 mm gap: the port's
+    // path from the long pad's foot to the short one's center has its
+    // middle edge in the long pad, and its one free edge in the gap.
+    let mut project = Project::new(
+        "pads".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new("1".into(), "3".into()),
+    )
+    .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid(("0", "0", "0"), ("4", "4", "24")),
+        ))
+        .unwrap();
+    for (name, from, to) in [("long", "4", "14"), ("short", "15", "17")] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                PEC,
+                cuboid(("1", "1", from), ("3", "3", to)),
+            ))
+            .unwrap();
+    }
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "feed".into(),
+            signal: None,
+            kind: ExcitationKind::DiscretePort {
+                position: point("2", "2", "4"),
+                end: Some(point("2", "2", "16")),
+                modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
+                    polarization: Polarization { angle: "0".into() },
+                }],
+                impedance: Some("50".into()),
+                load: None,
+            },
+        })
+        .unwrap();
+    run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "30")
+            .with_choice("time_limit", "set")
+            .with("max_time", "0.1"),
+    )
+    .expect("the device takes the edge across the gap");
+}
+
+#[test]
 fn a_discrete_port_across_a_strip_line_sees_both_halves() {
     for resistance in [50.0, 300.0] {
         let mut project = strip_line();
