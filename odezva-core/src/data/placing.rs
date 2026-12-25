@@ -520,9 +520,13 @@ impl ProjectDefinition {
                 )));
             }
             let id = self.geometry.resolve(&node)?;
-            let (shape, _) = self
-                .solid_of(id, &|_| 1.0)
-                .expect("checked with the anchor");
+            let Some((shape, _)) = self.solid_of(id, &|_| 1.0) else {
+                return Err(invalid(format!(
+                    "{path}: '{at}' of '{}' is no face of a solid; a gap spans the flat faces \
+                     of boxes, polygons and extrusions, and a board's pads are anchored as points",
+                    self.geometry.path(id)
+                )));
+            };
             let zeros = shape.clone().map(&mut |_, _| 0.0);
             let layout = self
                 .stored_profile_of(id)
