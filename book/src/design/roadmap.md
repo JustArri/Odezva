@@ -165,10 +165,9 @@ Left from the [conversion results](conversion.md):
   value ([design](units-rescale.md)).
 - **Colors**: done, as property variables in color expressions (`$eps_r`,
   `$sigma`), see [materials](../project/materials.md#preview-color).
-- **Save as** (asked 2026-12-25): to do. Saves an open project under a
-  new name or folder as a project of its own, which stays open in place
-  of the original; the original keeps its last saved state. On the
-  editor's API and in the project bar.
+- **Save as**: done. Saves an open project under a new name and folder
+  as a project of its own, which the GUI goes on in; the original keeps
+  its last saved state ([files](../files.md#folders)).
 
 ## 6. Solvers and jobs
 

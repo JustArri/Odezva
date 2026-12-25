@@ -36,6 +36,7 @@ or hold characters some systems refuse in file names.
 
 | Request | Does |
 |---|---|
+| `POST /api/projects/{id}/save_as` | Saves an open project, as it is now, as a new project, `{"name": …, "folder"?: …}`, into a folder that exists (left out: the project's own) and opens the copy; answers its summary. The project itself stays open as it was, unsaved edits and jobs included; the copy has no jobs and no undo history |
 | `GET /api/saved-projects` | Every saved project, by name, with its `folder` (`""` at the top, else a path such as `antennas/patches`), `dimension`, `created` and `modified` |
 | `PUT /api/saved-projects/{id}/name` | Renames a project in its file; the body is the name as a JSON string. An open project is renamed too, its other edits left unsaved |
 | `PUT /api/saved-projects/{id}/folder` | Moves a project into a folder that exists; the body is the path as a JSON string |

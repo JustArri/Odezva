@@ -380,7 +380,10 @@ close the project. Edits made by scripts are not in it.
 ## Saving
 
 Projects are kept open in the editor service until you close them. Save
-writes the project file. Leaving or reloading the page with an unsaved
+writes the project file. **Save as** saves the project, as it is now, as a new
+one under a name and folder you give (its own folder to start with), and
+goes on in the copy, on the same page: the original closes, its file as
+last saved, and its jobs stay with it. Leaving or reloading the page with an unsaved
 project asks first (the edits would stay in the editor, but the undo history
 would not).
 
