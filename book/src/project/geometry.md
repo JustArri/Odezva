@@ -975,7 +975,10 @@ and holds the copper you draw.
     again to close; *Fill the whole board* makes a zone without an
     outline.
   - **Via** (V), **via fence** (F, on the trace it follows) and **part**
-    (C, of the package chosen).
+    (C, of the package chosen). A part is named by its kind's letter, R
+    for a resistor, C for a capacitor, L for an inductor or U for any
+    other, and the next free number; *Add a part* in the tree asks the
+    same.
 
   Points snap to the grid and, within 8 pixels, to pads, trace ends and
   vias on the current layer; snapping to one writes an anchor, so the
@@ -983,8 +986,11 @@ and holds the copper you draw.
   on copper of its net without an anchor amber; ends on the board's
   edge, where a port goes, are left alone. While a trace is drawn or
   selected, the largest clearance of another net's zone on its layer is
-  drawn around it. New copper goes in the net chosen beside the layer;
-  vias and fences go in the board's vias, in the net of that name.
+  drawn around it. New copper goes in the net chosen beside the layer,
+  where **+** adds a net to the layer by name; vias and fences go in the
+  board's vias, in the net of that name. Elements and discrete ports and
+  sources are drawn over the board as their paths seen from above, named,
+  elements amber and the rest magenta; one along z shows as a dot.
   Disabled copper and vias are drawn faint, and in the tree a disabled
   node's name is struck through.
 

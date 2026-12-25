@@ -1938,3 +1938,20 @@ tenfold and the residual is under 1e-7. Test runs take two threads, and
 the slowest tests stop where their checks stop changing. The suite went
 from 552 s to 343 s, and a run's per-test times are worth reading as a
 step count against its setup time before trimming steps.
+
+
+## Views that blanked on every edit of a board
+
+**Symptom.** With a drawn board, every edit blanked the layout view
+("Drawing the board…") for a moment, the 3D view said a solid had a
+field without a value, and the tree showed the board as having no
+material.
+
+**Cause.** The GUI keys a board's view by everything in the board, so
+an edit asks the editor for a new one, and until it came the views had
+no board at all. A board has no material of its own either, yet its row
+in the tree printed one.
+
+**Fix.** While a board's new view loads, the views draw its last one;
+the 3D view says "Drawing the board…" only for a board never drawn, and
+a board's row names no material.
