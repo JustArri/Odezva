@@ -1917,3 +1917,24 @@ a neighbor face (the tests press the button itself); and `getByRole`
 names match by substring unless `exact` (a corner "View from top front
 left" for "View from top", a tab's "Close … undo" for "Undo").
 
+
+## A periodic cell whose ports took two minutes to set up
+
+**Symptom.** The 3D tests had grown to over nine minutes. A periodic
+cell with two ports stepped in seconds but spent 117 s before its first
+step.
+
+**Cause.** The ports' mode solver retries in a Krylov space twice the
+size until every pair's relative residual is under 1e-9. On these cross
+sections (some 1,700 unknowns) rounding holds the residual at 1.0–1.3e-9,
+so most solves used all five attempts, up to a space of 768, each
+doubling some five times the cost of the last. The suite had a second
+cost: every test's run took half the machine's threads while some 30
+tests ran at once, so their workers outnumbered the cores many times and
+spun waiting on each other.
+
+**Fix.** A solve also stops when a doubling no longer cuts the residual
+tenfold and the residual is under 1e-7. Test runs take two threads, and
+the slowest tests stop where their checks stop changing. The suite went
+from 552 s to 343 s, and a run's per-test times are worth reading as a
+step count against its setup time before trimming steps.
