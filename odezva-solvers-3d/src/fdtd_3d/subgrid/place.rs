@@ -71,9 +71,10 @@ pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(
     Ok(())
 }
 
-/// Per axis, the span the fine box must hold: the model's objects but
-/// those of the background's material, its sheets, wires, elements and
-/// ports, and the outputs' points and regions.
+/// Per axis, the span the fine box must hold: the model's conductors,
+/// its sheets, wires, elements and ports, and the outputs' points and
+/// regions. Dielectrics may cross the box's surface: the coarse grid
+/// holds them too.
 pub(in super::super) fn reach(
     model: &Model,
     materials: &Materials,
@@ -117,7 +118,7 @@ pub(in super::super) fn reach(
     let boxes = materials
         .objects
         .iter()
-        .filter(|(_, _, material)| *material != materials.background)
+        .filter(|(_, _, material)| materials.media[*material].pec)
         .map(|(_, bounds, _)| *bounds)
         .chain(materials.resistive.iter().map(|sheet| sheet.bounds));
     for bounds in boxes {
@@ -269,9 +270,9 @@ pub(in super::super) fn boxed(
 
 /// The coarse grid on `lines` around `fine`, stepping at its time step,
 /// or with `local` at its own (`courant` of its limit), as many of the
-/// fine box's steps at once as fit, `local` at most: the background
-/// alone, the model's objects set aside while it is built. Returns a note
-/// on the local time steps, or why there are none.
+/// fine box's steps at once as fit, `local` at most: the model's
+/// conductors, sheets and wires set aside while it is built, since the
+/// box holds them; its dielectrics kept. Returns a note on the local time steps, or why there are none.
 pub(in super::super) fn outer(
     input: &SolverInput,
     fine: &Space,
@@ -292,7 +293,11 @@ pub(in super::super) fn outer(
     let shared = fine.dt * fastest * sum.sqrt();
     let steps = local.map_or(1, |most| ((courant_limit / shared) as usize).clamp(1, most));
     let courant = shared * steps as f64;
-    let objects = std::mem::take(&mut materials.objects);
+    let objects = materials.objects.clone();
+    let media = &materials.media;
+    materials
+        .objects
+        .retain(|(_, _, material)| !media[*material].pec);
     let resistive = std::mem::take(&mut materials.resistive);
     let wires = std::mem::take(&mut materials.wires);
     let coarse = Space::new(input, lines, materials, settings, courant);
@@ -303,8 +308,13 @@ pub(in super::super) fn outer(
     if (coarse.dt / (steps as f64 * fine.dt) - 1.0).abs() > 1e-9 {
         return Err("the coarse grid steps at another time step than the fine box".into());
     }
-    let eps = materials.media[materials.background].eps;
-    let mut outer = Outer::new(coarse, fine, origin, extent, eps)?;
+    let mut outer = Outer::new(
+        coarse,
+        fine,
+        origin,
+        extent,
+        (&materials.values, materials.background),
+    )?;
     let note = match local {
         None => None,
         Some(_) if steps == 1 => Some(

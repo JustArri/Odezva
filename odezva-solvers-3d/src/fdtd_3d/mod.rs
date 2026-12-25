@@ -1681,12 +1681,22 @@ impl<'a> Problem<'a> {
             subgrid::refuse(model, &materials)?;
             let reach = subgrid::reach(model, &materials, &edges, &path_ends);
             let margin = settings.number("subgrid_margin").max(0.0) * near;
+            // Dielectrics may lie outside the box: the coarse cells near
+            // the model as fine as the densest asks.
+            let around = &materials.media[materials.background];
+            let index = materials
+                .objects
+                .iter()
+                .map(|(_, _, material)| &materials.media[*material])
+                .filter(|medium| !medium.pec)
+                .map(|medium| (medium.eps * medium.mu / (around.eps * around.mu)).sqrt())
+                .fold(1.0, f64::max);
             match subgrid::boxed(
                 &lines,
                 reach,
                 margin,
                 local.map_or(0, |ratio| ratio + 3),
-                (near, near * max_cell_far),
+                (near / index, near * max_cell_far),
                 ratio,
                 &line_settings,
             ) {

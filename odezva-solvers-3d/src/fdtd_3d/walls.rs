@@ -153,6 +153,23 @@ pub(super) struct Walls {
 }
 
 impl Walls {
+    /// The places (component · size + index) whose update a wall, a cut
+    /// share, a borrowing or a thin wire changes.
+    pub fn changed(&self) -> HashSet<usize> {
+        self.places
+            .keys()
+            .chain(self.shares.keys())
+            .chain(self.cut_shares.keys())
+            .chain(self.wire_edges.keys())
+            .copied()
+            .chain(
+                self.electric
+                    .iter()
+                    .map(|lent| lent.component.index() * self.size + lent.index),
+            )
+            .collect()
+    }
+
     /// The walls of `space`'s conductors, its coefficients set for them;
     /// none on the staircase (`conformal` false). Lossy metals'
     /// impedances are fitted up to `max_frequency` (Hz); `courant` is the

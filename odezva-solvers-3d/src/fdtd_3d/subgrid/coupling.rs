@@ -9,7 +9,8 @@
 use super::super::{
     fields::{Fields, Precision, Real, Shell, Visit},
     general::General,
-    space::{Component, Space},
+    medium::Values,
+    space::{Component, NO_SIDE, Space},
     walls::WallState,
 };
 use std::collections::HashMap;
@@ -39,8 +40,10 @@ impl<T> Shared<T> {
 /// A coarse E of the box's surface.
 struct Surface {
     index: usize,
-    /// Δt / (M l): the step per unit of its faces' sum.
+    /// Its mass M, then Δt / (M l): the step per unit of its faces' sum.
     factor: f64,
+    /// Its conductance G, lumped as M is.
+    conductance: f64,
     /// The coarse H outside around it, each times its sign and dual length.
     faces: Vec<(usize, f64)>,
 }
@@ -78,8 +81,11 @@ struct Local {
     shells: Vec<(Shell, Shell)>,
     reached: Shell,
     /// Per surface edge, D = l / F, F its step per unit of its faces'
-    /// sum over the coarse step.
+    /// sum over the coarse step, F itself, and what its E keeps of itself
+    /// over the coarse step.
     scale: Vec<f64>,
+    factor: Vec<f64>,
+    keep: Vec<f64>,
     /// K's rows over the surface, symmetric, and its diagonal.
     system: Rows,
     diagonal: Vec<f64>,
@@ -91,7 +97,13 @@ struct Local {
 /// coarse edges it reads (index into the surface list, E weight).
 struct Flat {
     index: Vec<usize>,
+    /// A surface edge's step per unit of its faces' sum at the fine time
+    /// step, Δt / ((M + G Δt/2) l), and what its E keeps of itself,
+    /// (M − G Δt/2) / (M + G Δt/2).
     factor: Vec<f64>,
+    keep: Vec<f64>,
+    /// A surface edge's G Δt / 2M at the fine time step.
+    loss: Vec<f64>,
     faces: Rows,
     links: Rows,
 }
@@ -157,15 +169,25 @@ fn others(axis: usize) -> (usize, usize) {
 impl Outer {
     /// Couples `coarse` to `fine`, whose lines run from coarse node
     /// `origin` over `extent` coarse cells per axis, each coarse line
-    /// there a fine line too; `eps` is the background's permittivity,
-    /// which every cell next to the surface holds.
+    /// there a fine line too. Each E of the surface takes the ε and σ of
+    /// the material at it, from `values` by the grids' sides, `background`
+    /// where they name none; one held in a conductor is held on both grids.
     pub fn new(
         coarse: Space,
         fine: &Space,
         origin: [usize; 3],
         extent: [usize; 3],
-        eps: f64,
+        (values, background): (&[[Values; 3]], usize),
     ) -> Result<Self, String> {
+        let material = |space: &Space, component: Component, i: usize| {
+            let side = space.sides[i];
+            let m = if side == NO_SIDE {
+                background
+            } else {
+                side as usize
+            };
+            values[m][component.axis()]
+        };
         let cl = &coarse.lines;
         let fl = &fine.lines;
         let cn: [usize; 3] = std::array::from_fn(|a| cl[a].len());
@@ -227,15 +249,21 @@ impl Outer {
                             covered_e.push(e);
                             continue;
                         }
+                        let at = material(&coarse, Component::along(true, a), e);
+                        if at.pec {
+                            // Held at 0 on both grids: no unknown.
+                            continue;
+                        }
                         let length = cl[a].h[p[a]];
-                        let mut mass = 0.0;
+                        let (mut mass, mut conductance) = (0.0, 0.0);
                         for (du, dv) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                             let mut c = p;
                             c[u] -= du;
                             c[v] -= dv;
                             if !covered_cell(c) {
                                 let volume = cl[0].h[c[0]] * cl[1].h[c[1]] * cl[2].h[c[2]];
-                                mass += eps * volume / 4.0 / (length * length);
+                                mass += at.eps * volume / 4.0 / (length * length);
+                                conductance += at.sigma * volume / 4.0 / (length * length);
                             }
                         }
                         let mut faces = Vec::new();
@@ -258,6 +286,7 @@ impl Outer {
                         surface.push(Surface {
                             index: e,
                             factor: mass,
+                            conductance,
                             faces,
                         });
                     }
@@ -274,6 +303,12 @@ impl Outer {
                         let p = [x, y, z];
                         let on = |t: usize| p[t] == 0 || p[t] + 1 == fnodes[t];
                         if p[a] + 1 >= fnodes[a] || !(on(u) || on(v)) {
+                            continue;
+                        }
+                        let own = index(fine, Component::along(true, a), p);
+                        let at = material(fine, Component::along(true, a), own);
+                        if at.pec {
+                            // Held at 0 in the fine box: it reads nothing.
                             continue;
                         }
                         // The fine faces around it, inside the box.
@@ -307,7 +342,7 @@ impl Outer {
                             faces.push((index(fine, Component::along(false, u), q), dual(u, p[u])));
                         }
                         let length = fl[a].h[p[a]];
-                        let mut mass = 0.0;
+                        let (mut mass, mut conductance) = (0.0, 0.0);
                         for (du, dv) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                             let (Some(cu), Some(cv)) = (p[u].checked_sub(du), p[v].checked_sub(dv))
                             else {
@@ -320,7 +355,8 @@ impl Outer {
                             c[u] = cu;
                             c[v] = cv;
                             let volume = fl[0].h[c[0]] * fl[1].h[c[1]] * fl[2].h[c[2]];
-                            mass += eps * volume / 4.0 / (length * length);
+                            mass += at.eps * volume / 4.0 / (length * length);
+                            conductance += at.sigma * volume / 4.0 / (length * length);
                         }
                         // The coarse edge along `a` it lies on, and across.
                         let along = match node_of[a][p[a]] {
@@ -342,9 +378,15 @@ impl Outer {
                                 at[u] = n1;
                                 at[v] = n2;
                                 let e = index(&coarse, Component::along(true, a), at);
-                                let slot = *slot_of
-                                    .get(&e)
-                                    .ok_or("a fine edge of the surface reads no coarse one")?;
+                                // A coarse edge held in a conductor reads 0.
+                                let Some(&slot) = slot_of.get(&e) else {
+                                    if material(&coarse, Component::along(true, a), e).pec {
+                                        continue;
+                                    }
+                                    return Err(
+                                        "a fine edge of the surface reads no coarse one".into()
+                                    );
+                                };
                                 let w = w1 * w2;
                                 sources.push((slot, w, fraction * w));
                             }
@@ -352,9 +394,10 @@ impl Outer {
                         let total: f64 = sources.iter().map(|s| s.2).sum();
                         for &(slot, _, weight) in &sources {
                             surface[slot].factor += mass * weight * total;
+                            surface[slot].conductance += conductance * weight * total;
                         }
                         hanging.push(Hanging {
-                            index: index(fine, Component::along(true, a), p),
+                            index: own,
                             faces,
                             sources,
                         });
@@ -362,11 +405,51 @@ impl Outer {
                 }
             }
         }
+        // The surface's own updates replace the grids' there, so nothing
+        // else may change them: no wall, no thin wire, no general update.
+        let general = |space: &Space| -> std::collections::HashSet<usize> {
+            let size = space.layout.size();
+            Component::ALL
+                .iter()
+                .flat_map(|c| {
+                    space.sites[c.index()]
+                        .iter()
+                        .map(move |site| c.index() * size + site.index)
+                })
+                .chain(space.walls.changed())
+                .collect()
+        };
+        let (coarse_sites, fine_sites) = (general(&coarse), general(fine));
+        let plain = |space: &Space, i: usize| {
+            let sites = if std::ptr::eq(space, fine) {
+                &fine_sites
+            } else {
+                &coarse_sites
+            };
+            !sites.contains(&i)
+        };
+        let lent =
+            |space: &Space, faces: &[(usize, f64)]| faces.iter().all(|&(i, _)| plain(space, i));
+        if !surface
+            .iter()
+            .all(|s| plain(&coarse, s.index) && lent(&coarse, &s.faces))
+            || !hanging
+                .iter()
+                .all(|h| plain(fine, h.index) && lent(fine, &h.faces))
+        {
+            return Err(
+                "the fine box's surface cuts a conductor's wall, a thin wire or a \
+                        dispersive or varying material"
+                    .into(),
+            );
+        }
         let dt = fine.dt;
+        let mut losses = Vec::with_capacity(surface.len());
         for s in &mut surface {
             let a = (s.index / coarse.layout.size()) % 3;
             let p = coarse.layout.point(s.index % coarse.layout.size());
             let length = cl[a].h[p[a] - 1];
+            losses.push(s.conductance * dt / (2.0 * s.factor));
             s.factor = dt / (s.factor * length);
         }
         let mut takes: Vec<Vec<(usize, f64)>> = vec![Vec::new(); surface.len()];
@@ -378,18 +461,24 @@ impl Outer {
         let mut flat_surface = Flat {
             index: Vec::new(),
             factor: Vec::new(),
+            keep: Vec::new(),
+            loss: Vec::new(),
             faces: Rows::default(),
             links: Rows::default(),
         };
-        for (s, takes) in surface.into_iter().zip(takes) {
+        for ((s, takes), loss) in surface.into_iter().zip(takes).zip(losses) {
             flat_surface.index.push(s.index);
-            flat_surface.factor.push(s.factor);
+            flat_surface.factor.push(s.factor / (1.0 + loss));
+            flat_surface.keep.push((1.0 - loss) / (1.0 + loss));
+            flat_surface.loss.push(loss);
             flat_surface.faces.push(s.faces);
             flat_surface.links.push(takes);
         }
         let mut flat_hanging = Flat {
             index: Vec::new(),
             factor: Vec::new(),
+            keep: Vec::new(),
+            loss: Vec::new(),
             faces: Rows::default(),
             links: Rows::default(),
         };
@@ -448,10 +537,9 @@ impl Outer {
         for &i in &self.covered_e {
             coarse[i] = 0.0;
         }
-        let steps = local.steps as f64;
         for k in 0..self.surface.index.len() {
             let outside: f64 = self.surface.faces.row(k).map(|(i, d)| d * coarse[i]).sum();
-            run.star[k] = run.before[k] + steps * self.surface.factor[k] * outside;
+            run.star[k] = local.keep[k] * run.before[k] + local.factor[k] * outside;
             run.next[k] = 2.0 * run.before[k] - run.previous[k];
         }
         run.previous.clone_from(&run.before);
@@ -529,7 +617,7 @@ impl Outer {
         local.apply(&self.space.pool, &foreseen, &mut kx);
         let rhs: Vec<f64> = (0..ns)
             .map(|k| {
-                let x = run.star[k] + steps * self.surface.factor[k] * gathered[k] - foreseen[k];
+                let x = run.star[k] + local.factor[k] * gathered[k] - foreseen[k];
                 local.scale[k] * x + kx[k]
             })
             .collect();
@@ -551,7 +639,7 @@ impl Outer {
         let gathered = self.gather(&averaged);
         let coarse = run.fields.doubles_mut();
         for (k, &i) in self.surface.index.iter().enumerate() {
-            coarse[i] = run.star[k] + steps * self.surface.factor[k] * gathered[k];
+            coarse[i] = run.star[k] + local.factor[k] * gathered[k];
         }
         Ok(())
     }
@@ -582,7 +670,8 @@ impl Outer {
                 for k in t * n / tasks..(t + 1) * n / tasks {
                     let outside: f64 = surface.faces.row(k).map(|(i, d)| d * coarse[i]).sum();
                     let inside: f64 = surface.links.row(k).map(|(h, w)| w * pull[h]).sum();
-                    let value = before[k] + surface.factor[k] * (outside + inside);
+                    let value =
+                        surface.keep[k] * before[k] + surface.factor[k] * (outside + inside);
                     unsafe { *out.get().add(surface.index[k]) = value };
                 }
             });
@@ -692,6 +781,7 @@ impl Outer {
             weights.extend(list.iter().map(|&w| w as f32));
         };
         put_weights("S_FACTOR_AT", &self.surface.factor);
+        put_weights("S_KEEP_AT", &self.surface.keep);
         put_weights("S_FACE_W_AT", &self.surface.faces.weight);
         put_weights("S_LINK_W_AT", &self.surface.links.weight);
         put_weights("H_FACE_W_AT", &self.hanging.faces.weight);
@@ -831,9 +921,15 @@ impl Outer {
                 cl[a].h[p[a] - 1]
             })
             .collect();
-        let scale: Vec<f64> = (0..ns)
-            .map(|k| lengths[k] / (steps as f64 * self.surface.factor[k]))
-            .collect();
+        // Over the coarse step: G Δt/2M and the step grow by `steps`.
+        let (mut factor, mut keep) = (Vec::with_capacity(ns), Vec::with_capacity(ns));
+        for k in 0..ns {
+            let fine_loss = self.surface.loss[k];
+            let loss = steps as f64 * fine_loss;
+            factor.push(steps as f64 * self.surface.factor[k] * (1.0 + fine_loss) / (1.0 + loss));
+            keep.push((1.0 - loss) / (1.0 + loss));
+        }
+        let scale: Vec<f64> = (0..ns).map(|k| lengths[k] / factor[k]).collect();
         let local = Local {
             steps,
             shells: (0..steps)
@@ -846,6 +942,8 @@ impl Outer {
                 .collect(),
             reached: Shell::new(fine_space, None, steps + 3),
             scale: scale.clone(),
+            factor,
+            keep,
             system: Rows::default(),
             diagonal: Vec::new(),
         };

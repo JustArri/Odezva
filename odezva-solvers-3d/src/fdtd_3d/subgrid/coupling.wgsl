@@ -46,7 +46,8 @@ fn surface(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var j = list[S_LINK_START_AT + id.x]; j < list[S_LINK_START_AT + id.x + 1u]; j++) {
             sum += weight[S_LINK_W_AT + j] * pull[list[S_LINK_AT + j]];
         }
-        cf[list[S_INDEX_AT + id.x]] = before[id.x] + weight[S_FACTOR_AT + id.x] * sum;
+        cf[list[S_INDEX_AT + id.x]] = weight[S_KEEP_AT + id.x] * before[id.x]
+            + weight[S_FACTOR_AT + id.x] * sum;
     }
 }
 

@@ -7585,6 +7585,47 @@ fn a_subgridded_dipole_matches_as_on_the_fully_fine_grid() {
     assert!(worst < 0.05, "S11 apart by up to {worst}");
 }
 
+/// A dielectric block beside the fed dipole that the fine box's surface
+/// cuts, lossless and lossy, scatters as on the fully fine grid (the
+/// material traverse test of Bekmambetova, Zhang and Triverio, 2018).
+#[test]
+fn a_dielectric_across_the_boxs_surface_scatters_as_on_the_fully_fine_grid() {
+    for sigma in ["0", "0.05"] {
+        let mut project = fed_dipole();
+        let block = material(&mut project, "3", sigma);
+        project
+            .create_object(ObjectInput::new(
+                "block",
+                block,
+                cuboid(("84", "60", "70"), ("130", "100", "130")),
+            ))
+            .unwrap();
+        let fine = dipole_run(&mut project, "0", "shared");
+        for steps in ["shared", "local"] {
+            let sub = dipole_run(&mut project, "3", steps);
+            assert!(
+                sub.warnings.iter().any(|w| w.starts_with("subgridded")),
+                "{:?}",
+                sub.warnings
+            );
+            let ((_, _, a), (_, _, b)) = (s_matrix(&fine), s_matrix(&sub));
+            let worst = a
+                .iter()
+                .zip(&b)
+                .map(|(a, b)| (*a - *b).abs())
+                .fold(0.0, f64::max);
+            eprintln!(
+                "σ {sigma}, {steps}: S11 apart by up to {worst:.4}; {:?}",
+                sub.warnings
+            );
+            assert!(
+                worst < 0.02,
+                "σ {sigma}, {steps}: S11 apart by up to {worst}"
+            );
+        }
+    }
+}
+
 #[test]
 fn subgridding_refuses_what_the_coarse_grid_does_not_carry() {
     let mut project = fed_dipole();
