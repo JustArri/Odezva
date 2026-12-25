@@ -24,6 +24,7 @@ mod source;
 mod space;
 pub mod subgrid;
 mod surfaces;
+mod symmetry;
 #[cfg(test)]
 mod tests;
 mod tilt;
@@ -1144,6 +1145,9 @@ struct Problem<'a> {
     port_settings: (f64, usize, (f64, f64)),
     /// With subgridding, the coarse grid around `space`, the fine box.
     outer: Option<subgrid::coupling::Outer>,
+    /// What the grid mirrors through: a run whose drives all lie on a
+    /// plane steps the half below it.
+    planes: Vec<symmetry::Plane>,
     notes: Vec<String>,
 }
 
@@ -1793,6 +1797,13 @@ impl<'a> Problem<'a> {
                 mode_frequency / 1e9
             ));
         }
+        let planes = if ports && settings.choice("symmetry") == "auto" && outer.is_none() {
+            let (planes, why) = symmetry::planes(&space, &edges);
+            notes.extend(why);
+            planes
+        } else {
+            Vec::new()
+        };
         let samples = settings.integer("port_mode_samples").max(1) as usize;
         let ports = if ports {
             Ports::new(
@@ -1822,6 +1833,7 @@ impl<'a> Problem<'a> {
             edges,
             port_settings: (mode_frequency, samples, (start, end)),
             outer,
+            planes,
             notes,
         })
     }
@@ -2061,6 +2073,49 @@ impl<'a> Problem<'a> {
             drives,
             reference,
         }))
+    }
+
+    /// The planes a run steps below: those every drive, each a discrete
+    /// port's or a source's sheet, lies on, where its field is even. Runs
+    /// on a GPU, Bloch-periodic ones, with ferrites or a model with
+    /// waveguide ports step the whole grid.
+    fn mirror(
+        &self,
+        drivers: &[Driver],
+        gpu: bool,
+        bloch: bool,
+        general: &General,
+    ) -> Option<symmetry::Mirror> {
+        if self.planes.is_empty()
+            || gpu
+            || bloch
+            || general.ferrite_points() > 0
+            || !self.ports.modes.is_empty()
+            || drivers.is_empty()
+        {
+            return None;
+        }
+        let planes: Vec<_> = self
+            .planes
+            .iter()
+            .filter(|plane| {
+                drivers.iter().all(|driver| match driver.launch {
+                    Launch::Sheet(sheet, _) => {
+                        let element = &self.edges.elements.list[sheet];
+                        let on = |at: f64| {
+                            let line = &self.space.lines[plane.axis];
+                            let length = line.nodes[line.nodes.len() - 1] - line.nodes[0];
+                            (at - plane.at).abs() <= 1e-9 * length
+                        };
+                        on(element.position[plane.axis])
+                            && element.end.is_some_and(|end| on(end[plane.axis]))
+                    }
+                    _ => false,
+                })
+            })
+            .map(|&plane| (plane, 1.0))
+            .collect();
+        (!planes.is_empty()).then(|| symmetry::Mirror::new(planes, self.space.layout))
     }
 
     /// A drive's plane wave, checked against the faces it enters through,
@@ -2576,6 +2631,18 @@ impl<'a> Problem<'a> {
         if general.ferrite_points() > 0 && opened.is_some() {
             return Err(failed("ferrites step on the CPU only".into()));
         }
+        let mirror = self.mirror(&drivers, opened.is_some(), bloch.is_some(), &general);
+        if let Some(mirror) = &mirror {
+            let name = match terminal {
+                Some(_) => format!("excitation '{}'", drivers[0].name),
+                None => "the simultaneous run".to_owned(),
+            };
+            warnings.push(format!(
+                "{name} stepped half the grid or less: it mirrors through {}",
+                mirror.describe(1e-3, "mm")
+            ));
+        }
+        fields.set_mirror(mirror.map(std::sync::Arc::new));
         let mut outer_run = match &self.outer {
             Some(outer) if opened.is_none() => Some(outer.run(
                 General::new(input, &outer.space, &self.materials).map_err(failed)?,

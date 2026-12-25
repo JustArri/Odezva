@@ -8178,3 +8178,111 @@ fn a_free_wire_along_the_axes_holds_under_a_plane_wave() {
         "{along} against {straight}"
     );
 }
+
+/// A dipole of two bars along z, centered in a 40 × 40 × 60 mm box, fed
+/// by a discrete port across its gap; with an E monitor over the box at
+/// 2.5 GHz. Run with `symmetry` set as given, over a fixed time.
+fn mirrored_dipole(symmetry: &str) -> Results<Array> {
+    let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
+    for (name, low, high) in [("lower", "10", "29"), ("upper", "31", "50")] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                PEC,
+                cuboid(("19", "19", low), ("21", "21", high)),
+            ))
+            .unwrap();
+    }
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "feed".into(),
+            signal: None,
+            kind: ExcitationKind::DiscretePort {
+                position: point("20", "20", "29"),
+                end: Some(point("20", "20", "31")),
+                modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
+                    polarization: Polarization { angle: "0".into() },
+                }],
+                impedance: Some("50".into()),
+                load: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut project);
+    region_monitor(&mut project, "2.5", ("0", "0", "0"), ("40", "40", "60"));
+    run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "15")
+            .with("frequency_points", "11")
+            .with_choice("symmetry", symmetry)
+            .with_choice("stop", "duration")
+            .with_choice("time_limit", "set")
+            .with("max_time", "3"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_dipole_on_two_mirror_planes_steps_a_quarter_of_the_grid_alike() {
+    let started = std::time::Instant::now();
+    let whole = mirrored_dipole("off");
+    let between = std::time::Instant::now();
+    let quarter = mirrored_dipole("auto");
+    eprintln!(
+        "whole {:.2} s, quarter {:.2} s",
+        (between - started).as_secs_f64(),
+        between.elapsed().as_secs_f64()
+    );
+    let note = quarter
+        .warnings
+        .iter()
+        .find(|warning| warning.contains("stepped half the grid"))
+        .unwrap_or_else(|| panic!("no mirror note in {:?}", quarter.warnings));
+    assert!(
+        note.contains("x = 20 mm") && note.contains("y = 20 mm"),
+        "{note}"
+    );
+    assert!(!note.contains("z ="), "{note}");
+    let (_, _, s_whole) = s_matrix(&whole);
+    let (_, _, s_quarter) = s_matrix(&quarter);
+    let worst = s_whole
+        .iter()
+        .zip(&s_quarter)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!("S11 differs by up to {worst:.2e}");
+    assert!(worst < 1e-9, "S11 differs by up to {worst}");
+    let index = |results: &Results<Array>| {
+        results
+            .outputs
+            .iter()
+            .position(|output| matches!(output.data, OutputData::FieldSnapshot(_)))
+            .unwrap()
+    };
+    let (a, b) = (
+        nodes(&whole, index(&whole)),
+        nodes(&quarter, index(&quarter)),
+    );
+    assert_eq!(a.len(), b.len());
+    let scale = a
+        .iter()
+        .flat_map(|(_, _, v)| v.iter().map(|v| v.abs()))
+        .fold(0.0, f64::max);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .flat_map(|(p, q)| (0..3).map(move |k| (p.2[k] - q.2[k]).abs()))
+        .fold(0.0, f64::max);
+    eprintln!(
+        "the monitor differs by up to {:.2e} of its largest",
+        worst / scale
+    );
+    assert!(
+        worst < 1e-9 * scale,
+        "the monitor differs by up to {worst} of {scale}"
+    );
+}
