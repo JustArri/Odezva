@@ -2046,3 +2046,22 @@ air, left clear.
 on the plane, which stay whole as the cut keeps a little slack. While
 the cut is on, solids show their insides, so one the cut opens shows in
 its own color, as a cap would.
+
+## A magnetic wall that doubled the curl at its face
+
+**Symptom.** A field that varied across a magnetic wall grew without
+bound: half a periodic cell between magnetic walls on its planes of
+symmetry, with a block cut by one of them, reached 10⁶ within 2 ns. The
+existing tests never saw it: their fields did not vary across the wall.
+
+**Cause.** The 3D solver gives the E on a domain face half a cell's
+dual length, and on a magnetic wall it also set the ghost H beyond the
+face to the negative of the H inside, as an image. Both stand for the
+half cell outside, so together they counted it twice: the face's E
+took 4H/h where image theory gives 2H/h.
+
+**Fix.** The ghost stays 0 on magnetic walls, on the CPU and the GPU;
+the half dual length alone gives 2H/h. The half cell now steps as the
+whole period does, to rounding on the CPU and to 5·10⁻⁷ on the GPU
+(`a_magnetic_wall_on_a_plane_of_symmetry_leaves_the_fields_as_they_were`).
+The 2D solver already left its ghosts at 0.
