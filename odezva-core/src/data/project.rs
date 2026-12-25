@@ -11275,6 +11275,54 @@ mod tests {
     }
 
     #[test]
+    fn a_fractured_zone_fill_imports_with_its_hole() {
+        // KiCad writes a fill with a hole as one ring cut into the hole.
+        let kicad = r#"(kicad_pcb (version 20241229) (generator "pcbnew")
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+            (setup (stackup
+                (layer "F.Cu" (type "copper"))
+                (layer "dielectric 1" (type "core") (thickness 1) (material "FR4") (epsilon_r 4.3))
+                (layer "B.Cu" (type "copper"))))
+            (net 0 "") (net 1 "GND")
+            (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts"))
+            (zone (net 1) (net_name "GND") (layer "F.Cu")
+                (filled_polygon (layer "F.Cu") (pts
+                    (xy 0 0) (xy 10 0) (xy 10 5) (xy 6 5) (xy 6 4) (xy 4 4) (xy 4 6) (xy 6 6)
+                    (xy 6 5) (xy 10 5) (xy 10 10) (xy 0 10)))))"#;
+        let mut project = Project::new(
+            "fill".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        project
+            .import_board(BoardImport {
+                name: "board".into(),
+                file_name: "fill.kicad_pcb".into(),
+                content: kicad.into(),
+                parent: None,
+                copper: None,
+                parameters: Default::default(),
+            })
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let sheet = model
+            .sheets
+            .iter()
+            .find(|s| s.at.constant().unwrap() > 0.0)
+            .unwrap();
+        let outline = sheet.outline(Dimension::Three).unwrap();
+        let z = sheet.at.constant().unwrap();
+        let at = |x: f64, y: f64| {
+            outline.contains(&Point::new(Some(x * 1e-3), Some(-y * 1e-3), Some(z)))
+        };
+        assert!(at(2.0, 2.0) && at(8.0, 8.0));
+        assert!(!at(5.0, 5.0), "the hole stays open");
+    }
+
+    #[test]
     fn a_footprint_file_places_its_pads_as_the_same_footprint_imported() {
         // Pads of our own: a rounded one, a turned one and a plated hole.
         let pads = r#"(pad "1" smd roundrect (at -0.95 1.1) (size 0.6 1.0) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25){net1})

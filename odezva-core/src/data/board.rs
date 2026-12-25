@@ -442,12 +442,60 @@ pub fn pieces(board: &kicad::Board, leave_out: &LeaveOut) -> Pieces {
 }
 
 /// A piece of copper's profile; `None` for one of no size.
+/// A polygon KiCad fractured, as its zone fills are, back into its loops:
+/// a cut into a hole runs along an edge and back along its reverse, so
+/// each such pair of edges splits the ring in two.
+fn unfractured(ring: Vec<kicad::Vertex>) -> Vec<Vec<kicad::Vertex>> {
+    let same = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9;
+    let n = ring.len();
+    for i in 0..n {
+        let (a, b) = (ring[i].at, ring[(i + 1) % n].at);
+        if same(a, b) || ring[i].through.is_some() {
+            continue;
+        }
+        for j in i + 1..n {
+            if same(ring[j].at, b) && same(ring[(j + 1) % n].at, a) && ring[j].through.is_none() {
+                // Turned to start at the cut: edge 0 goes in, edge k comes back.
+                let turned: Vec<_> = ring[i..].iter().chain(&ring[..i]).cloned().collect();
+                let k = j - i;
+                let inside = turned[1..k].to_vec();
+                let outside: Vec<_> = turned[..1]
+                    .iter()
+                    .chain(&turned[(k + 2).min(n)..])
+                    .cloned()
+                    .collect();
+                let mut loops = unfractured(outside);
+                loops.extend(unfractured(inside));
+                return loops;
+            }
+        }
+    }
+    vec![ring]
+}
+
 pub(crate) fn copper_profile(shape: &Copper) -> Option<Shape<Real>> {
     Some(match shape {
-        Copper::Polygon { points } if points.len() >= 3 => Shape::Polygon {
-            points: vertices(points),
-            holes: Vec::new(),
-        },
+        Copper::Polygon { points } if points.len() >= 3 => {
+            let mut loops = unfractured(points.clone());
+            loops.retain(|ring| ring.len() >= 3);
+            let area = |ring: &Vec<kicad::Vertex>| {
+                let n = ring.len();
+                (0..n)
+                    .map(|i| {
+                        let (a, b) = (ring[i].at, ring[(i + 1) % n].at);
+                        a[0] * b[1] - b[0] * a[1]
+                    })
+                    .sum::<f64>()
+                    .abs()
+            };
+            let outer =
+                (0..loops.len()).max_by(|&a, &b| area(&loops[a]).total_cmp(&area(&loops[b])))?;
+            let points = loops.swap_remove(outer);
+            Shape::Polygon {
+                points: vertices(&points),
+                holes: loops.iter().map(|hole| vertices(hole)).collect(),
+            }
+        }
         Copper::Polygon { .. } => return None,
         Copper::Circle { center, radius } if *radius > 0.0 => Shape::Circle {
             center: plane_point(*center),
@@ -1046,6 +1094,37 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fractured_fill_comes_back_as_an_outline_and_its_hole() {
+        let v = |x: f64, y: f64| kicad::Vertex {
+            at: [x, y],
+            through: None,
+        };
+        // A 10 × 10 square with a 2 × 2 hole, cut in from its right side.
+        let ring = vec![
+            v(0.0, 0.0),
+            v(10.0, 0.0),
+            v(10.0, 5.0),
+            v(6.0, 5.0),
+            v(6.0, 4.0),
+            v(4.0, 4.0),
+            v(4.0, 6.0),
+            v(6.0, 6.0),
+            v(6.0, 5.0),
+            v(10.0, 5.0),
+            v(10.0, 10.0),
+            v(0.0, 10.0),
+        ];
+        let Some(Shape::Polygon { points, holes }) =
+            copper_profile(&Copper::Polygon { points: ring })
+        else {
+            panic!("a polygon");
+        };
+        assert_eq!((points.len(), holes.len()), (5, 1));
+        // The hole keeps the point the cut came in at.
+        assert_eq!(holes[0].len(), 5);
+    }
 
     const SAMPLE: &str = include_str!("kicad/sample.kicad_pcb");
 
