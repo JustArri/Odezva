@@ -186,6 +186,54 @@ canvas of one board, in the GUI.
   way to see the same nodes, and an agent does all of it through the
   API.
 
+## Footprints from files
+
+Phase 4. A part takes a `.kicad_mod` file's pads as it takes a chip
+size's, so an SMA edge connector, a SOT-23 or an LNA's QFN goes on a
+drawn board.
+
+```
+POST /api/projects/{id}/footprints        { file_name, content }
+→ { name: "SOT-23", pads: ["1", "2", "3"] }
+
+board_part "U1" { footprint: { package: "SOT-23", layer: "F.Cu",
+                               position, angle,
+                               pads: { "1": "RF_IN", "2": "GND", "3": "RF_OUT" } } }
+```
+
+- **Read into the project, by its footprint's name.** The file is kept
+  in the project's `footprints` under the name the file gives its
+  footprint (`SOT-23`), as boards and meshes keep theirs, and `package`
+  names it as it names a chip size. A name says what the part is, to
+  people and agents, where a hash says nothing. Reading a file of a name
+  already kept replaces it, so every part of that package changes; the
+  GUI asks first. The chip sizes' names are taken. A footprint still in
+  use can't be removed.
+- **What is read**: the pads, nothing else. `smd` pads are copper on
+  their layer; `thru_hole` pads are copper on every copper layer they
+  list (`*.Cu` is all of them) with a plated barrel through the board,
+  as a via's; `np_thru_hole` holes, silkscreen, courtyard, fab, mask,
+  paste and 3D models are left out, with a note per kind. Pad shapes are
+  the ones the board import reads: rectangles, rounded rectangles,
+  ovals, circles, trapezoids and custom pads, turned by their own angle.
+- **Pads share numbers**: every pad numbered `2` (a SOT-89's tab and its
+  pin) is on the net `pads` gives `2`. A pad without a number has no net
+  to be on and is left out, with a note.
+- **On the bottom** (`layer: "B.Cu"`) the footprint is mirrored in x, as
+  KiCad flips it, and its `F.` pads go to `B.Cu`.
+- **Anchors and elements** are a chip size's: `U1.3` at its pad's
+  center, `U1.3@B.Cu` dropped, and the part's element by value, part
+  number, diode or multiport block, its pads named by the file's
+  numbers.
+- **Units**: the file's millimeters, into the project's units.
+- **The GUI**: *Read a footprint file* beside the package choice, which
+  lists the chip sizes and the project's footprints.
+- **Tests**: a SOT-23 file of our own (not KiCad's library), read and
+  placed, a trace anchored to its pad 1; a `.kicad_pcb` holding the same
+  footprint, imported, gives the same pads and anchors; a footprint on
+  `B.Cu` mirrored; a thru-hole connector's barrel and its pads on both
+  layers.
+
 ## Out to KiCad
 
 ```
@@ -223,6 +271,42 @@ A drawn board's names (nets, references) match the pad numbers and
 parts in the export, so a board that places the footprint and is
 imported back here sees the same nets.
 
+### The export in detail
+
+Phase 5 builds the above, with these choices:
+
+- **The answer** is JSON: `{ file_name, footprint, parts, notes }`, the
+  `.kicad_mod` text, the parts and what was left out. The GUI saves the
+  footprint as `<board>.kicad_mod` and shows the parts in a table to
+  copy.
+- **Frame**: the board's own x and y are the footprint's, its origin the
+  footprint's anchor, y turned over as KiCad's runs down. A part's
+  position is given in the same frame, so it is placed by entering it
+  relative to the footprint.
+- **Values are fixed at export**: the current parameter values, as for a
+  run. After an optimization, export again.
+- **Part pads stay with the parts.** Copper reaching a part's pad stops
+  under it; KiCad joins pads of one net that overlap.
+- **Solder mask**: the pads have no mask opening, so the lines lie under
+  the mask, as traces do. The mask isn't simulated (see below).
+- **Format**: KiCad 8's footprint format, which KiCad 8 and 9 read.
+- **Nets in KiCad**: a `board_only` footprint's pads take their nets in
+  the PCB editor, by hand. With the footprint the export writes a
+  **symbol** (`.kicad_sym`), one pin per net, named and numbered as the
+  pads are, so the block goes in the schematic, takes its nets from its
+  wires, and stays in step through *Update PCB from Schematic*. The
+  footprint is then left out of the BOM but not `board_only`.
+- **A net in pieces** that don't touch on a layer gives a pad per piece,
+  numbered alike: a custom pad is one piece, and KiCad allows pads of
+  one number. Copper on inner layers is refused, saying so.
+- **The test, end to end**: a matching network drawn here (a line, a
+  stub, a 0402 and a fenced ground) is exported; the test writes a
+  `.kicad_pcb` with the same stackup that places the footprint and the
+  part, as KiCad would save it, imports it, and runs both: S of the
+  imported board within 0.5 dB and 2° of the drawn one's to 6 GHz. The
+  footprint and symbol are also opened in KiCad by hand, once, and what
+  KiCad's DRC says is recorded.
+
 ## Where it can mislead
 
 - **The formulas are approximate**: about 1% for microstrip in their
@@ -234,6 +318,9 @@ imported back here sees the same nets.
 - **A footprint's pad is one net.** A block that joins two nets, such as
   a ground split, needs `net_tie_pad_groups` in the export. It is given
   when two nets of the board touch.
+- **The solder mask** isn't in the model. Over a microstrip it lowers
+  the impedance by a few percent (more for coupled lines); a mask layer
+  as a thin dielectric on a drawn board waits for a use.
 
 ## Phases
 
@@ -286,6 +373,13 @@ Accepted as written on 2026-12-24:
    the 3D view.
 4. **The export is custom pads per net** with the fill fixed, outer
    layers first.
+
+Accepted as written on 2026-12-25:
+
+5. **Footprint files are kept by their footprint's name**, which
+   `package` names as it names a chip size; only pads are read.
+6. **The export writes a symbol** with one pin per net beside the
+   footprint, so the block takes its nets from the schematic.
 
 ## As built
 
