@@ -94,6 +94,7 @@ Warnings have the same shape as issues.
 | `unused_material` | An operand of a [boolean](geometry.md#booleans) has a material, which the boolean's replaces |
 | `empty_boolean` | A boolean with nothing to combine, or nothing left to subtract from, or an [offset](geometry.md#offset-and-shell) that shrinks its child to nothing: it fills nothing |
 | `clearance` | Copper of two nets on one layer of a [drawn board](geometry.md#drawn-boards) that touches (a short) or comes closer than the board's clearance |
+| `past_outline` | Copper of a [drawn board](geometry.md#drawn-boards) that reaches past its outline, which a made board cuts off |
 | `thick_wall` | A [shell](geometry.md#offset-and-shell) whose wall reaches through its whole child: it fills the child whole |
 
 Problems with a material's preview color are always warnings, since colors never

@@ -895,6 +895,12 @@ and holds the copper you draw.
   `clearance`: KiCad checks its own. The layout view marks each where
   the two come closest, red for a short and amber for a gap, with the
   message on hover; the board's form sets the clearance.
+- **Copper past the outline**: a trace, polygon, pad or via that reaches
+  past the board's outline is a `past_outline` warning, saying how far.
+  A made board is milled at its outline, so its copper ends there, but a
+  run keeps what reaches past it. A trace's round end drawn to the edge
+  reaches half its width past; end it flat there, or short of the edge.
+  The layout view marks the farthest point amber.
 
 - **Parts** take a built-in chip footprint, `0201`, `0402`, `0603`,
   `0805` or `1206` (two rectangular pads as KiCad's chip resistors have
