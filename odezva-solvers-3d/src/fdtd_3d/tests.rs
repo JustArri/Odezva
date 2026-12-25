@@ -2268,6 +2268,117 @@ fn a_straight_rectangular_guide_transmits_te10_with_the_grids_phase() {
     assert!(phase < 2e-4, "S21's phase off by up to {phase}");
 }
 
+/// S11 and S21 of a metal post across a WR-90 guide, 0.3 mm in radius,
+/// at 8 to 12 GHz, with `thin_cylinders` as given; and the mesh's cells.
+fn post_in_a_guide(thin_cylinders: &str) -> (Vec<Complex>, Vec<Complex>, f64, Vec<String>) {
+    post_in_a_guide_at(thin_cylinders, "15", "0.3")
+}
+
+fn post_in_a_guide_at(
+    thin_cylinders: &str,
+    cells: &str,
+    radius: &str,
+) -> (Vec<Complex>, Vec<Complex>, f64, Vec<String>) {
+    let mut project = guide(("22.86", "10.16", "40"), ("8", "12"));
+    project
+        .create_object(ObjectInput::new(
+            "post",
+            PEC,
+            Shape::Cylinder {
+                start: point("11.43", "0", "20"),
+                end: point("11.43", "10.16", "20"),
+                radius: radius.into(),
+            },
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", cells)
+            .with("thin_cylinders", thin_cylinders)
+            .with("pml_cells", "24")
+            .with("frequency_points", "21")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+            .with_diagnostic("mesh"),
+    )
+    .unwrap();
+    let (_, n, s) = s_matrix(&results);
+    let entry = |i: usize, j: usize| {
+        s.chunks(n * n)
+            .map(|matrix| matrix[i * n + j])
+            .collect::<Vec<_>>()
+    };
+    let cells = mesh_number(&results, "cells");
+    (entry(0, 0), entry(1, 0), cells, results.warnings.clone())
+}
+
+/// |S11| of a centered metal post of radius `radius` (m) across WR-90 at
+/// `frequency`, as a shunt reactance (Marcuvitz, Waveguide Handbook 5.11).
+fn marcuvitz_post(radius: f64, frequency: f64) -> f64 {
+    let a = 22.86e-3;
+    let lambda = C_0 / frequency;
+    let guided = lambda / (1.0 - (lambda / (2.0 * a)).powi(2)).sqrt();
+    let sum: f64 = (3..2001)
+        .step_by(2)
+        .map(|n| {
+            let n = n as f64;
+            1.0 / (n * n - (2.0 * a / lambda).powi(2)).sqrt() - 1.0 / n
+        })
+        .sum();
+    let s = (4.0 * a / (PI * 2.0 * radius)).ln() - 2.0 + 2.0 * sum;
+    let x = a / (2.0 * guided) * s;
+    1.0 / (1.0 + 4.0 * x * x).sqrt()
+}
+
+#[test]
+fn a_thin_wire_post_reflects_as_its_radius_says() {
+    // 0.1 mm against cells of 0.8 mm: as the bare edges' 2/ln(Δ/r) had
+    // it, the post read as 0.15 mm, |S11| up to 0.05 high.
+    let (s11, _, _, warnings) = post_in_a_guide_at("0.3", "30", "0.1");
+    assert!(warnings.iter().any(|w| w.contains("thin wire")));
+    let worst = s11
+        .iter()
+        .enumerate()
+        .map(|(k, s)| (s.abs() - marcuvitz_post(0.1e-3, 8e9 + 0.2e9 * k as f64)).abs())
+        .fold(0.0, f64::max);
+    eprintln!("||S11| − Marcuvitz's| ≤ {worst:.4}");
+    assert!(worst < 0.01, "|S11| off by up to {worst}");
+}
+
+#[test]
+fn a_thin_post_runs_as_a_wire_and_scatters_as_the_meshed_post() {
+    let (s11_meshed, s21_meshed, meshed_cells, _) = post_in_a_guide("0");
+    let (s11_wire, s21_wire, wire_cells, warnings) = post_in_a_guide("0.3");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("'post' runs as a thin wire")),
+        "{warnings:?}"
+    );
+    let differ = |a: &[Complex], b: &[Complex]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0, f64::max)
+    };
+    let (d11, d21) = (
+        differ(&s11_meshed, &s11_wire),
+        differ(&s21_meshed, &s21_wire),
+    );
+    eprintln!(
+        "cells {meshed_cells} meshed, {wire_cells} as a wire; |ΔS11| ≤ {d11:.3}, |ΔS21| ≤ {d21:.3}; \
+         |S11| {:.3} to {:.3}",
+        s11_meshed[0].abs(),
+        s11_meshed.last().unwrap().abs()
+    );
+    assert!(wire_cells < meshed_cells / 2.0);
+    assert!(d11 < 0.01 && d21 < 0.01);
+}
+
 #[test]
 fn port_modes_are_surveyed_without_a_run() {
     // 20 × 10 mm at 9–12 GHz: TE10 cuts off at 7.49 GHz, the rest at 15 GHz

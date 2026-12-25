@@ -668,12 +668,11 @@ impl<'a> Geometry<'a> {
     }
 
     /// The thin wires on the grid: the E edges along them, by their places,
-    /// and the other E edges at their nodes, each with its weight
-    /// 2/ln(Δ/r). With E and H falling as 1/r from the wire's surface, the
-    /// first ring of cells holds 2/ln(Δ/r) times the capacitance and
-    /// inductance the grid gives a bare line of edges, whose radius is
-    /// e⁻²Δ ≈ 0.135 Δ; a free end's edge past it takes the end's least
-    /// weight. The wire's own edges are held; an element's device on one
+    /// and the other E edges at their nodes, each with its weight w
+    /// ([`wire_weight`]): the first ring of cells holds 1/w times the
+    /// inductance and w times the capacitance the grid gives a bare line
+    /// of edges, so that the wire carries those of its radius; a free
+    /// end's edge past it takes the end's least weight. The wire's own edges are held; an element's device on one
     /// keeps its E.
     ///
     /// A wire's end is free unless a device ends at it (`joints`) or
@@ -1506,11 +1505,16 @@ struct Edge {
     weight: f64,
 }
 
-/// A thin wire's weight on an E edge at its node of `length` (m):
-/// 2/ln(Δ/r), none where the wire is as thick as its cells.
+/// A thin wire's weight on an E edge at its node of `length` (m), none
+/// where the wire is as thick as its cells. A bare held line reads as a
+/// wire of radius R0 = 0.1985 Δ (the lattice's own, as straight wires
+/// take it), and its first ring of four faces holds a quarter of μ in
+/// its inductance: μ/w there adds the coax's μ/2π ln(R0/r) when
+/// 1/w = 1 + (2/π) ln(R0/r).
 fn wire_weight(length: f64, radius: f64) -> Option<f64> {
     let ratio = (length / radius).ln();
-    (ratio >= 1.0).then_some(2.0 / ratio)
+    (ratio >= 1.0)
+        .then(|| 1.0 / (1.0 + 2.0 / std::f64::consts::PI * (ratio - super::oblique::LATTICE_LOG)))
 }
 
 /// The largest weight thin wires put on an E edge across them, and at

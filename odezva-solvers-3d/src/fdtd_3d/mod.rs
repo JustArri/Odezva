@@ -759,6 +759,21 @@ fn mesh_settings() -> Vec<SettingSpec> {
                  torus, round extrusion), within its box and across its axis, so the curve is \
                  resolved. 0 leaves curves to the wavelength alone.",
         ),
+        SettingSpec::number(
+            "thin_cylinders",
+            "Thin cylinders",
+            Quantity::Dimensionless,
+            0.3,
+        )
+        .min(0.0, true)
+        .max(0.36, true)
+        .grouped("Mesh")
+        .described(
+            "A straight metal cylinder along an axis, such as a via's barrel, whose radius is \
+                 below this share of the cell its surroundings ask for runs as a thin wire: no \
+                 fine cells across it, and the wire model gives it the inductance its radius \
+                 sets. 0 meshes every cylinder.",
+        ),
         SettingSpec::number("max_cell_far", "Far cells", Quantity::Dimensionless, 1.0)
             .min(1.0, true)
             .max(10.0, true)
@@ -1322,6 +1337,10 @@ impl<'a> Problem<'a> {
         } else {
             size_for(background.max_index)
         };
+        let thin =
+            materials.thin_cylinders(model, settings.number("thin_cylinders").max(0.0), |index| {
+                size_for(index).min(near)
+            });
         let mut min_cell_size = settings.number("min_cell_size");
         if min_cell_fraction > 0.0 && near.is_finite() {
             min_cell_size = min_cell_size.max(near / min_cell_fraction);
@@ -1599,6 +1618,17 @@ impl<'a> Problem<'a> {
             && settings.choice("subgrid_steps") == "local")
             .then_some(ratio);
         let mut notes = Vec::new();
+        if let Some(first) = thin.first() {
+            notes.push(match thin.len() {
+                1 => format!(
+                    "'{first}' runs as a thin wire, its radius small against the cells around it"
+                ),
+                n => format!(
+                    "{n} metal cylinders, '{first}' among them, run as thin wires, their radii \
+                     small against the cells around them"
+                ),
+            });
+        }
         let boxed = if ratio > 1 {
             subgrid::refuse(model, &materials)?;
             let reach = subgrid::reach(model, &materials, &edges, &path_ends);

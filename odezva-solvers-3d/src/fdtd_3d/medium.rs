@@ -454,6 +454,115 @@ impl Materials {
         found.map_or(self.background, |&(_, _, material)| material)
     }
 
+    /// Runs each straight metal cylinder along an axis whose radius is
+    /// below `share` of the cell its surroundings ask for, `cell` of
+    /// their largest refractive index, as a thin wire: its lines and its
+    /// radius's fine cells are left out, and the wire model gives it the
+    /// inductance its radius sets. Returns the names of those it ran so.
+    pub fn thin_cylinders(
+        &mut self,
+        model: &Model,
+        share: f64,
+        cell: impl Fn(f64) -> f64,
+    ) -> Vec<String> {
+        use crate::data::shapes::Solid;
+        let mut thin: Vec<usize> = Vec::new();
+        if share <= 0.0 {
+            return Vec::new();
+        }
+        for k in 0..self.objects.len().min(model.geometry.len()) {
+            let (Outline::Solid { solid, map, .. }, _, material) = &self.objects[k] else {
+                continue;
+            };
+            let &Solid::Cylinder { start, end, radius } = solid else {
+                continue;
+            };
+            if !self.media[*material].pec {
+                continue;
+            }
+            let (from, to) = (map.apply(start), map.apply(end));
+            let length: Vec<f64> = (0..3).map(|a| (to[a] - from[a]).abs()).collect();
+            let Some(axis) = (0..3).find(|&a| length[a] > 0.0) else {
+                continue;
+            };
+            if (0..3).any(|a| a != axis && length[a] > 1e-9 * length[axis]) {
+                continue;
+            }
+            // Its radius as placed, the same across both other axes.
+            let m = &map.matrix;
+            let stretch = |v: [f64; 3]| {
+                (0..3)
+                    .map(|i| (0..3).map(|j| m[i][j] * v[j]).sum::<f64>().powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
+            let along = std::array::from_fn::<f64, 3, _>(|i| end[i] - start[i]);
+            let across = if along[0].abs() < 0.9 * along.iter().map(|c| c.abs()).sum::<f64>() {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let n = |v: [f64; 3]| {
+                let l = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+                v.map(|c| c / l)
+            };
+            let cross = |a: [f64; 3], b: [f64; 3]| {
+                [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ]
+            };
+            let u = n(cross(along, across));
+            let v = n(cross(along, u));
+            let (su, sv) = (stretch(u), stretch(v));
+            if (su - sv).abs() > 1e-9 * su {
+                continue;
+            }
+            let radius = radius * su;
+            // What surrounds its middle, just past its surface.
+            let middle: [f64; 3] = std::array::from_fn(|a| (from[a] + to[a]) / 2.0);
+            let mut index = 0.0f64;
+            for (b, sign) in (0..3)
+                .filter(|&b| b != axis)
+                .flat_map(|b| [(b, -1.0), (b, 1.0)])
+            {
+                let mut at = middle;
+                at[b] += sign * 1.5 * radius;
+                let medium = &self.media[self.at(at)];
+                if !medium.pec {
+                    index = index.max(medium.max_index);
+                }
+            }
+            if index <= 0.0 || radius >= share * cell(index) {
+                continue;
+            }
+            let (low, high) = if from[axis] <= to[axis] {
+                (from, to)
+            } else {
+                (to, from)
+            };
+            self.wires.push(Wire {
+                id: model.geometry[k].id,
+                name: model.geometry[k].name.clone(),
+                radius,
+                runs: vec![(axis, low, high)],
+                points: vec![low, high],
+                straight: false,
+                material: *material,
+            });
+            thin.push(k);
+        }
+        for &k in thin.iter().rev() {
+            self.objects.remove(k);
+            self.object_nodes.remove(k);
+        }
+        self.bins = std::sync::OnceLock::new();
+        thin.into_iter()
+            .map(|k| model.geometry[k].name.clone())
+            .collect()
+    }
+
     /// Whether any object's box reaches into the box `b`.
     pub fn touched(&self, b: [f64; 6]) -> bool {
         self.objects.iter().any(|(_, o, _)| {
