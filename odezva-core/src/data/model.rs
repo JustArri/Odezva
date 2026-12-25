@@ -1420,7 +1420,15 @@ impl Model {
         }
 
         let padding = field_values(domain.padding(), engine, si);
-        let padding_values = check_fields(IssueTarget::Domain, "padding.", &padding, &mut issues);
+        let mut padding_values =
+            check_fields(IssueTarget::Domain, "padding.", &padding, &mut issues);
+        // Values come in the faces' order; an automatic face's needs the band,
+        // whose issue is the frequencies' own.
+        for (index, (face, _)) in padding.iter().enumerate() {
+            if domain.auto_padding().contains(&face) {
+                padding_values[index] = band.map(crate::data::domain::auto_padding);
+            }
+        }
         let boundaries = domain.boundaries();
         for (min, max) in [(Face::XMin, Face::XMax), (Face::ZMin, Face::ZMax)] {
             let periodic = |face| boundaries.get(face) == Some(&Boundary::Periodic);

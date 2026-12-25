@@ -85,6 +85,13 @@
         return edits.updateDomain(store, { padding });
     }
 
+    /** Turns a face's automatic padding on, or off at the length it came to. */
+    function setAuto(face: FaceKey, on: boolean) {
+        const info = domain.padding[face]!;
+        const value = info.value.kind === 'value' ? info.value.value : 0;
+        return setPadding(face, on ? 'auto' : String(Number(value.toPrecision(4))));
+    }
+
     /** The domain's extent along each axis, and the geometry's inside it. */
     const rows = $derived.by(() => {
         type Row = { axis: string; min: number; max: number; inner: [number, number] };
@@ -212,6 +219,8 @@
                 <h3 class="font-semibold">Faces</h3>
                 <div class="grid gap-3 @md:grid-cols-2">
                     {#each faces as face (face.key)}
+                        {@const padding = domain.padding[face.key]!}
+                        {@const auto = padding.expression === 'auto'}
                         <div
                             class="border-line grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-3">
                             <span class="eyebrow">
@@ -232,11 +241,35 @@
                                     {/each}
                                 </select>
                             </label>
-                            <ExprInput
-                                label="Padding"
-                                {unit}
-                                info={domain.padding[face.key]!}
-                                commit={(expression) => setPadding(face.key, expression)} />
+                            {#if auto}
+                                <div class="flex min-w-0 flex-col gap-1">
+                                    <span class="label">Padding</span>
+                                    <span
+                                        class="text-muted text-xs"
+                                        title="An eighth of the wavelength in vacuum at the middle of the frequencies of interest">
+                                        {#if padding.value.kind === 'value'}
+                                            {formatNumber(padding.value.value)}
+                                            {unit}, λ/8 at the band's middle
+                                        {:else if padding.value.kind === 'error'}
+                                            <span class="text-danger">{padding.value.message}</span>
+                                        {/if}
+                                    </span>
+                                </div>
+                            {:else}
+                                <ExprInput
+                                    label="Padding"
+                                    {unit}
+                                    info={padding}
+                                    commit={(expression) => setPadding(face.key, expression)} />
+                            {/if}
+                            <label class="flex items-center gap-2 text-xs">
+                                <input
+                                    type="checkbox"
+                                    checked={auto}
+                                    onchange={(event) =>
+                                        setAuto(face.key, event.currentTarget.checked)} />
+                                Automatic padding
+                            </label>
                         </div>
                     {/each}
                 </div>

@@ -17,7 +17,7 @@ use crate::{
     },
     expressions::{
         ExpressionId,
-        engine::{ChangeSet, Engine},
+        engine::{ChangeSet, Engine, ExpressionValue},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -210,6 +210,17 @@ impl<T> Faces<T> {
         }
     }
 
+    pub fn get_mut(&mut self, face: Face) -> Option<&mut T> {
+        match face {
+            Face::XMin => self.x_min.as_mut(),
+            Face::XMax => self.x_max.as_mut(),
+            Face::YMin => self.y_min.as_mut(),
+            Face::YMax => self.y_max.as_mut(),
+            Face::ZMin => Some(&mut self.z_min),
+            Face::ZMax => Some(&mut self.z_max),
+        }
+    }
+
     /// The faces given, with their values.
     pub fn iter(&self) -> impl Iterator<Item = (Face, &T)> {
         [
@@ -290,12 +301,26 @@ impl<F> FieldSet<F> for Faces<F> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DomainPatch {
     pub background: Option<MaterialId>,
-    /// Lengths in the project's unit; constant and not negative.
+    /// Lengths in the project's unit; constant and not negative. `auto`
+    /// pads a face by [`auto_padding`]: an eighth of the wavelength in
+    /// vacuum at the middle of the frequencies of interest.
     pub padding: Option<Faces<String>>,
     pub boundaries: Option<Faces<Boundary>>,
 }
 
-/// The domain as clients see it, with padding in project units.
+/// What a face's padding reads as when it is automatic.
+pub const AUTO: &str = "auto";
+
+/// An automatic padding, m: an eighth of the wavelength in vacuum at the
+/// middle of `band` (Hz), as CST's open (add space) boundary adds.
+pub fn auto_padding(band: crate::data::units::Interval<f64>) -> f64 {
+    const C_0: f64 = 299_792_458.0;
+    C_0 / (8.0 * (band.start + band.end) / 2.0)
+}
+
+/// The domain as clients see it, with padding in project units; an
+/// automatic face's expression reads `auto`, its value the length it
+/// comes to.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainInfo {
@@ -311,6 +336,9 @@ pub struct Domain {
     dimension: Dimension,
     background: MaterialId,
     padding: Faces<ExprField>,
+    /// The faces padded automatically; their padding fields hold 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    auto_padding: Vec<Face>,
     boundaries: Faces<Boundary>,
 }
 
@@ -331,6 +359,7 @@ impl Domain {
                 dimension,
                 background,
                 padding,
+                auto_padding: Vec::new(),
                 boundaries: Faces::all(dimension, Boundary::Open),
             },
             changes,
@@ -349,15 +378,30 @@ impl Domain {
         &self.padding
     }
 
+    /// The faces padded automatically.
+    pub fn auto_padding(&self) -> &[Face] {
+        &self.auto_padding
+    }
+
     pub fn boundaries(&self) -> Faces<Boundary> {
         self.boundaries
     }
 
-    pub fn info(&self, engine: &Engine) -> DomainInfo {
+    /// `auto`: what an automatic face's padding comes to, in project units.
+    pub fn info(&self, engine: &Engine, auto: ExpressionValue) -> DomainInfo {
+        let mut padding = field_infos(&self.padding, engine);
+        for &face in &self.auto_padding {
+            if let Some(info) = padding.get_mut(face) {
+                *info = ExprInfo {
+                    expression: AUTO.to_owned(),
+                    value: auto.clone(),
+                };
+            }
+        }
         DomainInfo {
             dimension: self.dimension,
             background: self.background,
-            padding: field_infos(&self.padding, engine),
+            padding,
             boundaries: self.boundaries,
         }
     }
@@ -384,7 +428,27 @@ impl Domain {
                 .check_faces(self.dimension, "boundaries")
                 .map_err(ProjectError::DimensionMismatch)?;
         }
-        if let Some(padding) = &patch.padding {
+        // An automatic face keeps 0 in its field.
+        let mut auto = self.auto_padding.clone();
+        let padding = patch.padding.map(|padding| {
+            auto.clear();
+            let mut faces = Vec::new();
+            let padding = padding.map(&mut |spec, source: String| {
+                if source.trim() == AUTO {
+                    faces.push(spec.name);
+                    "0".to_owned()
+                } else {
+                    source
+                }
+            });
+            for (face, _) in padding.iter() {
+                if faces.contains(&face.name()) {
+                    auto.push(face);
+                }
+            }
+            padding
+        });
+        if let Some(padding) = &padding {
             check_fields(padding).map_err(|error| {
                 let path = format!("padding.{}", error.field);
                 error.at(path)
@@ -397,10 +461,12 @@ impl Domain {
         if let Some(boundaries) = patch.boundaries {
             self.boundaries = boundaries;
         }
-        Ok(match patch.padding {
+        let changes = match padding {
             Some(padding) => replace_fields(&mut self.padding, padding, engine)?,
             None => ChangeSet::default(),
-        })
+        };
+        self.auto_padding = auto;
+        Ok(changes)
     }
 
     pub(crate) fn expression_ids(&self) -> Vec<ExpressionId> {
@@ -410,6 +476,16 @@ impl Domain {
     /// Checks a loaded domain: its faces are those of its dimension.
     pub(crate) fn validate(&self) -> Result<(), String> {
         self.padding.check_faces(self.dimension, "padding")?;
+        if let Some(face) = self
+            .auto_padding
+            .iter()
+            .find(|&&face| self.padding.get(face).is_none())
+        {
+            return Err(format!(
+                "auto_padding names {}, which the domain does not have",
+                face.name()
+            ));
+        }
         self.boundaries.check_faces(self.dimension, "boundaries")
     }
 

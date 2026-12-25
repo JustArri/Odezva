@@ -44,7 +44,7 @@ use crate::{
     },
     expressions::{
         ExpressionId, ParameterId, TableId,
-        engine::{ChangeSet, Engine, EngineError, ExpressionValue, TableEdit},
+        engine::{ChangeSet, Engine, EngineError, ExpressionErrorKind, ExpressionValue, TableEdit},
         numeric::check_key_column,
     },
 };
@@ -3418,7 +3418,30 @@ impl Project {
     }
 
     pub fn domain(&self) -> DomainInfo {
-        self.definition.domain.info(&self.definition.expressions)
+        let definition = &self.definition;
+        let engine = &definition.expressions;
+        let units = &definition.units;
+        let band = &definition.frequencies_of_interest;
+        let hz = |field: ExprField, spec| {
+            field
+                .value(spec, engine)
+                .constant()
+                .map(|value| value * units.si_factor(Quantity::Frequency))
+        };
+        let auto = match (
+            hz(band.start, &FREQUENCY_START),
+            hz(band.end, &FREQUENCY_END),
+        ) {
+            (Some(start), Some(end)) if start > 0.0 && end >= start => ExpressionValue::Value {
+                value: crate::data::domain::auto_padding(Interval { start, end })
+                    / units.si_factor(Quantity::Length),
+            },
+            _ => ExpressionValue::Error {
+                error: ExpressionErrorKind::Invalid,
+                message: "automatic padding needs valid frequencies of interest".into(),
+            },
+        };
+        definition.domain.info(engine, auto)
     }
 
     /// Applies a patch, all of it or nothing.
@@ -6824,6 +6847,50 @@ mod tests {
         saved["geometry"]["0"]["material"] = 7.into();
         let error = serde_json::from_value::<Project>(saved).unwrap_err();
         assert!(error.to_string().contains("uses missing material 7"));
+    }
+
+    #[test]
+    fn automatic_padding_is_an_eighth_wavelength_at_the_bands_middle() {
+        let mut project = project();
+        add(&mut project, "1", "3");
+        let pad = |project: &mut Project, z_max: &str| {
+            project
+                .update_domain(DomainPatch {
+                    padding: Some(Faces {
+                        z_max: z_max.to_owned(),
+                        ..Faces::both("0".to_owned())
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+        };
+        pad(&mut project, "auto");
+        // 1–2 GHz: λ/8 at 1.5 GHz.
+        let expected = 299_792_458.0 / 1.5e9 / 8.0;
+        let domain = project.domain();
+        assert_eq!(domain.padding.z_max.expression, "auto");
+        assert_eq!(domain.padding.z_min.expression, "0");
+        let shown = domain.padding.z_max.value.constant().unwrap();
+        assert!((shown - expected * 1e3).abs() < 1e-9, "{shown} mm");
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let extent = model.domain.extent.clone().unwrap().along(Axis::Z).unwrap();
+        assert!((extent.end - (3e-3 + expected)).abs() < 1e-12);
+
+        // It follows the band, and survives a save.
+        project
+            .set_frequencies_of_interest(Interval::new("2".into(), "4".into()))
+            .unwrap();
+        let mut loaded: Project =
+            serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap();
+        let model = loaded.update_model();
+        let extent = model.domain.extent.clone().unwrap().along(Axis::Z).unwrap();
+        assert!((extent.end - (3e-3 + expected / 2.0)).abs() < 1e-12);
+
+        // A length typed in its place ends it.
+        pad(&mut project, "2");
+        assert_eq!(project.domain().padding.z_max.expression, "2");
+        assert!(project.definition.domain.auto_padding().is_empty());
     }
 
     #[test]
