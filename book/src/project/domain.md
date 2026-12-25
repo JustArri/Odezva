@@ -67,6 +67,17 @@ minimum, maximum and size, and the geometry's span inside it.
 Padding is a constant length, not negative; new projects have none. The
 padding is filled with the background material (Vacuum unless changed).
 
+A face's padding may be `auto` instead: an eighth of the wavelength in
+vacuum at the middle of the frequencies of interest, as CST's *open (add
+space)* boundary adds. It follows the band as the band changes; 1–10 GHz
+pads by 6.81 mm. The domain shows `auto` as the face's expression and the
+length it comes to as its value, and saves the face in `auto_padding`.
+Typing a length ends it. In the GUI each face has an **Automatic padding**
+switch, which turned off keeps the length it came to.
+
+Give an open face room this way where something radiates: an absorber
+right at the geometry takes in its near field too.
+
 ## Boundaries
 
 | Boundary | Physical meaning | In 1D |
