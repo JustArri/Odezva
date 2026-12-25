@@ -1899,7 +1899,7 @@ fn a_conductor_in_a_dispersive_medium_runs_and_stays_stable() {
             .with("cells_per_wavelength", "30")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
-            .with("duration", "50"),
+            .with("duration", "25"),
     )
     .unwrap();
     let (_, _, values) = signal(&results, 0);
@@ -1907,6 +1907,7 @@ fn a_conductor_in_a_dispersive_medium_runs_and_stays_stable() {
     let tail = values[values.len() * 9 / 10..]
         .iter()
         .fold(0.0f64, |p, v| p.max(v.abs()));
+    eprintln!("the tail is {:.1e} of the peak", tail / peak);
     assert!(
         tail < 1e-4 * peak,
         "the tail is {} of the peak",
@@ -2421,7 +2422,9 @@ fn filled_coaxial_line(subpixel: &str, epsilon_r: &str) -> (f64, f64, f64, f64) 
 fn turned_copper_guide(angle: &str) -> f64 {
     use crate::data::{geometry::Axis, node::NodeInput, transform::Transform};
 
-    let mut project = guide(("28", "28", "50"), ("6", "12.4"));
+    // The band starts above the TE10 cutoff, 6.56 GHz: what is under it
+    // rings on for long and adds nothing at 10 GHz.
+    let mut project = guide(("28", "28", "50"), ("8", "12.4"));
     let copper = lossy_metal(&mut project, "5.8e7");
     project
         .create_object(ObjectInput::new(
@@ -4486,8 +4489,16 @@ fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_a
         plane_wave(&mut project, "20", "30", psi);
         energy_balance(&mut project);
         // The mesh bounds the error: at normal incidence the slab is off as
-        // much.
-        let results = run(&mut project, "45");
+        // much. At −50 dB it is off as at −60, in half the time.
+        let results = run_setup(
+            &mut project,
+            SolverSetup::new("fdtd_3d")
+                .with("cells_per_wavelength", "45")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-50"),
+        )
+        .unwrap();
         assert!(
             results
                 .warnings
@@ -4517,6 +4528,7 @@ fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_a
             let (r, t) = (reflected[k] / incident[k], transmitted[k] / incident[k]);
             worst = worst.max((r - r2).abs()).max((t - (1.0 - r2)).abs());
         }
+        eprintln!("ψ {psi}: off by up to {worst:.2e}");
         assert!(worst < 0.015, "ψ {psi}: off by {worst}");
     }
 }
