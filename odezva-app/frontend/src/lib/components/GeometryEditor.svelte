@@ -43,6 +43,8 @@
     import viasIcon from '@iconify-icons/lucide/circle-dot';
     import copperIcon from '@iconify-icons/lucide/spline';
     import viaIcon from '@iconify-icons/lucide/disc';
+    import zoneIcon from '@iconify-icons/lucide/paint-bucket';
+    import fenceIcon from '@iconify-icons/lucide/fence';
     import partsIcon from '@iconify-icons/lucide/component';
     import partIcon from '@iconify-icons/lucide/microchip';
     import { profileHolder, isSweep, sweptSheet, type LoftInfo, type SweepInfo } from '$lib/swept';
@@ -232,7 +234,9 @@
         board_parts: partsIcon,
         board_part: partIcon,
         copper: copperIcon,
-        via: viaIcon
+        zone: zoneIcon,
+        via: viaIcon,
+        via_fence: fenceIcon
     } as const;
     // 1D projects copy along z only: arrays and mirrors.
     const copyKinds = $derived<CopyKind[]>(

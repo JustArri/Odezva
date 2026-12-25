@@ -135,6 +135,21 @@
         visit(board.id, '', 0);
         return choices;
     });
+    /** The board's copper paths, which a fence may run along. */
+    const paths = $derived.by(() => {
+        const found: { id: number; label: string }[] = [];
+        const visit = (id: number, path: string, depth: number) => {
+            if (depth > details.geometry.length) return;
+            for (const child of childrenOf(id)) {
+                const here = path ? `${path}/${child.name}` : child.name;
+                if (child.kind === 'copper' && child.shape.type === 'path')
+                    found.push({ id: child.id, label: here });
+                visit(child.id, here, depth + 1);
+            }
+        };
+        visit(board.id, '', 0);
+        return found;
+    });
     const anchorKey = (anchor: Anchor | null | undefined) =>
         anchor && typeof anchor.node === 'number' ? `${anchor.node}|${anchor.at ?? ''}` : '';
     const anchorOf = (key: string) =>
@@ -198,7 +213,10 @@
         board_part:
             'A built-in chip footprint, its pads named by reference and number (R1.1). Add its element yourself, anchored on its pads.',
         copper: 'A piece of copper on its net’s layer: a path’s ends may sit on pads, other copper ends or vias.',
-        via: 'A plated hole from one copper layer to another, with a pad on each.'
+        via: 'A plated hole from one copper layer to another, with a pad on each.',
+        zone: 'A copper fill of its net: its outline or the whole board, less other nets’ copper grown by its clearance.',
+        via_fence:
+            'Vias of its net in rows beside a trace, every pitch from end to end; a via too near other nets’ copper is left out.'
     };
 </script>
 
@@ -377,6 +395,25 @@
                         })}>
                     Add a via
                 </button>
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={copperLayers.length < 2 || !paths.length}
+                    title={paths.length ? '' : 'A fence runs along a trace: draw one first'}
+                    onclick={() =>
+                        add(node.id, {
+                            kind: 'via_fence',
+                            name: fresh('fence', node.id),
+                            along: paths[0].id,
+                            pitch: '1.5',
+                            offset: '1.5',
+                            drill: '0.3',
+                            size: '0.6',
+                            from: copperLayers[0],
+                            to: copperLayers[copperLayers.length - 1]
+                        })}>
+                    Add a via fence
+                </button>
             {:else}
                 <button
                     type="button"
@@ -414,6 +451,17 @@
                             }
                         })}>
                     Add a polygon
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    onclick={() =>
+                        add(node.id, {
+                            kind: 'zone',
+                            name: fresh('zone', node.id),
+                            clearance: '0.3'
+                        })}>
+                    Add a zone
                 </button>
             {/if}
         </div>
@@ -504,6 +552,171 @@
                         value={via[end]}
                         onchange={(event) =>
                             attempt(() => patch(via.id, { [end]: event.currentTarget.value }))}>
+                        {#each copperLayers as layer (layer)}
+                            <option value={layer}>{layer}</option>
+                        {/each}
+                    </select>
+                </label>
+            {/each}
+        </div>
+    {:else if node.kind === 'zone'}
+        {@const zone = node}
+        <label class="flex items-center gap-2">
+            <input
+                type="checkbox"
+                class="checkbox"
+                checked={!zone.outline}
+                onchange={(event) =>
+                    attempt(() =>
+                        patch(zone.id, {
+                            outline: event.currentTarget.checked
+                                ? null
+                                : {
+                                      type: 'box',
+                                      min: { x: '0', y: '0' },
+                                      max: { x: '5', y: '5' }
+                                  }
+                        })
+                    )} />
+            <span>Fill the whole board</span>
+        </label>
+        {#if zone.outline}
+            <ShapeFields
+                shape={shapeOf(zone.outline)}
+                {unit}
+                axes={{ x: 'x', z: 'y' }}
+                commit={(shape) => patch(zone.id, { outline: shapeBack(shape) })} />
+        {/if}
+        <div class="grid grid-cols-3 gap-3">
+            <ExprInput
+                label="Clearance"
+                {unit}
+                info={zone.clearance}
+                commit={(clearance) => patch(zone.id, { clearance })} />
+            <label class="flex flex-col gap-1">
+                <span class="label flex items-center gap-1">
+                    Joins its net
+                    <Help title="Joining its own net">
+                        <p>
+                            Solid fills up to its net's copper. Thermal keeps a gap around its net's
+                            pads and vias, crossed by four spokes; traces join solid. None keeps its
+                            clearance from its net's copper too.
+                        </p>
+                    </Help>
+                </span>
+                <select
+                    class="control"
+                    value={zone.connect ?? 'solid'}
+                    onchange={(event) => {
+                        const connect = event.currentTarget.value as 'solid' | 'thermal' | 'none';
+                        attempt(() =>
+                            patch(zone.id, {
+                                connect,
+                                ...(connect === 'thermal' && !zone.spoke_width
+                                    ? { spoke_width: '0.3' }
+                                    : {})
+                            })
+                        );
+                    }}>
+                    <option value="solid">Solid</option>
+                    <option value="thermal">Thermal spokes</option>
+                    <option value="none">None</option>
+                </select>
+            </label>
+            <OptionalExpr
+                label="Min width"
+                {unit}
+                info={zone.min_width ?? undefined}
+                fallback="keep every part"
+                initial="0.25"
+                clearLabel="Keep every part"
+                commit={(value) => patch(zone.id, { min_width: value ?? null })} />
+            {#if zone.connect === 'thermal'}
+                <ExprInput
+                    label="Spoke width"
+                    {unit}
+                    info={zone.spoke_width ?? undefined}
+                    commit={(spoke_width) => patch(zone.id, { spoke_width })} />
+                <OptionalExpr
+                    label="Thermal gap"
+                    {unit}
+                    info={zone.thermal_gap ?? undefined}
+                    fallback="the clearance"
+                    initial={zone.clearance.expression}
+                    clearLabel="Use the clearance"
+                    commit={(value) => patch(zone.id, { thermal_gap: value ?? null })} />
+            {/if}
+        </div>
+    {:else if node.kind === 'via_fence'}
+        {@const fence = node}
+        <div class="grid grid-cols-3 gap-3">
+            <label class="col-span-2 flex flex-col gap-1">
+                <span class="label">Along</span>
+                <select
+                    class="control"
+                    value={typeof fence.along === 'number' ? fence.along : ''}
+                    onchange={(event) =>
+                        attempt(() =>
+                            patch(fence.id, { along: Number(event.currentTarget.value) })
+                        )}>
+                    {#each paths as path (path.id)}
+                        <option value={path.id}>{path.label}</option>
+                    {/each}
+                </select>
+            </label>
+            <label class="flex flex-col gap-1">
+                <span class="label">Rows</span>
+                <select
+                    class="control"
+                    value={fence.rows ?? 'both'}
+                    onchange={(event) =>
+                        attempt(() =>
+                            patch(fence.id, {
+                                rows: event.currentTarget.value as 'both' | 'left' | 'right'
+                            })
+                        )}>
+                    <option value="both">Both sides</option>
+                    <option value="left">Left</option>
+                    <option value="right">Right</option>
+                </select>
+            </label>
+            <ExprInput
+                label="Pitch"
+                {unit}
+                info={fence.pitch}
+                commit={(pitch) => patch(fence.id, { pitch })} />
+            <ExprInput
+                label="Offset"
+                {unit}
+                info={fence.offset}
+                commit={(offset) => patch(fence.id, { offset })} />
+            <OptionalExpr
+                label="Clearance"
+                {unit}
+                info={fence.clearance ?? undefined}
+                fallback="none: only no overlap"
+                initial="0.2"
+                clearLabel="No clearance"
+                commit={(value) => patch(fence.id, { clearance: value ?? null })} />
+            <ExprInput
+                label="Drill"
+                {unit}
+                info={fence.drill}
+                commit={(drill) => patch(fence.id, { drill })} />
+            <ExprInput
+                label="Pad size"
+                {unit}
+                info={fence.size}
+                commit={(size) => patch(fence.id, { size })} />
+            <div></div>
+            {#each ['from', 'to'] as const as end (end)}
+                <label class="flex flex-col gap-1">
+                    <span class="label">{end === 'from' ? 'From' : 'To'}</span>
+                    <select
+                        class="control"
+                        value={fence[end]}
+                        onchange={(event) =>
+                            attempt(() => patch(fence.id, { [end]: event.currentTarget.value }))}>
                         {#each copperLayers as layer (layer)}
                             <option value={layer}>{layer}</option>
                         {/each}

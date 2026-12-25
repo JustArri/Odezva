@@ -23,7 +23,7 @@ export function drawnBoardOf(details: ProjectDetails, node: NodeInfo): BoardInfo
     return null;
 }
 
-/** A board's child kinds: its layers, nets, vias, parts and a part, and drawn copper and vias. */
+/** A board's child kinds: its layers, nets, vias, parts and a part, and drawn copper, zones, vias and fences. */
 export const boardChildKinds = [
     'board_layer',
     'board_net',
@@ -31,7 +31,9 @@ export const boardChildKinds = [
     'board_parts',
     'board_part',
     'copper',
-    'via'
+    'zone',
+    'via',
+    'via_fence'
 ] as const;
 
 /** Whether a node is in a board: a KiCad board's import makes it, a drawn board's are yours. */
@@ -49,11 +51,13 @@ export function ownTags(node: NodeInfo): string[] {
     return (node.tags ?? []).filter((tag) => tag !== given);
 }
 
-/** Whether a board's child holds no nodes: a part, copper or a via, or a KiCad board's net. */
+/** Whether a board's child holds no nodes: a part, copper, a zone, a via or a fence, or a KiCad board's net. */
 export const isBoardLeaf = (node: NodeInfo, details?: ProjectDetails) =>
     node.kind === 'board_part' ||
     node.kind === 'copper' ||
+    node.kind === 'zone' ||
     node.kind === 'via' ||
+    node.kind === 'via_fence' ||
     (node.kind === 'board_net' && !details?.geometry.some((entry) => entry.parent === node.id));
 
 /** The name a board's vias go by, as its node and as a layer of what it leaves out. */

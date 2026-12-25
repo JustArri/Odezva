@@ -298,6 +298,31 @@ function nodeFields(info: NodeInfo): NodeInput {
                 from: info.from,
                 to: info.to
             };
+        case 'zone':
+            return {
+                ...common,
+                kind: 'zone',
+                ...(info.outline ? { outline: toSource(info.outline) as ShapeString } : {}),
+                clearance: info.clearance.expression,
+                ...(info.connect && info.connect !== 'solid' ? { connect: info.connect } : {}),
+                ...(info.spoke_width ? { spoke_width: info.spoke_width.expression } : {}),
+                ...(info.thermal_gap ? { thermal_gap: info.thermal_gap.expression } : {}),
+                ...(info.min_width ? { min_width: info.min_width.expression } : {})
+            };
+        case 'via_fence':
+            return {
+                ...common,
+                kind: 'via_fence',
+                along: info.along,
+                pitch: info.pitch.expression,
+                offset: info.offset.expression,
+                ...(info.rows && info.rows !== 'both' ? { rows: info.rows } : {}),
+                drill: info.drill.expression,
+                size: info.size.expression,
+                from: info.from,
+                to: info.to,
+                ...(info.clearance ? { clearance: info.clearance.expression } : {})
+            };
         case 'mesh':
             return {
                 ...common,
@@ -351,6 +376,25 @@ function nodePatch(info: NodeInfo, details: ProjectDetails | null): NodePatch {
     if (info.kind === 'copper') {
         const copper = fields as Partial<Extract<NodeInput, { kind: 'copper' }>>;
         return { ...copper, start: copper.start ?? null, end: copper.end ?? null } as NodePatch;
+    }
+    if (info.kind === 'zone') {
+        const zone = fields as Partial<Extract<NodeInput, { kind: 'zone' }>>;
+        return {
+            ...zone,
+            outline: zone.outline ?? null,
+            connect: zone.connect ?? 'solid',
+            spoke_width: zone.spoke_width ?? null,
+            thermal_gap: zone.thermal_gap ?? null,
+            min_width: zone.min_width ?? null
+        } as NodePatch;
+    }
+    if (info.kind === 'via_fence') {
+        const fence = fields as Partial<Extract<NodeInput, { kind: 'via_fence' }>>;
+        return {
+            ...fence,
+            rows: fence.rows ?? 'both',
+            clearance: fence.clearance ?? null
+        } as NodePatch;
     }
     if (info.kind === 'mesh') {
         // A mesh's triangles change by re-import only.
