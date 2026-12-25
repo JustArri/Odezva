@@ -503,8 +503,64 @@ impl JobStore {
 
     /// Writes the index of results whose arrays are already in
     /// [`JobStore::data_dir`].
+    /// Adds a warning for each S-parameter entry that jumps at a single
+    /// frequency, as a resonance narrower than the step makes it.
     pub fn save_index(&self, id: JobId, index: &Results<ArrayRef>) -> Result<(), StoreError> {
-        write_json(&self.dir(id).join("results.json"), index)
+        let path = self.dir(id).join("results.json");
+        write_json(&path, index)?;
+        let sharp: Vec<String> = self
+            .sharp_warnings(id, index)
+            .into_iter()
+            .filter(|warning| !index.warnings.contains(warning))
+            .collect();
+        if sharp.is_empty() {
+            return Ok(());
+        }
+        let mut index = index.clone();
+        index.warnings.extend(sharp);
+        write_json(&path, &index)
+    }
+
+    /// See [`odezva_core::jobs::resolution`]; an array that cannot be read
+    /// gives none.
+    fn sharp_warnings(&self, id: JobId, index: &Results<ArrayRef>) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for result in &index.outputs {
+            let OutputData::SMatrix(matrix) = &result.data else {
+                continue;
+            };
+            let owner = Owner::Output(result.output);
+            let read = |array: &ArrayRef| self.dataset(id, &owner, &array.dataset).ok();
+            let (Some(frequencies), Some(values)) =
+                (read(&matrix.frequencies), read(&matrix.values))
+            else {
+                continue;
+            };
+            let (ArrayData::Real(frequencies), ArrayData::Complex(values)) =
+                (frequencies.data, values.data)
+            else {
+                continue;
+            };
+            let what = match result.point {
+                Some(point) => format!("'{}' at point {point}", result.name),
+                None => format!("'{}'", result.name),
+            };
+            let n = matrix.terminals.len();
+            warnings.extend(odezva_core::jobs::resolution::sharp_warnings(
+                &what,
+                &frequencies,
+                &values,
+                n,
+                |i, j| {
+                    if n > 9 {
+                        format!("S({},{})", i + 1, j + 1)
+                    } else {
+                        format!("S{}{}", i + 1, j + 1)
+                    }
+                },
+            ));
+        }
+        warnings
     }
 
     /// Writes a study's record.

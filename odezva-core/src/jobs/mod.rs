@@ -9,6 +9,7 @@ pub mod network;
 pub mod npy;
 pub mod optimize;
 pub mod packed;
+pub mod resolution;
 pub mod resonances;
 pub mod results;
 pub mod study;

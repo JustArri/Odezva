@@ -396,9 +396,29 @@ pub fn length_text(meters: Real) -> String {
     format!("{text} {}m", prefixes[(power + 4) as usize])
 }
 
+/// A frequency in hertz as messages give it, with an SI prefix and at
+/// most three decimals: `2.35 GHz`, `50 MHz`.
+pub fn frequency_text(hertz: Real) -> String {
+    if hertz == 0.0 || !hertz.is_finite() {
+        return format!("{hertz} Hz");
+    }
+    let prefixes = ["", "k", "M", "G", "T"];
+    let power = ((hertz.abs().log10() / 3.0).floor() as i32).clamp(0, 4);
+    let text = format!("{:.3}", hertz / 10f64.powi(3 * power));
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} {}Hz", prefixes[power as usize])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frequencies_read_with_a_prefix() {
+        assert_eq!(frequency_text(2.35e9), "2.35 GHz");
+        assert_eq!(frequency_text(5e7), "50 MHz");
+        assert_eq!(frequency_text(12.0), "12 Hz");
+    }
 
     #[test]
     fn lengths_read_with_a_prefix() {

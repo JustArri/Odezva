@@ -775,6 +775,52 @@ fn resonances_are_fitted_to_a_named_time_signal() {
 }
 
 #[test]
+fn an_s_parameter_that_jumps_at_one_frequency_is_warned_of() {
+    let root = std::env::temp_dir().join(format!("odezva-jobs-{}", uuid::Uuid::new_v4()));
+    let store = JobStore::open(&root).unwrap();
+    let spec = JobSpec::new(&project(), TD, None).unwrap();
+    let job = Job::queued(&spec).unwrap();
+    store.create(&job, &spec).unwrap();
+    let mut results = run_job(
+        &spec,
+        &TestSolver::new(TestKind::TimeDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let OutputData::SMatrix(matrix) = &mut results.outputs[4].data else {
+        panic!("an S-matrix expected");
+    };
+    let ArrayData::Real(frequencies) = &matrix.frequencies.data else {
+        panic!("real frequencies expected");
+    };
+    let at = frequencies[500];
+    let n = matrix.terminals.len();
+    let ArrayData::Complex(values) = &mut matrix.values.data else {
+        panic!("complex values expected");
+    };
+    // S21 leaves both neighbors at one frequency only.
+    let k = (500 * n + 1) * n;
+    values[k] = Complex {
+        re: values[k].re + 0.6,
+        im: values[k].im,
+    };
+    store.save_results(job.id, results).unwrap();
+    let warnings = store.results(job.id).unwrap().warnings;
+    let expected = format!(
+        "'S': S21 jumps at {}",
+        odezva_core::data::units::frequency_text(at)
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.starts_with(&expected)),
+        "{warnings:?}"
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn s_matrices_export_as_touchstone_files() {
     let root = std::env::temp_dir().join(format!("odezva-jobs-{}", uuid::Uuid::new_v4()));
     let store = JobStore::open(&root).unwrap();
