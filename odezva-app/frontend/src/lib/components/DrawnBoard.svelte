@@ -167,12 +167,15 @@
     }
 
     /** Every name taken among the board's parts, for a new part's reference. */
+    /** The reference letter of a part added: R, C, L, or U for others. */
+    let partLetter = $state('R');
+
     function freshReference() {
         const parts = childrenOf(board.id)
             .filter((entry) => entry.kind === 'board_parts')
             .flatMap((entry) => childrenOf(entry.id));
         const taken = new Set(parts.map((entry) => entry.name));
-        for (let n = 1; ; n++) if (!taken.has(`R${n}`)) return `R${n}`;
+        for (let n = 1; ; n++) if (!taken.has(`${partLetter}${n}`)) return `${partLetter}${n}`;
     }
 
     const add = (parent: number, input: NodeInput) =>
@@ -538,8 +541,8 @@
         {/if}
     {:else if node.kind === 'board_layer'}
         {@const layer = node}
-        <div class="grid grid-cols-3 items-end gap-3">
-            <label class="flex flex-col gap-1">
+        <div class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
+            <label class="flex min-w-0 flex-col gap-1">
                 <span class="label">Material</span>
                 <select
                     class="control"
@@ -561,6 +564,8 @@
                         attempt(() => patch(layer.id, { copper: event.currentTarget.checked }))} />
                 Copper
             </label>
+        </div>
+        <div>
             <OptionalExpr
                 label="Thickness"
                 {unit}
@@ -948,7 +953,13 @@
             {/each}
         </div>
     {:else if node.kind === 'board_parts'}
-        <div>
+        <div class="flex items-center gap-2">
+            <select class="input input-sm w-auto" aria-label="Part" bind:value={partLetter}>
+                <option value="R">Resistor (R)</option>
+                <option value="C">Capacitor (C)</option>
+                <option value="L">Inductor (L)</option>
+                <option value="U">Other (U)</option>
+            </select>
             <button
                 type="button"
                 class="btn btn-sm"

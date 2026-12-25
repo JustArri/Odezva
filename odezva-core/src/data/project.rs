@@ -8525,7 +8525,7 @@ mod tests {
         );
         assert_eq!(
             model.issues[1].message,
-            "the region, z = 0.005 m to z = 0.012 m, is not inside the domain, z = 0 m to z = 0.01 m"
+            "the region, z = 5 mm to z = 12 mm, is not inside the domain, z = 0 m to z = 10 mm"
         );
     }
 

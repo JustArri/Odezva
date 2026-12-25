@@ -226,7 +226,8 @@ fn check_bevel_room(
                             box_edge_name(e)
                         };
                         return Err(ShapeError::Invalid(format!(
-                            "the bevels on {between} need more than the {width} m along {}",
+                            "the bevels on {between} need more than the {} along {}",
+                            crate::data::units::length_text(width),
                             ["x", "y", "z"][across]
                         )));
                     }
@@ -308,7 +309,9 @@ impl Solid {
             } => {
                 if tube_radius > radius {
                     return invalid(format!(
-                        "the tube radius {tube_radius} m is above the radius {radius} m"
+                        "the tube radius {} is above the radius {}",
+                        crate::data::units::length_text(*tube_radius),
+                        crate::data::units::length_text(*radius)
                     ));
                 }
                 Ok(Solid::Torus {
@@ -333,8 +336,8 @@ impl Solid {
                 let near = bounds.min.x.unwrap_or(0.0) - origin[u];
                 if near < -1e-9 * reach.abs().max(Real::MIN_POSITIVE) {
                     return invalid(format!(
-                        "the profile reaches {} m across the axis; it lies on one side of it",
-                        -near
+                        "the profile reaches {} across the axis; it lies on one side of it",
+                        crate::data::units::length_text(-near)
                     ));
                 }
                 if reach <= 0.0 {
@@ -1606,7 +1609,9 @@ impl Outline {
             } => {
                 if inner_radius >= outer_radius {
                     return invalid(format!(
-                        "the inner radius {inner_radius} m is not below the outer {outer_radius} m"
+                        "the inner radius {} is not below the outer {}",
+                        crate::data::units::length_text(*inner_radius),
+                        crate::data::units::length_text(*outer_radius)
                     ));
                 }
                 let sector = match (start_angle, end_angle) {

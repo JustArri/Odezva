@@ -315,8 +315,9 @@ pub fn tube_line(points: &[Vertex<Real>]) -> Result<Line, String> {
                 if edge.trim[0] + edge.trim[1] > length * (1.0 + 1e-9) {
                     return Err(format!(
                         "the fillets at points[{e}] and points[{}] don't fit along the edge \
-                         between them, {length} m long",
-                        (e + 1) % n.max(1)
+                         between them, {} long",
+                        (e + 1) % n.max(1),
+                        crate::data::units::length_text(length)
                     ));
                 }
                 let d = scaled(sub(*b, *a), 1.0 / length);

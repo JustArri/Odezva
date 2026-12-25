@@ -383,9 +383,32 @@ unit_enum!(
     }
 );
 
+/// A length in meters as messages give it, with an SI prefix and at most
+/// three decimals: `1.752 mm`, `875.758 µm`, `0 m`.
+pub fn length_text(meters: Real) -> String {
+    if meters == 0.0 || !meters.is_finite() {
+        return format!("{meters} m");
+    }
+    let prefixes = ["p", "n", "µ", "m", ""];
+    let power = ((meters.abs().log10() / 3.0).floor() as i32).clamp(-4, 0);
+    let text = format!("{:.3}", meters / 10f64.powi(3 * power));
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} {}m", prefixes[(power + 4) as usize])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lengths_read_with_a_prefix() {
+        assert_eq!(length_text(0.0), "0 m");
+        assert_eq!(length_text(1.75152e-3), "1.752 mm");
+        assert_eq!(length_text(-0.0008757581049132189), "-875.758 µm");
+        assert_eq!(length_text(2.5), "2.5 m");
+        assert_eq!(length_text(1234.0), "1234 m");
+        assert_eq!(length_text(3e-9), "3 nm");
+    }
 
     #[test]
     fn units_convert_quantities_to_si() {

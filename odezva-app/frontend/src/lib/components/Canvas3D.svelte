@@ -46,7 +46,7 @@
         treeGeometry
     } from '$lib/solidMeshes';
     import { conductorMaterial, nodeMaps, shownConductors } from '$lib/conductors';
-    import { boardView, loadBoards } from '$lib/boards.svelte';
+    import { boardLoading, boardView, loadBoards } from '$lib/boards.svelte';
     import {
         boardChild,
         boardCopperMaterial,
@@ -1465,9 +1465,11 @@
 
     {#if !extent}
         <p class="text-muted pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs">
-            {details.geometry.length
-                ? 'A solid has a field without a value yet.'
-                : 'No solids yet: add one to see the domain.'}
+            {!details.geometry.length
+                ? 'No solids yet: add one to see the domain.'
+                : details.geometry.some((node) => isBoard(node) && boardLoading(details, node))
+                  ? 'Drawing the board…'
+                  : 'A solid has a field without a value yet.'}
         </p>
     {/if}
 

@@ -2364,8 +2364,9 @@
                             {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
-                            {label(entry.kind).toLowerCase()} · {material?.name ?? 'no material'} · {entry.kind ===
-                            'mesh'
+                            {label(entry.kind).toLowerCase()} · {entry.kind === 'board'
+                                ? ''
+                                : `${material?.name ?? 'no material'} · `}{entry.kind === 'mesh'
                                 ? meshSummary(meshView(details, entry), entry, unit)
                                 : conductorSummary(details, entry, unit)}
                         </div>

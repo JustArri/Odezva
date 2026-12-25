@@ -12,6 +12,12 @@ import { useBoardViews } from '$lib/conductors';
 import { useBoardAnchors } from '$lib/anchors';
 
 const views = $state<Record<string, BoardView | 'loading' | { error: string }>>({});
+/**
+ * Each board node's last fetched view, by project and node, shown while an
+ * edit's view loads, so that the views don't blank on every edit.
+ */
+const latest = $state<Record<string, BoardView>>({});
+const nodeKey = (details: ProjectDetails, node: BoardInfo) => `${details.id}/${node.id}`;
 
 /** Every node inside `id`, depth first. */
 function inside(details: ProjectDetails, id: number, depth = 0): ProjectDetails['geometry'] {
@@ -47,15 +53,25 @@ export function loadBoards(details: ProjectDetails) {
         if (views[k] !== undefined) continue;
         views[k] = 'loading';
         api.boardView(details.id, node.id)
-            .then((response) => (views[k] = ok(response).data))
+            .then((response) => {
+                const view = ok(response).data;
+                views[k] = view;
+                latest[nodeKey(details, node)] = view;
+            })
             .catch((error) => (views[k] = { error: String(error?.message ?? error) }));
     }
 }
 
-/** A board node's view, once fetched. */
+/** A board node's view, once fetched; its last one while it loads. */
 export function boardView(details: ProjectDetails, node: BoardInfo): BoardView | null {
     const view = views[key(details, node)];
-    return view && view !== 'loading' && !('error' in view) ? view : null;
+    if (view === 'loading') return latest[nodeKey(details, node)] ?? null;
+    return view && !('error' in view) ? view : null;
+}
+
+/** Whether a board node's view for the project as it is now is still loading. */
+export function boardLoading(details: ProjectDetails, node: BoardInfo): boolean {
+    return views[key(details, node)] === 'loading';
 }
 
 /** Why a board's view could not be had, if it could not. */
@@ -66,7 +82,6 @@ export function boardError(details: ProjectDetails, node: BoardInfo): string | n
 
 // Conductors draw boards' copper from these views.
 useBoardViews(boardView);
-// Anchors find boards' pads in them.
 // Anchors find boards' pads, and drawn copper's and vias' ends, in them.
 useBoardAnchors((details, node) => {
     if (isBoard(node))

@@ -49,10 +49,10 @@
                     class="flex min-w-0 items-center gap-2 self-stretch pl-3"
                     aria-current={project.id === current ? 'page' : undefined}>
                     <span class="truncate">{project.name}</span>
-                    {#if project.dirty}
+                    {#if project.unsaved}
                         <span
                             class="bg-accent size-1.5 shrink-0 rounded-full"
-                            title="Edits not checked yet">
+                            title="Unsaved changes">
                         </span>
                     {/if}
                 </a>

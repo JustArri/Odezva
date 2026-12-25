@@ -173,3 +173,39 @@ test('a gap under the clearance shows as a cross that follows the clearance', as
     await expect(cross).toHaveCount(1);
     await expect(cross).toHaveText(/is 0\.1 mm from .* of net B on F\.Cu/);
 });
+
+test('the layout adds nets, names parts by their kind and draws their elements', async ({
+    page,
+    request
+}) => {
+    const project = await boardWithNet(page, request);
+    await openLayout(page);
+    await page.getByRole('button', { name: 'New net' }).click();
+    await page.getByRole('textbox', { name: "New net's name" }).fill('RF');
+    await page.keyboard.press('Enter');
+    await expect
+        .poll(async () => (await nodes(request, project, 'board_net')).map((n) => n.name))
+        .toContain('RF');
+    await expect(page.getByRole('combobox', { name: 'Net' })).toHaveValue(
+        String((await nodes(request, project, 'board_net')).find((n) => n.name === 'RF')!.id)
+    );
+
+    await page.keyboard.press('c');
+    await page.getByRole('combobox', { name: 'Part' }).selectOption('C');
+    await clickBoard(page, 0.5, 0.5);
+    await expect
+        .poll(async () => (await nodes(request, project, 'board_part')).map((n) => n.name))
+        .toEqual(['C1']);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Add its element' }).click();
+    await expect(
+        page.getByRole('application', { name: 'Layout of the board' }).locator('text', {
+            hasText: 'C1'
+        })
+    ).toBeVisible();
+
+    // The tab's dot means unsaved changes.
+    await expect(
+        page.locator('a[aria-current="page"]').getByTitle('Unsaved changes')
+    ).toBeVisible();
+});

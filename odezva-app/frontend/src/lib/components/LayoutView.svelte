@@ -9,9 +9,17 @@
     import circleDot from '@iconify-icons/lucide/circle-dot';
     import fence from '@iconify-icons/lucide/fence';
     import cpu from '@iconify-icons/lucide/cpu';
+    import plus from '@iconify-icons/lucide/plus';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import { boardView, loadBoards } from '$lib/boards.svelte';
+    import { boardError, boardView, loadBoards } from '$lib/boards.svelte';
+    import { loadsOf, symbolColor } from '$lib/loadSymbols';
+    import { withPlacedLoads } from '$lib/anchors';
+    import { shownDevices } from '$lib/hiddenDevices';
+    import { nodeMaps } from '$lib/conductors';
+    import { inverse3 } from '$lib/copies';
+    import { apply3 } from '$lib/solids';
+    import { constant } from '$lib/geometry';
     import { drawnBoardOf, isDrawnBoard, type BoardInfo } from '$lib/boards';
     import { select, selectedGroup, selectedId, selectGroup } from '$lib/selection';
     import { toSource } from '$lib/source';
@@ -34,6 +42,8 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import type {
         Anchor,
+        ExprInfo,
+        PointExprInfo,
         NodePatch,
         NodeInfo,
         NodeInput,
@@ -142,6 +152,25 @@
     let width = $state('1');
     let grid = $state(0.5);
     let pkg = $state('0402');
+    /** The reference letter of the parts placed: R, C, L, or U for others. */
+    let partLetter = $state('R');
+    /** A new net's name while it is typed, else null. */
+    let newNet = $state<string | null>(null);
+
+    function addNet() {
+        const name = newNet?.trim();
+        newNet = null;
+        if (!name || !layerNode) return;
+        const parent = layerNode.id;
+        return attempt(async () => {
+            netChoice = await edits.nodes.create(store, {
+                kind: 'board_net',
+                name,
+                net: name,
+                parent
+            } as NodeInput);
+        });
+    }
     /** The chip sizes, then the project's footprint files. */
     const packages = $derived([
         '0201',
@@ -223,6 +252,33 @@
         return entry?.kind === 'copper' && entry[end] != null;
     };
     // Shorts and gaps under the clearance whose copper is shown.
+    /**
+     * The elements and discrete sources and ports, each copy a path in the
+     * board's frame with its ends, middle and color.
+     */
+    const loads = $derived.by(() => {
+        const map = board ? nodeMaps(details, board)[0] : undefined;
+        const local = map ? inverse3(map) : null;
+        if (!board || !local) return [];
+        const value = (info: ExprInfo | null | undefined) => (info ? constant(info.value) : null);
+        const at = (p: PointExprInfo | null | undefined) => {
+            const xyz = [p?.x, p?.y, p?.z].map(value);
+            return xyz.every((c) => c != null) ? (xyz as [number, number, number]) : null;
+        };
+        return loadsOf(shownDevices(withPlacedLoads(details), true)).flatMap((load, k) => {
+            const [a, b] = [at(load.position), at(load.end)];
+            if (!a || !b) return [];
+            // The 3D glyphs' dark colors don't read on the dark board.
+            const color =
+                load.section === 'elements'
+                    ? `#${Number(symbolColor(load.kind)).toString(16).padStart(6, '0')}`
+                    : '#e879f9';
+            return load.copies.map((copy, c) => {
+                const [p, q] = [a, b].map((point) => apply3(local, apply3(copy, point)));
+                return { key: `${k}/${c}`, name: load.name, a: p, b: q, color };
+            });
+        });
+    });
     const clashes = $derived((view?.drawn?.warnings ?? []).filter((w) => !hidden(w.node)));
     const flagged = $derived(
         view ? openEnds(view, anchoredEnd).filter((end) => !hidden(end.node)) : []
@@ -358,10 +414,10 @@
                 const parent = await group('board_parts', 'parts');
                 const taken = new Set(childrenOf(parent).map((e) => e.name));
                 let n = 1;
-                while (taken.has(`R${n}`)) n++;
+                while (taken.has(`${partLetter}${n}`)) n++;
                 await create(parent, {
                     kind: 'board_part',
-                    name: `R${n}`,
+                    name: `${partLetter}${n}`,
                     footprint: { package: pkg, layer, position, pads: {} }
                 } as NodeInput);
             });
@@ -641,6 +697,31 @@
                 {/each}
             </select>
         </label>
+        {#if newNet == null}
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm size-7 px-0"
+                title="Add a net to this layer"
+                aria-label="New net"
+                disabled={!layerNode}
+                onclick={() => (newNet = '')}>
+                <Icon icon={plus} class="size-3.5" />
+            </button>
+        {:else}
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+                class="input input-sm w-28"
+                placeholder="Net name"
+                aria-label="New net's name"
+                autofocus
+                bind:value={newNet}
+                onkeydown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') addNet();
+                    if (e.key === 'Escape') newNet = null;
+                }}
+                onblur={() => addNet()} />
+        {/if}
         {#if tool === 'trace'}
             <label
                 class="flex items-center gap-1"
@@ -656,6 +737,15 @@
                 Fill the whole board
             </button>
         {:else if tool === 'part'}
+            <label class="flex items-center gap-1">
+                Part
+                <select class="input input-sm" bind:value={partLetter}>
+                    <option value="R">Resistor (R)</option>
+                    <option value="C">Capacitor (C)</option>
+                    <option value="L">Inductor (L)</option>
+                    <option value="U">Other (U)</option>
+                </select>
+            </label>
             <label class="flex items-center gap-1">
                 Package
                 <select class="input input-sm" bind:value={pkg}>
@@ -799,6 +889,27 @@
                     </title>
                 </circle>
             {/each}
+            {#each loads as load (load.key)}
+                {@const [x0, y0, x1, y1] = [
+                    sx(load.a[0]),
+                    sy(load.a[1]),
+                    sx(load.b[0]),
+                    sy(load.b[1])
+                ]}
+                <g class="pointer-events-none" stroke={load.color} fill={load.color}>
+                    <line x1={x0} y1={y0} x2={x1} y2={y1} stroke-width="2" />
+                    <circle cx={x0} cy={y0} r="2.5" />
+                    <circle cx={x1} cy={y1} r="2.5" />
+                    <text
+                        x={(x0 + x1) / 2}
+                        y={(y0 + y1) / 2 - 6}
+                        stroke="none"
+                        font-size="10"
+                        text-anchor="middle">
+                        {load.name}
+                    </text>
+                </g>
+            {/each}
             {#each clashes as clash, k (k)}
                 {@const [x, y] = [sx(clash.at[0]), sy(clash.at[1])]}
                 {@const d = `M ${x - 6} ${y - 6} L ${x + 6} ${y + 6} M ${x - 6} ${y + 6} L ${x + 6} ${y - 6}`}
@@ -845,7 +956,7 @@
         {:else if !view}
             <p
                 class="text-muted pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs">
-                Drawing the board…
+                {boardError(details, board) ?? 'Drawing the board…'}
             </p>
         {/if}
 

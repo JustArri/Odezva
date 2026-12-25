@@ -398,8 +398,9 @@ pub fn polygon_loop(points: &[Vertex<Real>], what: &str) -> Result<Vec<Piece>, S
             let span = length(sub(b, a));
             if cut[k] + cut[next] > span * (1.0 + 1e-9) {
                 return Err(format!(
-                    "the bevels at {what}[{k}] and {what}[{next}] need more than the {span} m \
-                     edge between them"
+                    "the bevels at {what}[{k}] and {what}[{next}] need more than the {} \
+                     edge between them",
+                    crate::data::units::length_text(span)
                 ));
             }
             let u = sub(b, a).map(|v| v / span);

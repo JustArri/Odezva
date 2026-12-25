@@ -1475,9 +1475,10 @@ impl Model {
                             field: None,
                             code: IssueCode::InvalidInterval,
                             message: format!(
-                                "object '{name}' starts at {start} m along {}, not below its end \
-                                 {end} m",
+                                "object '{name}' starts at {} along {}, not below its end {}",
+                                crate::data::units::length_text(start),
                                 axis.name(),
+                                crate::data::units::length_text(end),
                             ),
                         });
                         placed = false;
@@ -1550,8 +1551,10 @@ impl Model {
                     field: Some("profile".into()),
                     code: IssueCode::InvalidInterval,
                     message: format!(
-                        "sheet '{name}' starts at {start} m along {}, not below its end {end} m",
+                        "sheet '{name}' starts at {} along {}, not below its end {}",
+                        crate::data::units::length_text(start),
                         axis.name(),
+                        crate::data::units::length_text(end),
                     ),
                 }),
                 Err(ShapeError::Invalid(reason)) => issues.push(ModelIssue {
@@ -4593,9 +4596,11 @@ fn check_port_regions(
                     end_field,
                     IssueCode::InvalidInterval,
                     format!(
-                        "port '{}' ends at {end} m along {}, not after its start {start} m",
+                        "port '{}' ends at {} along {}, not after its start {}",
                         excitation.name,
-                        tangent.name()
+                        crate::data::units::length_text(end),
+                        tangent.name(),
+                        crate::data::units::length_text(start)
                     ),
                 );
                 valid = false;
@@ -4608,12 +4613,13 @@ fn check_port_regions(
                     "region",
                     IssueCode::OutsideDomain,
                     format!(
-                        "port '{}' takes {start} m to {end} m along {}, outside the domain, \
-                         {} m to {} m",
+                        "port '{}' takes {} to {} along {}, outside the domain, {} to {}",
                         excitation.name,
+                        crate::data::units::length_text(start),
+                        crate::data::units::length_text(end),
                         tangent.name(),
-                        range.start,
-                        range.end
+                        crate::data::units::length_text(range.start),
+                        crate::data::units::length_text(range.end)
                     ),
                 );
             }
@@ -5248,10 +5254,10 @@ fn check_region(
                 Some(&format!("region.max.{}", axis.name())),
                 IssueCode::InvalidInterval,
                 format!(
-                    "the region ends at {} m along {}, before its start {} m",
-                    range.end,
+                    "the region ends at {} along {}, before its start {}",
+                    crate::data::units::length_text(range.end),
                     axis.name(),
-                    range.start
+                    crate::data::units::length_text(range.start)
                 ),
             );
             return;
@@ -6404,16 +6410,18 @@ fn constant_point(point: &Point<ExpressionValue>) -> Option<Point<Real>> {
 
 /// A point for messages: `z = 0.02 m`, or `(x, z) = (0.01, 0.02) m`.
 fn describe_point(point: &Point<Real>) -> String {
+    use crate::data::units::length_text;
     let given: Vec<_> = Axis::ALL
         .into_iter()
         .filter_map(|axis| Some((axis.name(), *point.get(axis)?)))
         .collect();
     match &given[..] {
-        [(name, value)] => format!("{name} = {value} m"),
+        [] => "a point not placed yet".into(),
+        [(name, value)] => format!("{name} = {}", length_text(*value)),
         _ => {
             let names: Vec<_> = given.iter().map(|(name, _)| *name).collect();
-            let values: Vec<_> = given.iter().map(|(_, value)| value.to_string()).collect();
-            format!("({}) = ({}) m", names.join(", "), values.join(", "))
+            let values: Vec<_> = given.iter().map(|(_, value)| length_text(*value)).collect();
+            format!("({}) = ({})", names.join(", "), values.join(", "))
         }
     }
 }

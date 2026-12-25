@@ -94,10 +94,10 @@
     </div>
     {#if open}
         <div class="grid grid-cols-2 gap-3">
-            <label class="grid gap-1 text-xs">
+            <label class="grid min-w-0 gap-1 text-xs">
                 <span class="text-muted">On</span>
                 <select
-                    class="input"
+                    class="input w-full min-w-0"
                     value={on == null ? '' : String(on)}
                     onchange={(event) => setNode(event.currentTarget.value)}>
                     <option value="">Nothing: its transform alone</option>
@@ -107,10 +107,10 @@
                 </select>
             </label>
             {#if place && on != null}
-                <label class="grid gap-1 text-xs">
+                <label class="grid min-w-0 gap-1 text-xs">
                     <span class="text-muted">At</span>
                     <select
-                        class="input"
+                        class="input w-full min-w-0"
                         value={place.on.at ?? ''}
                         onchange={(event) =>
                             setPlace({
@@ -123,10 +123,10 @@
                         {/each}
                     </select>
                 </label>
-                <label class="grid gap-1 text-xs">
+                <label class="grid min-w-0 gap-1 text-xs">
                     <span class="text-muted">By its own</span>
                     <select
-                        class="input"
+                        class="input w-full min-w-0"
                         value={place.by ?? ''}
                         onchange={(event) =>
                             setPlace({ ...place, by: event.currentTarget.value || null })}>
