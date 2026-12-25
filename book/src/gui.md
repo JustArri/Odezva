@@ -83,10 +83,13 @@
   every load, draws the mesh a setup's mesher makes of the
   updated model: a line at every node, the PMLs shaded outside the
   domain, and a strip under the objects coloring each cell by its cells
-  per wavelength (green 20 or more, amber 10 to 20, red fewer). Above the
-  view it names the setup (a picker when there are several) and sums the
-  mesh up: cells, cell sizes and the fewest cells per wavelength. It needs
-  a job service, and an updated model after an edit.
+  per wavelength (green 20 or more, amber 10 to 20, red fewer). It needs
+  a job service, and an updated model after an edit. Beside the button,
+  the mesh's status icon turns while meshing and warns of an error;
+  hovering tells how meshing went, and clicking opens the setup (a picker
+  when there are several) with the cells, cell sizes and fewest cells per
+  wavelength. An unchanged model and setup take the mesh made before, so
+  hiding and showing it again, or an edit undone, does not mesh again.
 - **Colors:** while the model is up to date, the view draws the
   [material map](project/materials.md#the-material-map): each material in
   its color as the model samples it, so a color that varies along z shows
@@ -160,14 +163,14 @@ and blue z, each lettered at its tip.
   moved line by line with the slider): its lines, with the PML tinted
   around the extent, whose box is drawn. Along the extent's edges, bands
   mark the slabs of cells whose worst cell has fewer than 20 cells per
-  wavelength (amber) or fewer than 10 (red). Above the view it names the
-  setup and gives the cells along x, y and z, the cell sizes and the
-  fewest cells per wavelength. The lines are drawn over everything, and
-  the half of the scene on the camera's side of the plane is cut away.
-  The layer of cells beside the plane on the kept side is filled with
-  each cell's material, as the solver samples it at the cell's center
-  (the background left clear), so curved and slanted surfaces show the
-  steps the solver sees.
+  wavelength (amber) or fewer than 10 (red). Its status icon is as in
+  1D. The lines are drawn over everything, and the half of the scene on
+  the camera's side of the plane is cut away; a solid the cut opens shows
+  its inside. The layer of cells beside the plane on the kept side is
+  filled with each cell's material, as the solver samples it at the
+  cell's center (the background left clear), so curved and slanted
+  surfaces show the steps the solver sees. Faces lying on the plane, such
+  as copper on a board's face, show over those cells.
 - A selected plane wave shows as an arrow
   along its travel with a red one along its E, a waveguide port as its
   face; a selected probe shows as a dot, a monitor as its
@@ -324,9 +327,8 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
 - **Mesh:** the grid-lines button (Geometry section only) draws the mesh
   a setup's mesher makes of the updated model, as in 1D: its lines along x and z, thinned where
   they would crowd, the PML shaded around the extent, and cells with fewer
-  than 20 cells per wavelength in amber, fewer than 10 in red. Above the
-  canvas it names the setup (a picker when there are several) and gives
-  the cells, cell sizes and the fewest cells per wavelength.
+  than 20 cells per wavelength in amber, fewer than 10 in red. Its
+  status icon is as in 1D.
 - **The grid** has round values about 90 px apart, the same on both axes,
   and fainter minor lines between them. The grid button sets, per project:
   whether it shows; its spacing in the project's unit (empty: one that

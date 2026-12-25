@@ -48,8 +48,15 @@ result for each copy, named by it (`probe[2]`) and with its number in
 - `warnings` names what a job left out and why, such as the outputs a
   [combination](jobs.md#combining-runs) cannot form, a run that ended
   with energy left in the domain, so that its spectra are of a truncated
-  signal, or what an [extrapolated](design/extrapolation.md)
-  run could not complete.
+  signal, what an [extrapolated](design/extrapolation.md)
+  run could not complete, or an S-parameter that jumps at one frequency.
+  That is a resonance narrower than the frequency step: the point leaves
+  the middle of its neighbors by more than 0.1 and by more than their own
+  difference, which a resolved resonance, its points walking round its
+  circle, never does. The warning names the entry, the frequency and the
+  step, such as *'S': S21 jumps at 2 GHz, a resonance narrower than the
+  50 MHz step; add frequency points around it to resolve it*. The job
+  service checks every S-matrix it stores, of any solver.
 - S-parameters are over the project's frequencies of interest, sampled by the
   setup's frequency points.
 

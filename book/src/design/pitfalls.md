@@ -1998,3 +1998,51 @@ closed loop has none of, and those few are kept. The answers stay those
 of reading every piece, so the mesh came out the same, cell for cell, in
 5.9 s; a fence along the ray's own row tests 240 times faster
 (`a_pour_cut_around_a_via_fence_is_tested_quickly_and_alike`).
+
+## Boards with many objects that meshed slowly
+
+**Symptom.** An imported KiCad board, a few dozen pads, traces and vias,
+took 10 s to mesh; a drawn board 3.6 s.
+
+**Cause.** The 3D mesher asks the material at every subpixel sample and
+edge point, and each question read every object's box to find those
+that hold the point: 140–170 million questions, each through every
+object. The walls then took each cut face's open area twice, once for
+the caps and once more when the second plan rebuilt them, one after the
+other.
+
+**Fix.** From 16 objects up, the materials keep bins of the domain, each
+listing the objects whose boxes reach it, built once on the first
+question; a question reads only its bin, in the objects' order, so the
+answer is the one the full scan gives. The walls take each cut's area
+once, in parallel, before the caps. The meshes came out the same, byte
+for byte, 3.7–4.8 times faster: the KiCad board in 2.2 s, the drawn one
+in 1 s.
+
+## A mesh made again on every show
+
+**Symptom.** Hiding the mesh and showing it again, with nothing changed,
+meshed the model again.
+
+**Cause.** The view asked the job service for a mesh each time it was
+shown; the answer was kept only while shown.
+
+**Fix.** The GUI keeps the last four meshes by the job spec they came
+from and the service that made them, so the same spec takes the mesh
+made before; a failed one is forgotten.
+
+## Copper on the mesh plane hidden from above
+
+**Symptom.** With the mesh plane on a board's top face, the top copper
+showed from below but not from above.
+
+**Cause.** The layer of cells beside the plane was drawn over
+everything, ignoring depth, so faint specks of faces cut by float error
+would not show through it. From above, the kept cells are the board's,
+and they covered the copper lying on the plane; from below they are
+air, left clear.
+
+**Fix.** The cells are drawn depth-tested and pushed behind faces lying
+on the plane, which stay whole as the cut keeps a little slack. While
+the cut is on, solids show their insides, so one the cut opens shows in
+its own color, as a cap would.
