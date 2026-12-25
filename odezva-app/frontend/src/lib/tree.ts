@@ -63,6 +63,22 @@ export const isCollapsed = (collapsed: Set<number>, node: NodeInfo) =>
     collapsed.has(node.id) !==
     (node.kind === 'board_layer' || node.kind === 'board_vias' || node.kind === 'board_parts');
 
+/**
+ * `collapsed` with node `holder` and every node holding it open, so what is
+ * in it shows: what a view picked, the tree unfolds to.
+ */
+export function unfoldedTo(
+    details: ProjectDetails,
+    collapsed: Set<number>,
+    holder: number
+): Set<number> {
+    const next = new Set(collapsed);
+    const first = details.geometry.find((node) => node.id === holder);
+    for (const node of first ? [first, ...ancestors(details, first.parent)] : [])
+        if (isCollapsed(next, node) && !next.delete(node.id)) next.add(node.id);
+    return next;
+}
+
 export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[] {
     const rows: Row[] = [];
     const visit = (parent: number | null, depth: number) => {

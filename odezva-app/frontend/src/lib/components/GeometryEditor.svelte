@@ -1,6 +1,7 @@
 <script lang="ts">
     import { drawn, entryStarts, linearInU } from '$lib/stretches';
     import Icon from '@iconify/svelte';
+    import { tick, untrack } from 'svelte';
     import { nodeBox } from '$lib/nodeBounds';
     import boxIcon from '@iconify-icons/lucide/box';
     import anchorIcon from '@iconify-icons/lucide/anchor';
@@ -113,6 +114,7 @@
         children,
         groupContentBounds,
         isCollapsed,
+        unfoldedTo,
         isInside,
         middle,
         shapeBounds,
@@ -789,6 +791,33 @@
         if (!next.delete(id)) next.add(id);
         collapsed = next;
     }
+
+    // What is picked in a view, the tree unfolds to and scrolls to.
+    let revealed: string | null = null;
+    $effect(() => {
+        const key = load ? `${load.section}/${load.id}` : `${selectedGroup()}/${selectedId()}`;
+        if (key === revealed) return;
+        revealed = key;
+        const lists = {
+            elements: details.elements,
+            excitations: details.excitations,
+            outputs: details.outputs
+        };
+        const parent = load
+            ? lists[load.section].find((entry) => entry.id === load.id)?.parent
+            : nodeOf(details, selectedGroup() ?? selectedId())?.parent;
+        if (typeof parent !== 'number') return;
+        untrack(() => {
+            const next = unfoldedTo(details, collapsed, parent);
+            if (next.size !== collapsed.size || [...next].some((id) => !collapsed.has(id)))
+                collapsed = next;
+        });
+        tick().then(() =>
+            document
+                .querySelector('[role="listbox"][aria-label="Geometry"] [aria-selected="true"]')
+                ?.scrollIntoView({ block: 'nearest' })
+        );
+    });
 
     /** The details with stretches sampled, for sizes. */
     const sampled = $derived(drawn(details));
