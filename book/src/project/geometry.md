@@ -845,9 +845,41 @@ and holds the copper you draw.
   The point's own x and y then move it from there, and it follows when
   that moves. Anchors that come back to themselves are an error on the
   copper.
+- **`zone`** is a copper fill in a copper layer's net: its `outline` (a
+  plane shape, or the whole board when absent) less the copper of other
+  nets on its layer grown by `clearance`, their corners round. A zone
+  clears earlier zones of other nets on its layer, so the tree's order
+  is their priority. `connect` says how it meets its own net:
+  - `solid` (the default) fills up to its copper;
+  - `thermal` keeps `thermal_gap` (the clearance when absent) around its
+    net's pads and vias, crossed by four spokes `spoke_width` wide along
+    the pad's axes; its traces join it solid;
+  - `none` keeps its clearance from its own net too.
+
+  `min_width` drops the parts narrower than it, as a board maker's fill
+  does; absent, every part stays. A fill in pieces is one sheet each,
+  named `pour 1`, `pour 2`…
 - **`via`** is a plated hole of `drill` from copper layer `from` to
   `to`, with a round pad of `size` on each. Its `position` may sit on an
   anchor as copper's ends do.
+- **`via_fence`** goes in a net of the vias and places vias of `drill`,
+  `size`, `from` and `to` along copper path `along`: rows `offset` from
+  its line, on both sides or one (`rows`: `both`, `left` or `right`,
+  looking from its first point), every `pitch` or a little less so that
+  they reach both ends. A via inside a bend, nearer the line than
+  `offset`, is left out, as is one whose pad comes within `clearance`
+  (none when absent) of another net's copper or via on the layers it
+  crosses. It follows the line when the line changes. A fence that
+  places no via is an issue on its node. A fence's vias reach the line's
+  ends: a port on the domain's face needs the line to go on past the
+  fence, as a short piece of its own.
+
+```json
+{ "kind": "zone", "name": "pour", "clearance": "0.3", "connect": "thermal", "spoke_width": "0.3" }
+{ "kind": "via_fence", "name": "fence", "along": "match/F.Cu/RF/feed", "pitch": "1.5",
+  "offset": "1.5", "drill": "0.3", "size": "0.6", "from": "F.Cu", "to": "B.Cu", "clearance": "0.2" }
+```
+
 - **Parts** take a built-in chip footprint: `0201`, `0402`, `0603`,
   `0805` or `1206`, two rectangular pads as KiCad's chip resistors have
   them, pad 1 at −x. `position` and `angle` (degrees) place it, `layer`
@@ -861,15 +893,17 @@ and holds the copper you draw.
   discrete port goes from a line's end to the ground under it:
   `position: { anchor: { node: "match/F.Cu/RF/feed", at: "start" } }`,
   `end: { anchor: { …, at: "start@B.Cu" } }`.
-- Disabling a layer, a net, copper, a via, the parts or a part leaves
-  it out of the model. What cannot be drawn, such as a part on a layer
+- Disabling a layer, a net, copper, a zone, a via, a fence, the parts or
+  a part leaves it out of the model, and out of what zones and fences
+  keep clear of. What cannot be drawn, such as a part on a layer
   the board lacks, is an issue on its node, and the rest still builds.
 - `GET …/geometry/{node}/board` gives a drawn board as it gives an
   imported one, with its `file_name` empty.
 - In the GUI, the geometry list's *Draw a board* adds a 20 × 10 board
   with copper on both sides of a 1.6 core. Each of its nodes has a form,
-  with buttons for what it holds: layers, nets, traces, polygons, vias
-  and parts. A copper end anchored there gets its x and y set to 0.
+  with buttons for what it holds: layers, nets, traces, polygons, zones,
+  vias, via fences and parts. A copper end anchored there gets its x and
+  y set to 0.
 
 ## Triangle meshes
 

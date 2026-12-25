@@ -1783,3 +1783,25 @@ checked with its kind. A new node field goes in `NodePatch`, the field
 table, the source patch and the GUI's `nodeFields`. Guarded by
 `a_drawn_board_builds_its_layers_copper_pads_and_vias`, which patches a
 part and a line.
+
+## A clearance's round corner that notched a fill at a port
+
+**Symptom.** A grounded CPW drawn with zones, its line ending on the
+domain's x faces, was refused by its waveguide ports: "the structure
+changes between the x_min face and the port's measuring plane". The
+fence's vias were well inside.
+
+**Cause.** Clearances were grown with circles drawn *around* the true
+circle, so that what kept clear of the polygon kept clear of the
+circle. Where a clearance's corner met a straight edge, as at the line's
+flat end on the board's edge, the polygon's corner pointing along the
+edge stood 0.6 µm past it. The fill got a notch there, the mesher put a
+line through it, and the face's plane differed from the one inside.
+
+**Fix.** Circles and stadium caps have their corners *on* the circle, so
+nothing reaches past a line that touches it; the fill then keeps clear
+by a hair less than the clearance (0.2 % of it at 48 corners a turn).
+`a_grown_square_has_round_corners_outside_it` checks the corners.
+The port still refuses a copper sheet that ends exactly on its face,
+fill or not: a line ending at the board's edge cannot meet a waveguide
+port there yet, and runs use discrete ports or TDR instead.

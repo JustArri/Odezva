@@ -314,3 +314,40 @@ Phase 1, drawn boards and the line functions:
   `.kicad_pcb` fill the same points.
 - **The GUI** has forms per node and a *Draw a board* button; drawing in
   a layout view is phase 3.
+
+Phase 2, zones and via fences:
+
+- **A zone's fill is computed here**, by clipping plane regions in a
+  module of our own: its outline (or the board's) less other nets'
+  copper grown by the clearance, a stadium along each edge so the
+  corners come out round, then `min_width` as an opening (shrunk by half
+  of it and grown back), then the spokes. A fill in pieces is a sheet
+  per piece. Islands of the fill that touch none of its net's copper
+  stay; dropping them, as KiCad does by default, waits for a use.
+- **Zones on one layer** clear the zones of other nets before them in the
+  tree: the tree's order is KiCad's priority.
+- **Thermal spokes** go to pads and vias only, four along the pad's axes,
+  a via's along x and y; traces join a thermal zone solid.
+- **Disabled copper** is nothing a zone or a fence keeps clear of.
+- **A fence reaches its line's ends.** A port on the domain's face needs
+  the line to go on past the fence, as a short piece anchored to it.
+  Margins at the ends wait for a use.
+- **The tests**: the pour clears its 0.3 mm beside a line, follows the
+  line when it widens, stops clearing a disabled one, and joins a
+  capacitor's pads by spokes; a fence puts its rows 1.5 mm off the line
+  and says so when its clearance leaves no via. On the GPU, by TDR from
+  a pulse to 10 GHz on 76 mm lines, flat between the ports:
+
+  | Line | Drawn for | Formula | Quasi-static | FDTD, gap ½ cell | FDTD, gap 4 cells |
+  |---|---|---|---|---|---|
+  | CPWG, gap 0.3, fenced | 50 Ω | 50 | 49.9 | 41.8 | 47.3 |
+  | CPW, gap 0.3 | 50 Ω | 50 | | | 47.6 |
+  | coupled microstrip, odd | 100 Ω diff. | 50.0 | 49.8 | 34.1 | 47.1 |
+  | coupled microstrip, even | | 87.5 | 86.0 | 77.3 | 84.8 |
+
+  The formulas hold; what is left is the mesh. A gap of 0.3 mm in cells
+  of 0.5 mm reads 15–30 % low, and needs a mesh rule on the line
+  (`edge_step` 0.075 mm here). Refining narrow gaps between conductors
+  by itself would help every coplanar and coupled line.
+- **Waveguide ports** refuse a copper sheet that ends exactly on their
+  face (see the pitfalls), so these runs used discrete ports and TDR.
