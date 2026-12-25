@@ -52,6 +52,95 @@ pub(super) struct Materials {
     pub resistive: Vec<Resistive>,
     /// Thin wires.
     pub wires: Vec<Wire>,
+    /// Which objects' boxes reach each bin of space, built on the first
+    /// lookup, for the list `objects` held then.
+    bins: std::sync::OnceLock<Bins>,
+}
+
+/// A uniform grid of bins over the objects' boxes, each with the objects
+/// whose box reaches it, in the tree's order: a point is tested against
+/// its bin's objects only.
+struct Bins {
+    /// What `objects` was when the bins were made: its start and length.
+    of: (usize, usize),
+    min: [f64; 3],
+    /// Bins per unit length along each axis, and their count.
+    scale: [f64; 3],
+    count: [usize; 3],
+    lists: Vec<Vec<u32>>,
+}
+
+/// Fewer objects than this are searched in turn.
+const BINNED_FROM: usize = 16;
+
+impl Bins {
+    fn new(objects: &[(Outline, [f64; 6], usize)]) -> Self {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for (_, b, _) in objects {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(b[axis]);
+                max[axis] = max[axis].max(b[axis + 3]);
+            }
+        }
+        // About eight bins an object, shared out by the box's proportions.
+        let target = (8 * objects.len()).clamp(64, 1 << 18) as f64;
+        let size = std::array::from_fn::<f64, 3, _>(|axis| (max[axis] - min[axis]).max(0.0));
+        let thick: Vec<f64> = size.iter().copied().filter(|&l| l > 0.0).collect();
+        let volume: f64 = thick.iter().product();
+        let per = if thick.is_empty() {
+            0.0
+        } else {
+            (target / volume).powf(1.0 / thick.len() as f64)
+        };
+        let count =
+            std::array::from_fn(|axis| ((size[axis] * per).round() as usize).clamp(1, 1 << 12));
+        let scale = std::array::from_fn(|axis| {
+            if size[axis] > 0.0 {
+                count[axis] as f64 / size[axis]
+            } else {
+                0.0
+            }
+        });
+        let mut bins = Self {
+            of: (objects.as_ptr() as usize, objects.len()),
+            min,
+            scale,
+            count,
+            lists: vec![Vec::new(); count.iter().product()],
+        };
+        for (k, (_, b, _)) in objects.iter().enumerate() {
+            let low = bins.cell([b[0], b[1], b[2]]);
+            let high = bins.cell([b[3], b[4], b[5]]);
+            for i in low[0]..=high[0] {
+                for j in low[1]..=high[1] {
+                    for l in low[2]..=high[2] {
+                        let at = bins.index([i, j, l]);
+                        bins.lists[at].push(k as u32);
+                    }
+                }
+            }
+        }
+        bins
+    }
+
+    /// The bin a point falls in, a point outside in the nearest: the same
+    /// sum for a box's corner and a point on it, so a box's bins hold
+    /// every point of it.
+    fn cell(&self, p: [f64; 3]) -> [usize; 3] {
+        std::array::from_fn(|axis| {
+            let at = ((p[axis] - self.min[axis]) * self.scale[axis]).floor();
+            if at.is_nan() || at < 0.0 {
+                0
+            } else {
+                (at as usize).min(self.count[axis] - 1)
+            }
+        })
+    }
+
+    fn index(&self, [i, j, l]: [usize; 3]) -> usize {
+        (l * self.count[1] + j) * self.count[0] + i
+    }
 }
 
 /// A thin wire on the grid.
@@ -208,6 +297,7 @@ impl Materials {
             object_nodes,
             resistive,
             wires,
+            bins: std::sync::OnceLock::new(),
         };
         let samples = materials.samples(extent);
         let mut media: Option<Vec<Medium>> = None;
@@ -335,19 +425,33 @@ impl Materials {
             y: Some(y),
             z: Some(z),
         };
-        self.objects
-            .iter()
-            .rev()
-            .find(|(outline, b, _)| {
-                x >= b[0]
-                    && x <= b[3]
-                    && y >= b[1]
-                    && y <= b[4]
-                    && z >= b[2]
-                    && z <= b[5]
-                    && outline.contains(&point)
-            })
-            .map_or(self.background, |&(_, _, material)| material)
+        let holds = |(outline, b, _): &&(Outline, [f64; 6], usize)| {
+            x >= b[0]
+                && x <= b[3]
+                && y >= b[1]
+                && y <= b[4]
+                && z >= b[2]
+                && z <= b[5]
+                && outline.contains(&point)
+        };
+        let objects = &self.objects;
+        let of = (objects.as_ptr() as usize, objects.len());
+        let found = if objects.len() < BINNED_FROM {
+            objects.iter().rev().find(holds)
+        } else {
+            let bins = self.bins.get_or_init(|| Bins::new(objects));
+            if bins.of == of {
+                bins.lists[bins.index(bins.cell([x, y, z]))]
+                    .iter()
+                    .rev()
+                    .map(|&k| &objects[k as usize])
+                    .find(holds)
+            } else {
+                // The list changed since: search it in turn.
+                objects.iter().rev().find(holds)
+            }
+        };
+        found.map_or(self.background, |&(_, _, material)| material)
     }
 
     /// Whether any object's box reaches into the box `b`.

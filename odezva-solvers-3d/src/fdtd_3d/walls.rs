@@ -1047,6 +1047,20 @@ impl<'a> Geometry<'a> {
             area: f64,
             inside: Option<usize>,
         }
+        // Each cut face's open area, sampled in parallel: the most of
+        // setting the walls up, and the same in both plans below.
+        let areas: Vec<std::sync::OnceLock<(f64, Option<usize>)>> = (0..cuts.len())
+            .map(|_| std::sync::OnceLock::new())
+            .collect();
+        let chunk = cuts.len().div_ceil(space.pool.threads() * 8).max(1);
+        space.pool.run(cuts.len().div_ceil(chunk), &|task| {
+            let start = task * chunk;
+            for k in start..(start + chunk).min(cuts.len()) {
+                if cuts[k].shares.iter().any(|&share| share > 0.0) {
+                    let _ = areas[k].set(self.area(&cuts[k].face));
+                }
+            }
+        });
         // The faces are planned twice where strips need caps: first with
         // the edges' own shares, then with the caps the first plan found.
         let mut caps: HashMap<usize, (f64, Option<usize>)> = HashMap::new();
@@ -1056,7 +1070,7 @@ impl<'a> Geometry<'a> {
             let mut cut_shares = HashMap::new();
             let mut taken = HashMap::new();
             let mut prepared = Vec::new();
-            for cut in &cuts {
+            for (number, cut) in cuts.iter().enumerate() {
                 let Cut {
                     component,
                     index,
@@ -1088,7 +1102,11 @@ impl<'a> Geometry<'a> {
                 if shares.iter().all(|&share| share == 1.0) || shares.iter().all(|&s| s == 0.0) {
                     continue;
                 }
-                let (area, inside) = self.area(&face);
+                // The cuts the caps add come after those sampled first.
+                let (area, inside) = areas
+                    .get(number)
+                    .and_then(|area| area.get().copied())
+                    .unwrap_or_else(|| self.area(&face));
                 prepared.push(Prepared {
                     component,
                     index,
