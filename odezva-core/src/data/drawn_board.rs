@@ -119,6 +119,18 @@ pub struct Piece {
     pub pad: Option<([Real; 2], [Real; 2], Real)>,
 }
 
+/// A part placed on the board: its footprint, layer, place (m) and turn
+/// (radians).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedPart {
+    pub id: NodeId,
+    pub reference: String,
+    pub package: String,
+    pub layer: String,
+    pub at: [Real; 2],
+    pub angle: Real,
+}
+
 /// A via: a rod between two copper layers with a pad on each, m.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hole {
@@ -147,6 +159,8 @@ pub struct Drawn {
     pub pads: Vec<Feature>,
     /// The anchors of its copper and vias, by node.
     pub features: BTreeMap<NodeId, Vec<Feature>>,
+    /// Its parts where they are.
+    pub parts: Vec<PlacedPart>,
     /// What could not be drawn, by node: it is left out.
     pub issues: Vec<(NodeId, String)>,
 }
@@ -227,8 +241,11 @@ pub fn fits<F, G>(
 /// What a node of the board resolves to.
 #[derive(Debug, Clone)]
 enum Resolved {
-    /// A part's pads.
-    Part { pads: Vec<PadOut> },
+    /// A part's pads, and where it is.
+    Part {
+        pads: Vec<PadOut>,
+        placed: PlacedPart,
+    },
     /// Copper or a via, with its anchors.
     Drawn(Vec<Feature>),
 }
@@ -472,7 +489,23 @@ impl Resolver<'_> {
                 }
             })
             .collect();
-        Ok(Resolved::Part { pads })
+        Ok(Resolved::Part {
+            pads,
+            placed: PlacedPart {
+                id,
+                reference: self
+                    .definition
+                    .geometry
+                    .get(id)
+                    .expect("found")
+                    .name()
+                    .to_owned(),
+                package: stored.package.clone(),
+                layer: stored.layer.clone(),
+                at,
+                angle,
+            },
+        })
     }
 
     /// The pads of footprint `name`: a built-in chip size's, or those of
@@ -1109,7 +1142,8 @@ pub fn evaluate(
     };
     for (part, owners) in &part_ids {
         match resolver.resolve(*part) {
-            Ok(Resolved::Part { pads }) => {
+            Ok(Resolved::Part { pads, placed }) => {
+                result.parts.push(placed);
                 let reference = nodes.get(*part).expect("listed").name();
                 let mut by_height: Vec<(&String, &Real)> = resolver.heights.iter().collect();
                 by_height.sort_by(|a, b| b.1.total_cmp(a.1));

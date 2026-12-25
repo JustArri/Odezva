@@ -49,6 +49,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(import_board))
         .routes(routes!(preview_board))
         .routes(routes!(board_view, reimport_board))
+        .routes(routes!(export_kicad))
         .routes(routes!(import_mesh))
         .routes(routes!(mesh_view, reimport_mesh))
         .routes(routes!(surface_view))
@@ -784,6 +785,39 @@ async fn preview_board(
         .preview_board(file_name, content)
         .map_err(project_error)?;
     Ok(Json(view))
+}
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/{node_id}/kicad-footprint",
+    params(NodePath),
+    description = "A drawn board as KiCad files, with the parameters' current values. The footprint (KiCad 8 format) holds \
+        each net's copper on an outer layer as `smd` custom pads numbered by the net, a pad per piece, cut where a part's \
+        pad lies, with no mask opening; vias through the board are `thru_hole` pads of their net; a keepout over the \
+        outline stops the board's own pours. The board's origin is the footprint's anchor, y down as in KiCad. Parts \
+        are footprints of their own: `parts` gives each one's place in the same frame, with its nets. The symbol has a \
+        pin per net, so the block goes in the schematic and takes its nets from its wires; it is left out of the BOM. \
+        A board with copper on an inner layer, or with issues, is refused.",
+    responses(
+        (status = OK, body = odezva_core::data::kicad_export::KicadExport, description = "The footprint, symbol, parts and notes"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Not a drawn board, copper on an inner layer, or an issue on a node"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn export_kicad(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+) -> ApiResult<Json<odezva_core::data::kicad_export::KicadExport>> {
+    let project = get_project(&state, project_id).await?;
+    let export = project
+        .read()
+        .await
+        .export_kicad(node_id)
+        .map_err(project_error)?;
+    Ok(Json(export))
 }
 
 #[utoipa::path(

@@ -3864,6 +3864,72 @@ impl Project {
         ))
     }
 
+    /// Drawn board `id` as KiCad files: a footprint holding each net's
+    /// copper as pads, a symbol with a pin per net, and its parts to place.
+    pub fn export_kicad(
+        &self,
+        id: NodeId,
+    ) -> Result<crate::data::kicad_export::KicadExport, ProjectError> {
+        let node = self
+            .definition
+            .geometry
+            .get(id)
+            .ok_or(ProjectError::NodeNotFound(id))?;
+        if !crate::data::drawn_board::is_drawn(node.kind()) {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{}' is not a drawn board: only a board drawn here is exported",
+                self.definition.geometry.path(id)
+            )));
+        }
+        let units = &self.definition.units;
+        let drawn =
+            crate::data::drawn_board::evaluate(&self.definition, id, &|q| units.si_factor(q))
+                .map_err(ProjectError::InvalidNode)?;
+        if let Some((node, message)) = drawn.issues.first() {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{}': {message}; fix it before exporting",
+                self.definition.geometry.path(*node)
+            )));
+        }
+        let mut values = BTreeMap::new();
+        for element in self.elements() {
+            let Some(NodeRef::Id(parent)) = element.placing.parent else {
+                continue;
+            };
+            let value = |info: &Option<ExprInfo>, unit: &str, factor: Real| {
+                info.as_ref()
+                    .and_then(|info| info.value.constant())
+                    .map(|v| {
+                        format!(
+                            "{}{unit}",
+                            crate::data::kicad_export::engineering(v * factor)
+                        )
+                    })
+            };
+            let text = element.model.clone().or_else(|| match &element.circuit {
+                crate::data::element::Circuit::Rlc {
+                    resistance,
+                    inductance,
+                    capacitance,
+                    ..
+                } => [
+                    value(resistance, "Ω", 1.0),
+                    value(inductance, "H", units.si_factor(Quantity::Inductance)),
+                    value(capacitance, "F", units.si_factor(Quantity::Capacitance)),
+                ]
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| format!("{a} {b}")),
+                _ => None,
+            });
+            if let Some(text) = text {
+                values.insert(parent, text);
+            }
+        }
+        crate::data::kicad_export::export(&self.definition, id, &drawn, &values)
+            .map_err(ProjectError::InvalidNode)
+    }
+
     /// A board node's board as the GUI shows it, in project units.
     pub fn board_view(&self, id: NodeId) -> Result<board::BoardView, ProjectError> {
         if let Some(node) = self.definition.geometry.get(id)
@@ -11384,6 +11450,243 @@ mod tests {
         // Saved and read back, it is kept.
         let saved = serde_json::to_value(&drawn.definition).unwrap();
         assert!(saved["footprints"]["SOT-test"]["content"].is_string());
+    }
+
+    /// A matching network: a feed, a 0402 in series, a line out with an
+    /// open stub, a fenced ground pour on top and a ground plane below.
+    fn matching_network() -> (Project, NodeId) {
+        let mut project = Project::new(
+            "match".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "6".into()),
+        )
+        .unwrap();
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        let board = project
+            .create_node(node(serde_json::json!({
+                "name": "match", "kind": "board",
+                "outline": {"type": "box", "min": {"x": "0", "y": "0"},
+                            "max": {"x": "20", "y": "10"}},
+                "children": [
+                    {"name": "F.Cu", "kind": "board_layer", "material": PEC, "copper": true,
+                     "children": [
+                        {"name": "RF_IN", "kind": "board_net", "net": "RF_IN", "children": [
+                            {"name": "feed", "kind": "copper", "shape": {
+                                "type": "path", "width": "1", "ends": "flat",
+                                "points": [{"x": "0", "y": "5"}, {"x": "9.6", "y": "5"}]}}
+                        ]},
+                        {"name": "RF_OUT", "kind": "board_net", "net": "RF_OUT", "children": [
+                            {"name": "line", "kind": "copper", "shape": {
+                                "type": "path", "width": "1", "ends": "flat",
+                                "points": [{"x": "10.4", "y": "5"}, {"x": "20", "y": "5"}]}},
+                            {"name": "stub", "kind": "copper", "shape": {
+                                "type": "path", "width": "0.8",
+                                "points": [{"x": "15", "y": "5"}, {"x": "15", "y": "8"}]}}
+                        ]},
+                        {"name": "GND", "kind": "board_net", "net": "GND", "children": [
+                            {"name": "pour", "kind": "zone", "clearance": "0.4"}
+                        ]}
+                    ]},
+                    {"name": "core", "kind": "board_layer", "material": VACUUM, "thickness": "0.5"},
+                    {"name": "B.Cu", "kind": "board_layer", "material": PEC, "copper": true,
+                     "children": [
+                        {"name": "GND", "kind": "board_net", "net": "GND", "children": [
+                            {"name": "plane", "kind": "zone", "clearance": "0.3"}
+                        ]}
+                    ]},
+                    {"name": "vias", "kind": "board_vias", "children": [
+                        {"name": "GND", "kind": "board_net", "net": "GND", "children": [
+                            {"name": "fence", "kind": "via_fence", "along": "match/F.Cu/RF_IN/feed",
+                             "pitch": "2", "offset": "1.6", "drill": "0.3", "size": "0.6",
+                             "from": "F.Cu", "to": "B.Cu", "clearance": "0.2"}
+                        ]}
+                    ]},
+                    {"name": "parts", "kind": "board_parts", "children": [
+                        {"name": "C1", "kind": "board_part", "footprint": {
+                            "package": "0402", "position": {"x": "10", "y": "5"},
+                            "layer": "F.Cu", "pads": {"1": "RF_IN", "2": "RF_OUT"}}}
+                    ]}
+                ]
+            })))
+            .unwrap();
+        (project, board)
+    }
+
+    #[test]
+    fn a_drawn_board_exported_and_placed_in_kicad_imports_as_the_same_copper() {
+        let (mut drawn, board) = matching_network();
+        let export = drawn.export_kicad(board).unwrap();
+        assert_eq!(export.file_name, "match.kicad_mod");
+        let footprint = &export.footprint;
+        assert!(
+            footprint.contains("(attr smd exclude_from_bom)"),
+            "{footprint}"
+        );
+        assert!(!footprint.contains("Mask"), "no mask opening");
+        assert!(footprint.contains("(keepout"));
+        assert_eq!(export.symbol.matches("(pin passive").count(), 3);
+        assert_eq!(export.parts.len(), 1);
+        let part = &export.parts[0];
+        assert_eq!(
+            (part.reference.as_str(), part.x, part.y),
+            ("C1", 10.0, -5.0)
+        );
+        // KiCad places it: the footprint at (100, 100), each pad on the net
+        // its number names, and the part where the list puts it.
+        let nets = ["GND", "RF_IN", "RF_OUT"];
+        let net = |name: &str| nets.iter().position(|n| *n == name).unwrap() + 1;
+        let mut placed = footprint
+            .replacen("(layer \"F.Cu\")", "(layer \"F.Cu\") (at 100 100)", 1)
+            .replace("\"REF**\"", "\"B1\"");
+        let mut at = 0;
+        while let Some(k) = placed[at..].find("(pad \"") {
+            let start = at + k + 6;
+            let end = start + placed[start..].find('"').unwrap();
+            let name = placed[start..end].to_owned();
+            let layers = end + placed[end..].find("(layers").unwrap();
+            let clause = format!("(net {} \"{name}\") ", net(&name));
+            placed.insert_str(layers, &clause);
+            at = layers + clause.len();
+        }
+        let kicad = format!(
+            r#"(kicad_pcb (version 20241229) (generator "pcbnew")
+            (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+            (setup (stackup
+                (layer "F.Cu" (type "copper"))
+                (layer "dielectric 1" (type "core") (thickness 0.5) (material "FR4") (epsilon_r 4.3))
+                (layer "B.Cu" (type "copper"))))
+            (net 0 "") (net 1 "GND") (net 2 "RF_IN") (net 3 "RF_OUT")
+            (gr_rect (start 100 90) (end 120 100) (layer "Edge.Cuts"))
+            {placed}
+            (footprint "R_0402" (layer "F.Cu") (at {} {})
+                (property "Reference" "C1") (property "Value" "1p")
+                (pad "1" smd rect (at -0.51 0) (size 0.54 0.64) (layers "F.Cu" "F.Mask") (net 2 "RF_IN"))
+                (pad "2" smd rect (at 0.51 0) (size 0.54 0.64) (layers "F.Cu" "F.Mask") (net 3 "RF_OUT"))))"#,
+            100.0 + part.x,
+            100.0 + part.y,
+        );
+        let mut imported = Project::new(
+            "imported".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "6".into()),
+        )
+        .unwrap();
+        imported
+            .import_board(BoardImport {
+                name: "board".into(),
+                file_name: "placed.kicad_pcb".into(),
+                content: kicad,
+                parent: None,
+                copper: None,
+                parameters: Default::default(),
+            })
+            .unwrap();
+        // The imported board sits where KiCad has it: x + 100, y − 100.
+        let sample = |project: &mut Project, dx: f64, dy: f64| {
+            let model = project.update_model().clone();
+            assert!(model.is_valid(), "{:?}", model.issues);
+            let mut inside = Vec::new();
+            for i in 0..=200 {
+                for j in 0..=100 {
+                    let (x, y) = (
+                        (dx + 0.013 + 0.1 * i as f64) * 1e-3,
+                        (dy + 0.017 + 0.1 * j as f64) * 1e-3,
+                    );
+                    let solid = |z: f64| {
+                        model.geometry.iter().any(|object| {
+                            (object.name.contains("hole") || object.name.contains("/vias/"))
+                                && object
+                                    .outline(Dimension::Three)
+                                    .unwrap()
+                                    .contains(&Point::new(Some(x), Some(y), Some(z)))
+                        })
+                    };
+                    let sheet = |top: bool| {
+                        model.sheets.iter().any(|sheet| {
+                            let at = sheet.at.constant().unwrap();
+                            (at > 0.0) == top
+                                && sheet
+                                    .outline(Dimension::Three)
+                                    .unwrap()
+                                    .contains(&Point::new(Some(x), Some(y), Some(at)))
+                        })
+                    };
+                    inside.push([solid(0.25e-3), sheet(true), sheet(false)]);
+                }
+            }
+            inside
+        };
+        let (a, b) = (
+            sample(&mut drawn, 0.0, 0.0),
+            sample(&mut imported, 100.0, -100.0),
+        );
+        let differ: Vec<usize> = (0..a.len()).filter(|&k| a[k] != b[k]).collect();
+        assert!(
+            differ.is_empty(),
+            "{} of {} points differ, as at x {:.3} y {:.3}: drawn {:?} imported {:?}",
+            differ.len(),
+            a.len(),
+            0.013 + 0.1 * (differ[0] / 101) as f64,
+            0.017 + 0.1 * (differ[0] % 101) as f64,
+            a[differ[0]],
+            b[differ[0]],
+        );
+        for k in 0..3 {
+            assert!(a.iter().any(|p| p[k]), "nothing at {k}");
+        }
+        // The same nets meet the part's pads.
+        let view = imported
+            .board_view(
+                imported
+                    .resolve_node(&NodeRef::Path("board".into()))
+                    .unwrap(),
+            )
+            .unwrap();
+        for name in nets {
+            assert!(view.nets.iter().any(|n| n == name), "{:?}", view.nets);
+        }
+    }
+
+    #[test]
+    fn a_gap_between_a_boards_pads_is_refused_not_a_crash() {
+        let (mut project, _) = matching_network();
+        let input: ElementInput = serde_json::from_value(serde_json::json!({
+            "name": "C1", "parent": "match/parts/C1", "gap": true,
+            "position": {"anchor": {"node": "match", "at": "C1.1"}},
+            "end": {"anchor": {"node": "match", "at": "C1.2"}},
+            "circuit": {"type": "rlc", "topology": "series", "capacitance": "1"}
+        }))
+        .unwrap();
+        let error = project.create_element(input).unwrap_err().to_string();
+        assert!(error.contains("no face of a solid"), "{error}");
+    }
+
+    #[test]
+    fn an_export_refuses_inner_copper_and_notes_what_it_leaves_out() {
+        let (mut project, board) = matching_network();
+        let node =
+            |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
+        let core = project
+            .resolve_node(&NodeRef::Path("match/core".into()))
+            .unwrap();
+        let inner: NodeInput = node(serde_json::json!({
+            "name": "In1.Cu", "kind": "board_layer", "material": PEC, "copper": true,
+            "parent": board, "after": core,
+            "children": [{"name": "RF_IN", "kind": "board_net", "net": "RF_IN", "children": [
+                {"name": "strip", "kind": "copper", "shape": {"type": "path", "width": "0.3",
+                    "points": [{"x": "2", "y": "2"}, {"x": "5", "y": "2"}]}}]}]
+        }));
+        project.create_node(inner).unwrap();
+        let error = project.export_kicad(board).unwrap_err().to_string();
+        assert!(error.contains("inner layer"), "{error}");
+        // Not a drawn board: refused.
+        let core = project
+            .resolve_node(&NodeRef::Path("match/core".into()))
+            .unwrap();
+        assert!(project.export_kicad(core).is_err());
     }
 
     #[test]

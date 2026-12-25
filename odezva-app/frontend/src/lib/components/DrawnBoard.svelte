@@ -5,11 +5,10 @@
     import ShapeFields from './ShapeFields.svelte';
     import TextCell from './TextCell.svelte';
     import * as edits from '$lib/edits';
-    import { errorMessage } from '$lib/api/fetch';
+    import { errorMessage, ok } from '$lib/api/fetch';
     import { boardView } from '$lib/boards.svelte';
     import { footprintName, pickTextFile } from '$lib/boards';
     import * as api from '$lib/generated/editor/api';
-    import { ok } from '$lib/api/fetch';
     import { intoXZ, inverse, renameAxes } from '$lib/planeFrame';
     import { select, selectGroup } from '$lib/selection';
     import { toSource } from '$lib/source';
@@ -18,6 +17,7 @@
     import type {
         Anchor,
         FootprintString,
+        KicadExport,
         NodeInfo,
         NodeInput,
         NodePatch,
@@ -53,6 +53,25 @@
             ? ['1', '2']
             : (details.footprints.find((f) => f.name === name)?.pads ?? []);
     let readNotes = $state<string[]>([]);
+    let exported = $state<KicadExport | null>(null);
+
+    /** Saves `text` as a file named `name` through the browser. */
+    function save(name: string, text: string) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+
+    /** Exports the board to KiCad: saves its footprint and symbol. */
+    const exportBoard = (id: number) =>
+        attempt(async () => {
+            const answer = ok(await api.exportKicad(details.id, id)).data;
+            save(answer.file_name, answer.footprint);
+            save(answer.symbol_file_name, answer.symbol);
+            exported = answer;
+        });
 
     /** Reads a footprint file into the project and gives it to `part`. */
     const readFootprint = (part: Extract<NodeInfo, { kind: 'board_part' }>) =>
@@ -343,7 +362,56 @@
                     Add parts
                 </button>
             {/if}
+            <button
+                type="button"
+                class="btn btn-sm"
+                title="Save a KiCad footprint holding each net's copper as pads, and a symbol with a pin per net"
+                onclick={() => exportBoard(node.id)}>
+                Export to KiCad
+            </button>
         </div>
+        {#if exported}
+            <section class="grid gap-1 text-xs">
+                <span class="label">
+                    Saved {exported.file_name} and {exported.symbol_file_name}
+                </span>
+                {#each exported.notes as note, k (k)}
+                    <p class="text-muted">{note}.</p>
+                {/each}
+                {#if exported.parts.length}
+                    <p class="text-muted">
+                        Place each part beside the footprint, from its anchor, mm, y down:
+                    </p>
+                    <table
+                        class="whitespace-nowrap tabular-nums [&_td]:pr-3 [&_th]:pr-3 [&_th]:font-normal">
+                        <thead>
+                            <tr class="text-muted text-left">
+                                <th>Ref</th>
+                                <th>Footprint</th>
+                                <th>Value</th>
+                                <th>Side</th>
+                                <th>x</th>
+                                <th>y</th>
+                                <th>Angle</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {#each exported.parts as part (part.reference)}
+                                <tr>
+                                    <td>{part.reference}</td>
+                                    <td>{part.footprint}</td>
+                                    <td>{part.value ?? ''}</td>
+                                    <td>{part.layer}</td>
+                                    <td>{+part.x.toFixed(4)}</td>
+                                    <td>{+part.y.toFixed(4)}</td>
+                                    <td>{+part.angle.toFixed(2)}°</td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                {/if}
+            </section>
+        {/if}
     {:else if node.kind === 'board_layer'}
         {@const layer = node}
         <div class="grid grid-cols-3 items-end gap-3">

@@ -18,6 +18,7 @@ pub mod field;
 pub mod footprints;
 pub mod geometry;
 pub mod kicad;
+pub mod kicad_export;
 pub mod mask;
 pub mod material;
 pub mod material_map;
