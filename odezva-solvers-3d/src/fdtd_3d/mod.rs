@@ -1337,7 +1337,7 @@ impl<'a> Problem<'a> {
         } else {
             size_for(background.max_index)
         };
-        let thin =
+        let mut thin =
             materials.thin_cylinders(model, settings.number("thin_cylinders").max(0.0), |index| {
                 size_for(index).min(near)
             });
@@ -1385,240 +1385,288 @@ impl<'a> Problem<'a> {
             }
             b
         };
-        let rules = MeshRules::new(&input.setup.setup.mesh_rules, &materials)?;
-        // Where metal ends along an axis: conductors', sheets' and wires'
-        // faces, which edge refinement surrounds.
-        let metal_faces = |axis: usize| {
-            let mut faces = Vec::new();
-            for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
-                if !materials.media[*material].pec || rules.ignored.objects[index] {
-                    continue;
-                }
-                faces.extend([bounds[axis], bounds[axis + 3]]);
-                for leaf in shapes_within(outline) {
-                    let b = leaf.bounds();
-                    let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
-                    faces.extend(along(&b.min).into_iter().chain(along(&b.max)));
-                }
-            }
-            for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
-                if !ignored {
-                    faces.extend([sheet.bounds[axis], sheet.bounds[axis + 3]]);
-                }
-            }
-            for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
-                for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
-                    faces.extend([from[axis], to[axis]]);
-                }
-            }
-            faces
-        };
-        let lines = |axis: usize| {
-            let (start, end) = ranges[axis];
-            let mut breakpoints = Vec::new();
-            let (low, high) = (model_box[axis].max(start), model_box[axis + 3].min(end));
-            let mut targets = if max_cell_far > 1.0 && high > low {
-                // Coarser outside the model's box, as fine as the
-                // background asks inside it.
-                vec![
-                    Target {
-                        start,
-                        end,
-                        size: near * max_cell_far,
-                    },
-                    Target {
-                        start: low,
-                        end: high,
-                        size: near,
-                    },
-                ]
-            } else {
-                vec![Target {
-                    start,
-                    end,
-                    size: near,
-                }]
-            };
-            if edge_refinement > 0.0 && near.is_finite() {
-                let step = near / edge_refinement;
-                let reach = edge_cells * step;
-                for face in metal_faces(axis) {
-                    targets.push(Target {
-                        start: (face - reach).max(start),
-                        end: (face + reach).min(end),
-                        size: step,
-                    });
-                }
-            }
-            // Along a flat conductor's normal, cells near it as fine as
-            // its narrowest width asks: its fringing fields change over
-            // that distance, and no other line need come near its plane.
-            if sheet_cells > 0.0 {
-                let flat = materials
-                    .resistive
-                    .iter()
-                    .zip(&rules.ignored.sheets)
-                    .filter(|&(sheet, &ignored)| !ignored && sheet.axis == axis)
-                    .map(|(sheet, _)| sheet.bounds)
-                    .chain(
-                        materials
-                            .objects
-                            .iter()
-                            .zip(&rules.ignored.objects)
-                            .filter(|&((_, _, material), &ignored)| {
-                                !ignored && materials.media[*material].pec
-                            })
-                            .map(|((_, bounds, _), _)| *bounds),
-                    );
-                for b in flat {
-                    let narrow = (0..3)
-                        .filter(|&a| a != axis)
-                        .map(|a| b[a + 3] - b[a])
-                        .fold(f64::INFINITY, f64::min);
-                    let thick = b[axis + 3] - b[axis];
-                    if !(narrow.is_finite() && narrow > 0.0 && thick < narrow / sheet_cells) {
+        // A thin cylinder whose cells come out finer than a wire allows,
+        // fine for something beside it, is meshed again as a solid.
+        let lines = loop {
+            let rules = MeshRules::new(&input.setup.setup.mesh_rules, &materials)?;
+            // Where metal ends along an axis: conductors', sheets' and wires'
+            // faces, which edge refinement surrounds.
+            let metal_faces = |axis: usize| {
+                let mut faces = Vec::new();
+                for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
+                    if !materials.media[*material].pec || rules.ignored.objects[index] {
                         continue;
                     }
-                    let size = narrow / sheet_cells;
-                    let reach = edge_cells.max(1.0) * size;
-                    targets.push(Target {
-                        start: (b[axis] - reach).max(start),
-                        end: (b[axis + 3] + reach).min(end),
-                        size,
-                    });
-                }
-            }
-            targets.extend(rules.targets(axis, (start, end)));
-            // Element, port and monitor path ends must lie on lines: a
-            // geometry breakpoint closer than the smallest cell gives way.
-            let mut required = edges.breakpoints(axis);
-            required.extend(
-                path_ends
-                    .iter()
-                    .filter_map(|point| [point.x, point.y, point.z][axis]),
-            );
-            breakpoints.extend(model.mask_planes.along(axis));
-            for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
-                if !ignored {
-                    breakpoints.push(sheet.bounds[axis]);
-                    breakpoints.push(sheet.bounds[axis + 3]);
-                }
-            }
-            for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
-                for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
-                    breakpoints.push(from[axis]);
-                    breakpoints.push(to[axis]);
-                }
-            }
-            // Where straight wires join wires along the axes, at a node.
-            breakpoints.extend(oblique::junctions(&materials).iter().map(|p| p[axis]));
-            // Dielectric slabs, whose faces may give way if they are thin.
-            let mut slabs = Vec::new();
-            for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
-                if rules.ignored.objects[index] {
-                    continue;
-                }
-                if !materials.media[*material].pec && is_slab(outline) {
-                    slabs.push((bounds[axis], bounds[axis + 3]));
-                } else {
-                    breakpoints.push(bounds[axis]);
-                    breakpoints.push(bounds[axis + 3]);
-                }
-                // A polygon's sides along the axes, too: past its bounds
-                // only they keep a strip's width or a notch's depth.
-                for leaf in shapes_within(outline) {
-                    breakpoints.extend(axis_sides(leaf, axis));
-                }
-                // A boolean's shapes' own faces, too, beveled or not.
-                let shapes = shapes_within(outline);
-                if shapes.len() > 1 {
-                    for leaf in shapes {
-                        let b = leaf.bounds();
-                        let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
-                        breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));
-                    }
-                }
-                if cells_per_radius > 0.0 {
+                    faces.extend([bounds[axis], bounds[axis + 3]]);
                     for leaf in shapes_within(outline) {
-                        let Some((radius, straight)) = curvature(leaf) else {
-                            continue;
-                        };
-                        // Along its axis a cylinder or a straight extrusion does not curve.
-                        if straight.is_some_and(|direction| direction[axis].abs() > 0.99) {
-                            continue;
-                        }
                         let b = leaf.bounds();
                         let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
-                        if let (Some(low), Some(high)) = (along(&b.min), along(&b.max)) {
-                            targets.push(Target {
-                                start: low.max(start),
-                                end: high.min(end),
-                                size: radius / cells_per_radius,
-                            });
-                        }
+                        faces.extend(along(&b.min).into_iter().chain(along(&b.max)));
                     }
                 }
-                let medium = &materials.media[*material];
-                if !medium.pec {
-                    targets.push(Target {
-                        start: bounds[axis].max(start),
-                        end: bounds[axis + 3].min(end),
-                        size: size_for(medium.max_index),
-                    });
+                for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
+                    if !ignored {
+                        faces.extend([sheet.bounds[axis], sheet.bounds[axis + 3]]);
+                    }
                 }
-            }
-            // A slab thinner than the cells around it gets no lines of its
-            // own: the cells it crosses average it exactly.
-            for (low, high) in slabs {
-                let around =
-                    odezva_fdtd::grid::allowed(&targets, &line_settings, (low + high) / 2.0);
-                if high - low >= thin_layers * around {
-                    breakpoints.extend([low, high]);
+                for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
+                    for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
+                        faces.extend([from[axis], to[axis]]);
+                    }
                 }
-            }
-            match input.mesh_lines.and_then(|kept| kept.axis(axis)) {
-                Some(kept) => {
-                    let lines = (start, end);
-                    fixed_mesh_lines(
-                        lines,
-                        kept,
+                faces
+            };
+            let lines = |axis: usize| {
+                let (start, end) = ranges[axis];
+                let mut breakpoints = Vec::new();
+                let (low, high) = (model_box[axis].max(start), model_box[axis + 3].min(end));
+                let mut targets = if max_cell_far > 1.0 && high > low {
+                    // Coarser outside the model's box, as fine as the
+                    // background asks inside it.
+                    vec![
+                        Target {
+                            start,
+                            end,
+                            size: near * max_cell_far,
+                        },
+                        Target {
+                            start: low,
+                            end: high,
+                            size: near,
+                        },
+                    ]
+                } else {
+                    vec![Target {
+                        start,
+                        end,
+                        size: near,
+                    }]
+                };
+                if edge_refinement > 0.0 && near.is_finite() {
+                    let step = near / edge_refinement;
+                    let reach = edge_cells * step;
+                    for face in metal_faces(axis) {
+                        targets.push(Target {
+                            start: (face - reach).max(start),
+                            end: (face + reach).min(end),
+                            size: step,
+                        });
+                    }
+                }
+                // Along a flat conductor's normal, cells near it as fine as
+                // its narrowest width asks: its fringing fields change over
+                // that distance, and no other line need come near its plane.
+                if sheet_cells > 0.0 {
+                    let flat = materials
+                        .resistive
+                        .iter()
+                        .zip(&rules.ignored.sheets)
+                        .filter(|&(sheet, &ignored)| !ignored && sheet.axis == axis)
+                        .map(|(sheet, _)| sheet.bounds)
+                        .chain(
+                            materials
+                                .objects
+                                .iter()
+                                .zip(&rules.ignored.objects)
+                                .filter(|&((_, _, material), &ignored)| {
+                                    !ignored && materials.media[*material].pec
+                                })
+                                .map(|((_, bounds, _), _)| *bounds),
+                        );
+                    for b in flat {
+                        let narrow = (0..3)
+                            .filter(|&a| a != axis)
+                            .map(|a| b[a + 3] - b[a])
+                            .fold(f64::INFINITY, f64::min);
+                        let thick = b[axis + 3] - b[axis];
+                        if !(narrow.is_finite() && narrow > 0.0 && thick < narrow / sheet_cells) {
+                            continue;
+                        }
+                        let size = narrow / sheet_cells;
+                        let reach = edge_cells.max(1.0) * size;
+                        targets.push(Target {
+                            start: (b[axis] - reach).max(start),
+                            end: (b[axis + 3] + reach).min(end),
+                            size,
+                        });
+                    }
+                }
+                targets.extend(rules.targets(axis, (start, end)));
+                // Element, port and monitor path ends must lie on lines: a
+                // geometry breakpoint closer than the smallest cell gives way.
+                let mut required = edges.breakpoints(axis);
+                required.extend(
+                    path_ends
+                        .iter()
+                        .filter_map(|point| [point.x, point.y, point.z][axis]),
+                );
+                breakpoints.extend(model.mask_planes.along(axis));
+                for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
+                    if !ignored {
+                        breakpoints.push(sheet.bounds[axis]);
+                        breakpoints.push(sheet.bounds[axis + 3]);
+                    }
+                }
+                for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
+                    for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
+                        breakpoints.push(from[axis]);
+                        breakpoints.push(to[axis]);
+                    }
+                }
+                // Where straight wires join wires along the axes, at a node.
+                breakpoints.extend(oblique::junctions(&materials).iter().map(|p| p[axis]));
+                // Dielectric slabs, whose faces may give way if they are thin.
+                let mut slabs = Vec::new();
+                for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
+                    if rules.ignored.objects[index] {
+                        continue;
+                    }
+                    if !materials.media[*material].pec && is_slab(outline) {
+                        slabs.push((bounds[axis], bounds[axis + 3]));
+                    } else {
+                        breakpoints.push(bounds[axis]);
+                        breakpoints.push(bounds[axis + 3]);
+                    }
+                    // A polygon's sides along the axes, too: past its bounds
+                    // only they keep a strip's width or a notch's depth.
+                    for leaf in shapes_within(outline) {
+                        breakpoints.extend(axis_sides(leaf, axis));
+                    }
+                    // A boolean's shapes' own faces, too, beveled or not.
+                    let shapes = shapes_within(outline);
+                    if shapes.len() > 1 {
+                        for leaf in shapes {
+                            let b = leaf.bounds();
+                            let along =
+                                |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                            breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));
+                        }
+                    }
+                    if cells_per_radius > 0.0 {
+                        for leaf in shapes_within(outline) {
+                            let Some((radius, straight)) = curvature(leaf) else {
+                                continue;
+                            };
+                            // Along its axis a cylinder or a straight extrusion does not curve.
+                            if straight.is_some_and(|direction| direction[axis].abs() > 0.99) {
+                                continue;
+                            }
+                            let b = leaf.bounds();
+                            let along =
+                                |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                            if let (Some(low), Some(high)) = (along(&b.min), along(&b.max)) {
+                                targets.push(Target {
+                                    start: low.max(start),
+                                    end: high.min(end),
+                                    size: radius / cells_per_radius,
+                                });
+                            }
+                        }
+                    }
+                    let medium = &materials.media[*material];
+                    if !medium.pec {
+                        targets.push(Target {
+                            start: bounds[axis].max(start),
+                            end: bounds[axis + 3].min(end),
+                            size: size_for(medium.max_index),
+                        });
+                    }
+                }
+                // A slab thinner than the cells around it gets no lines of its
+                // own: the cells it crosses average it exactly.
+                for (low, high) in slabs {
+                    let around =
+                        odezva_fdtd::grid::allowed(&targets, &line_settings, (low + high) / 2.0);
+                    if high - low >= thin_layers * around {
+                        breakpoints.extend([low, high]);
+                    }
+                }
+                match input.mesh_lines.and_then(|kept| kept.axis(axis)) {
+                    Some(kept) => {
+                        let lines = (start, end);
+                        fixed_mesh_lines(
+                            lines,
+                            kept,
+                            &breakpoints,
+                            &required,
+                            &targets,
+                            &line_settings,
+                        )
+                    }
+                    None => mesh_lines(
+                        (start, end),
                         &breakpoints,
                         &required,
                         &targets,
                         &line_settings,
-                    )
+                    ),
                 }
-                None => mesh_lines(
-                    (start, end),
-                    &breakpoints,
-                    &required,
-                    &targets,
-                    &line_settings,
-                ),
-            }
-        };
-        let boundaries = &model.domain.boundaries;
-        let ends = [
-            [boundaries.x_min, boundaries.x_max],
-            [boundaries.y_min, boundaries.y_max],
-            [Some(boundaries.z_min), Some(boundaries.z_max)],
-        ];
-        let pml = settings.integer("pml_cells").max(1) as usize;
-        let mut axes = Vec::with_capacity(3);
-        for (axis, [low, high]) in ends.into_iter().enumerate() {
-            let (Some(low), Some(high)) = (low, high) else {
-                return Err("a 3D domain needs a boundary on each of its six faces".into());
             };
-            axes.push(Line::new(&lines(axis)?, [low, high].map(End::from), pml));
-        }
-        let lines: [Line; 3] = axes.try_into().expect("three axes");
+            let boundaries = &model.domain.boundaries;
+            let ends = [
+                [boundaries.x_min, boundaries.x_max],
+                [boundaries.y_min, boundaries.y_max],
+                [Some(boundaries.z_min), Some(boundaries.z_max)],
+            ];
+            let pml = settings.integer("pml_cells").max(1) as usize;
+            let mut axes = Vec::with_capacity(3);
+            for (axis, [low, high]) in ends.into_iter().enumerate() {
+                let (Some(low), Some(high)) = (low, high) else {
+                    return Err("a 3D domain needs a boundary on each of its six faces".into());
+                };
+                axes.push(Line::new(&lines(axis)?, [low, high].map(End::from), pml));
+            }
+            let lines: [Line; 3] = axes.try_into().expect("three axes");
+            // The cells beside a wire's run on an axis across it, below
+            // and above it.
+            let beside = |b: usize, at: f64| -> Vec<f64> {
+                let line = &lines[b];
+                let Some(k) = (line.first..=line.last).min_by(|&p, &q| {
+                    (line.nodes[p] - at)
+                        .abs()
+                        .total_cmp(&(line.nodes[q] - at).abs())
+                }) else {
+                    return Vec::new();
+                };
+                [k.checked_sub(1), Some(k)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|cell| line.h.get(cell).copied())
+                    .collect()
+            };
+            // Too thick for its cells, or cells across it more than 3:1
+            // (past that the ring's weight drifts: Taniguchi, Baba, Nagaoka
+            // and Ametani, 2008).
+            let thick: Vec<usize> = thin
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    let wire = &item.wire;
+                    wire.runs.iter().any(|&(a, from, _)| {
+                        let cells: Vec<f64> = (0..3)
+                            .filter(|&b| b != a)
+                            .flat_map(|b| beside(b, from[b]))
+                            .collect();
+                        let (least, most) = cells
+                            .iter()
+                            .fold((f64::INFINITY, 0.0_f64), |(l, m), &h| (l.min(h), m.max(h)));
+                        least < std::f64::consts::E * wire.radius || most > 3.0 * least
+                    })
+                })
+                .map(|(k, _)| k)
+                .collect();
+            if thick.is_empty() {
+                break lines;
+            }
+            materials.thicken(&mut thin, &thick);
+        };
         let ratio = settings.integer("subgrid_ratio").max(0) as usize;
         let local = (ratio > 1
             && settings.has("subgrid_steps")
             && settings.choice("subgrid_steps") == "local")
             .then_some(ratio);
         let mut notes = Vec::new();
-        if let Some(first) = thin.first() {
+        if let Some(first) = thin.first().map(|item| &item.wire.name) {
             notes.push(match thin.len() {
                 1 => format!(
                     "'{first}' runs as a thin wire, its radius small against the cells around it"

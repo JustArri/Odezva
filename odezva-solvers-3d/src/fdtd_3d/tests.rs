@@ -2350,6 +2350,44 @@ fn a_thin_wire_post_reflects_as_its_radius_says() {
 }
 
 #[test]
+fn a_thin_post_among_fine_cells_is_meshed_as_a_solid() {
+    // A 1 mm post asks for 0.25 mm cells, which reach a 0.15 mm post
+    // 0.6 mm from it: finer than a wire of that radius takes.
+    let mut project = guide(("22.86", "10.16", "40"), ("8", "12"));
+    for (name, x, radius) in [("thick", "11.43", "1"), ("thin", "13.18", "0.15")] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                PEC,
+                Shape::Cylinder {
+                    start: point(x, "0", "20"),
+                    end: point(x, "10.16", "20"),
+                    radius: radius.into(),
+                },
+            ))
+            .unwrap();
+    }
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "15")
+            .with("pml_cells", "12")
+            .with("frequency_points", "5")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-30"),
+    )
+    .unwrap();
+    assert!(
+        !results.warnings.iter().any(|w| w.contains("thin wire")),
+        "{:?}",
+        results.warnings
+    );
+}
+
+#[test]
 fn a_thin_post_runs_as_a_wire_and_scatters_as_the_meshed_post() {
     let (s11_meshed, s21_meshed, meshed_cells, _) = post_in_a_guide("0");
     let (s11_wire, s21_wire, wire_cells, warnings) = post_in_a_guide("0.3");

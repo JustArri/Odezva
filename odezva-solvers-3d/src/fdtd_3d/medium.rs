@@ -143,7 +143,18 @@ impl Bins {
     }
 }
 
+/// A metal cylinder run as a thin wire: what it was and where.
+pub(super) struct Thinned {
+    /// Its place in the tree's order of objects.
+    at: usize,
+    object: (Outline, [f64; 6], usize),
+    nodes: Vec<crate::data::node::NodeId>,
+    /// The wire it runs as, as pushed onto the wires.
+    pub wire: Wire,
+}
+
 /// A thin wire on the grid.
+#[derive(Clone)]
 pub(super) struct Wire {
     pub id: crate::data::node::NodeId,
     pub name: String,
@@ -458,13 +469,14 @@ impl Materials {
     /// below `share` of the cell its surroundings ask for, `cell` of
     /// their largest refractive index, as a thin wire: its lines and its
     /// radius's fine cells are left out, and the wire model gives it the
-    /// inductance its radius sets. Returns the names of those it ran so.
+    /// inductance its radius sets. Returns those it ran so, in the
+    /// tree's order.
     pub fn thin_cylinders(
         &mut self,
         model: &Model,
         share: f64,
         cell: impl Fn(f64) -> f64,
-    ) -> Vec<String> {
+    ) -> Vec<Thinned> {
         use crate::data::shapes::Solid;
         let mut thin: Vec<usize> = Vec::new();
         if share <= 0.0 {
@@ -553,14 +565,41 @@ impl Materials {
             });
             thin.push(k);
         }
-        for &k in thin.iter().rev() {
-            self.objects.remove(k);
-            self.object_nodes.remove(k);
+        let mut thinned: Vec<Thinned> = Vec::new();
+        let first_wire = self.wires.len() - thin.len();
+        for (n, &k) in thin.iter().enumerate().rev() {
+            let object = self.objects.remove(k);
+            let nodes = self.object_nodes.remove(k);
+            let wire = self.wires[first_wire + n].clone();
+            thinned.push(Thinned {
+                at: k,
+                object,
+                nodes,
+                wire,
+            });
+        }
+        thinned.reverse();
+        self.bins = std::sync::OnceLock::new();
+        thinned
+    }
+
+    /// Meshes the cylinders `back` of `thinned` again, as solids, in their
+    /// places in the tree's order.
+    pub fn thicken(&mut self, thinned: &mut Vec<Thinned>, back: &[usize]) {
+        let mut taken: Vec<Thinned> = Vec::new();
+        for &k in back.iter().rev() {
+            taken.push(thinned.remove(k));
+        }
+        taken.reverse();
+        for item in taken {
+            // Its place among the objects: its own, less those still thin
+            // before it.
+            let place = item.at - thinned.iter().filter(|t| t.at < item.at).count();
+            self.objects.insert(place, item.object);
+            self.object_nodes.insert(place, item.nodes);
+            self.wires.retain(|wire| wire.id != item.wire.id);
         }
         self.bins = std::sync::OnceLock::new();
-        thin.into_iter()
-            .map(|k| model.geometry[k].name.clone())
-            .collect()
     }
 
     /// Whether any object's box reaches into the box `b`.

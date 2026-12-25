@@ -338,7 +338,7 @@ impl Space {
         });
 
         // The time step: the 3D Courant limit on the smallest cells, for
-        // the fastest material, less where thick wires stiffen faces.
+        // the fastest material.
         let fastest = materials
             .media
             .iter()
@@ -348,8 +348,7 @@ impl Space {
             .max(f64::MIN_POSITIVE);
         let smallest = |line: &Line| line.h.iter().copied().fold(f64::INFINITY, f64::min);
         let sum: f64 = lines.iter().map(|line| smallest(line).powi(-2)).sum();
-        let stiffness = super::walls::wire_stiffness(materials, &lines);
-        let dt = courant / (fastest * (sum * stiffness).sqrt());
+        let dt = courant / (fastest * sum.sqrt());
         if !(dt.is_finite() && dt > 0.0) {
             return Err("the grid gives no stable time step".into());
         }
