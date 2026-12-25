@@ -118,7 +118,7 @@ for ((n = 1; n <= runtimes; n++)); do
     fi
 done
 runtime_ports="$(IFS=,; echo "${ports[*]}")"
-start gui env VITE_RUNTIME_PORTS="$runtime_ports" \
+start gui env VITE_RUNTIMES="$runtime_ports" \
     bun run --cwd "$frontend" vite dev --host 0.0.0.0 --port "$gui_port"
 
 stopping=0

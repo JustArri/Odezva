@@ -35,18 +35,22 @@ export function loadServices(): Promise<void> {
         const fallback = (service: Service) =>
             `${location.protocol}//${location.hostname}:${DEFAULT_PORTS[service]}`;
         editorUrl = config.editor ?? fallback('editor');
-        // Without the app, the dev server may name job service ports, as
-        // `VITE_RUNTIME_PORTS=8082,8083`.
-        const ports = ((import.meta.env.VITE_RUNTIME_PORTS as string | undefined) ?? '')
+        // Without the app, the dev server may name job services, each by a
+        // port on the GUI's host or a URL, as
+        // `VITE_RUNTIMES=8082,http://station:8082`.
+        const named = ((import.meta.env.VITE_RUNTIMES as string | undefined) ?? '')
             .split(',')
-            .map((port) => port.trim())
-            .filter(Boolean);
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+            .map((entry) =>
+                /^\d+$/.test(entry) ? `${location.protocol}//${location.hostname}:${entry}` : entry
+            );
         const runtimes = config.runtimes?.length
             ? config.runtimes
             : config.runtime
               ? [config.runtime]
-              : ports.length
-                ? ports.map((port) => `${location.protocol}//${location.hostname}:${port}`)
+              : named.length
+                ? named
                 : [fallback('runtime')];
         appRuntimes = [...new Set(runtimes.map(normalizeUrl))];
     })();
