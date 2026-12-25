@@ -463,6 +463,16 @@ domain, without the time-domain energy balance that phase 4's prototype
 showed every explicit coupling of physical substeps breaks. Phase 4's
 scheme is proved and keeps its energy to 10⁻¹³; it stays, per level.
 
+**Built 2026-12-26: dielectrics across the surface.** The box spans
+conductors, sheets, wires, elements, ports and outputs only; the coarse
+grid keeps the dielectrics, its cells near the model as fine as the
+densest asks. Each surface edge takes ε and σ from the material at it,
+and a lossy one steps by the trapezoid in σ, shared and local. The
+traverse test (`a_dielectric_across_the_boxs_surface_scatters_as_on_the_fully_fine_grid`):
+an εr 3 block beside the fed dipole, cut by the surface, lossless and
+with σ 0.05 S/m, keeps S₁₁ within 0.005 of the fully fine run, so
+Triverio et al.'s claim holds here too.
+
 **Not adopted.**
 
 - *HIE-FDTD* (Wang et al., IEEE T-MTT, 2014; its CPML, Zhai et al.,

@@ -457,22 +457,27 @@ domain, so a small model fills whole slabs of it with fine cells. With
 [`fdtd_3d_gpu`](fdtd-3d-gpu.md#subgridding), steps the model in a fine
 box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
 
-1. The mesh is meshed as above. The box spans every object not of the
-   background's material, the sheets, wires, elements and discrete
-   ports, and the outputs' points and regions, widened by
-   `subgrid_margin` cells of the background's size. Inside it the fine
-   lines stay.
+1. The mesh is meshed as above. The box spans the conductors, the
+   sheets, wires, elements and discrete ports, and the outputs' points
+   and regions, widened by `subgrid_margin` cells of the background's
+   size. Inside it the fine lines stay. Dielectrics may reach outside
+   it.
 2. The coarse grid groups the box's lines, up to `subgrid_ratio` fine
    cells per coarse cell and no larger than the background's cell, so
    each coarse line inside the box is a fine line too; outside it, it
-   meshes anew, grading up from the box's coarse cells. It holds the
-   background, the PML and the domain's faces; the model's objects are
-   left out of it.
+   meshes anew, grading up from the box's coarse cells, near the model
+   as fine as the densest dielectric asks. It holds the background, the
+   dielectrics, the PML and the domain's faces; the conductors, sheets
+   and wires are left out of it.
 3. Fine E on the box's surface is interpolated from the coarse E there;
    a coarse E of the surface takes its update from the coarse H outside
    and the fine H inside, the transpose of the interpolation, with the
-   fine edges' masses lumped onto it. The two grids keep one energy and
-   step at the fine grid's time step, which the coupling keeps stable.
+   fine edges' masses lumped onto it. Each edge of the surface takes the
+   ε and σ of the material at it, on either grid. The two grids keep one
+   energy (lose it, where the surface cuts a lossy material) and step at
+   the fine grid's time step, which the coupling keeps stable. A
+   surface that would cut a conductor's wall, a thin wire or a
+   dispersive or varying material is refused.
 
 The run notes `subgridded: a fine box of … points in a coarse grid of
 …`, or why it was not (`not subgridded: the model with its margin
