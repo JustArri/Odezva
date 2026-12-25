@@ -37,6 +37,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_projects, create_project))
         .routes(routes!(project, close_project))
         .routes(routes!(save_project))
+        .routes(routes!(save_project_as))
         .routes(routes!(set_name))
         .routes(routes!(units, set_units))
         .routes(routes!(rescale_units))
@@ -146,6 +147,17 @@ pub struct CreateProject {
     /// must exist. Defaults to the top.
     #[serde(default)]
     pub folder: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SaveAs {
+    /// The copy's name.
+    pub name: String,
+
+    /// The folder it is saved into, such as `antennas/patches`; it must
+    /// exist. Defaults to the project's own folder.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -346,6 +358,62 @@ async fn save_project(
     project.mark_saved();
     state.publish(project_id, &project, ProjectChangeKind::Saved);
     Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/save_as",
+    params(ProjectPath),
+    request_body = SaveAs,
+    description = "Saves the project, as it is now, as a new project under a new name, and \
+                   opens the copy. The project itself stays open as it was, unsaved edits and \
+                   all; its jobs stay with it.",
+    responses(
+        (status = CREATED, body = ProjectSummary, description = "The copy, saved and open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name or an invalid folder path"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open, or no such folder"),
+        (status = INTERNAL_SERVER_ERROR, body = ErrorBody, description = "Saving failed"),
+    ),
+)]
+async fn save_project_as(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(request): Json<SaveAs>,
+) -> ApiResult<(StatusCode, Json<ProjectSummary>)> {
+    let folder = match request.folder {
+        Some(folder) => folder,
+        None => match project_files::folder_of(project_id)
+            .await
+            .map_err(ApiError::internal)?
+        {
+            Some(folder) => folder,
+            None => state
+                .first_folders
+                .lock()
+                .unwrap()
+                .get(&project_id)
+                .cloned()
+                .unwrap_or_default(),
+        },
+    };
+    let folder = project_files::check_folder(&folder)
+        .await
+        .map_err(folder_error)?;
+    let project = get_project(&state, project_id).await?;
+    let mut copy = project
+        .read()
+        .await
+        .copy_as(request.name)
+        .map_err(project_error)?;
+    let id = ProjectId::random();
+    project_files::save(id, &copy, &folder)
+        .await
+        .map_err(ApiError::internal)?;
+    copy.mark_saved();
+    let summary = open(&state, id, copy).await?;
+    Ok((StatusCode::CREATED, Json(summary)))
 }
 
 //--------------------------------------------------------------------------------------------------

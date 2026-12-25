@@ -3020,6 +3020,17 @@ impl Project {
         self.saved_fingerprint.as_deref() != Some(self.fingerprint().as_str())
     }
 
+    /// A copy under `name`, as a project of its own: created now, with no
+    /// undo history, its model built and its content as this one has it.
+    pub fn copy_as(&self, name: String) -> Result<Project, ProjectError> {
+        check_name(&name)?;
+        let text = serde_json::to_string(self).expect("a project serializes");
+        let mut copy: Project = serde_json::from_str(&text).expect("a saved project loads");
+        copy.definition.name = name;
+        copy.definition.created = Some(chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 0));
+        Ok(copy)
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved_fingerprint = Some(self.fingerprint());
     }
@@ -6246,6 +6257,35 @@ mod tests {
         let json = serde_json::to_string(&project).unwrap();
         let loaded: Project = serde_json::from_str(&json).unwrap();
         assert!(!loaded.is_unsaved(), "a loaded project matches its file");
+    }
+
+    #[test]
+    fn a_copy_keeps_the_content_and_edits_apart() {
+        let (mut project, board) = matching_network();
+        let patch = |v: serde_json::Value| -> NodePatch { serde_json::from_value(v).unwrap() };
+        project
+            .update_node(board, patch(serde_json::json!({"clearance": "0.1"})))
+            .unwrap();
+        assert!(project.copy_as(" ".into()).is_err());
+        let mut copy = project.copy_as("match, v2".into()).unwrap();
+        assert_eq!(copy.name(), "match, v2");
+        assert!(copy.created().is_some());
+        let content = |project: &Project| {
+            let mut value = serde_json::to_value(project).unwrap();
+            for key in ["name", "created"] {
+                value.as_object_mut().unwrap().remove(key);
+            }
+            value
+        };
+        assert_eq!(content(&copy), content(&project), "the edit came along");
+        copy.update_model();
+        copy.update_node(board, patch(serde_json::json!({"clearance": "0.3"})))
+            .unwrap();
+        assert!(
+            serde_json::to_string(&project.geometry())
+                .unwrap()
+                .contains("\"0.1\"")
+        );
     }
 
     #[test]

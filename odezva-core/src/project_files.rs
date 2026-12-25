@@ -121,6 +121,24 @@ pub async fn save(id: ProjectId, project: &Project, folder: &str) -> Result<(), 
     Ok(())
 }
 
+/// The folder a saved project is in, or `None` when it is not saved.
+pub async fn folder_of(id: ProjectId) -> io::Result<Option<String>> {
+    let root = projects_dir().await?;
+    blocking(move || {
+        let mut found = None;
+        walk(&root, "", &mut |folder, entry| {
+            if let Entry::Project(entry_id, _) = entry
+                && entry_id == id
+            {
+                found = Some(folder.to_owned());
+            }
+            Ok(())
+        })?;
+        Ok(found)
+    })
+    .await
+}
+
 /// Deletes a saved project's file. Answers `false` when there is none.
 pub async fn delete(id: ProjectId) -> io::Result<bool> {
     let root = projects_dir().await?;

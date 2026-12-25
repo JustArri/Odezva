@@ -13,13 +13,17 @@
     import undoIcon from '@iconify-icons/lucide/undo-2';
     import redoIcon from '@iconify-icons/lucide/redo-2';
     import { projectHistory, redo, undo } from '$lib/state/history.svelte';
+    import { goto } from '$app/navigation';
+    import { page } from '$app/state';
+    import { ok } from '$lib/api/fetch';
+    import { refreshSaved, savedFolders, savedProjects } from '$lib/state/saved.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
     const details = $derived(store.details!);
     let name = $state('');
     let renaming = $state(false);
-    let busy = $state<'save' | 'close' | 'update' | null>(null);
+    let busy = $state<'save' | 'saveAs' | 'close' | 'update' | null>(null);
     let saved = $state(false);
     let error = $state<string | null>(null);
 
@@ -54,6 +58,36 @@
             await api.saveProject(store.id);
             saved = true;
             setTimeout(() => (saved = false), 1500);
+        });
+    }
+
+    /** The Save as form: the copy's name and folder, open while set. */
+    let copy = $state<{ name: string; folder: string } | null>(null);
+
+    function openSaveAs() {
+        const own = savedProjects().find((project) => project.id === store.id)?.folder ?? '';
+        copy = { name: `${details.name} copy`, folder: own };
+    }
+
+    /** Saves the project as it is now as a new one and goes on in the copy;
+     * the original's file stays as last saved, and it closes. */
+    function saveAs(event: SubmitEvent) {
+        event.preventDefault();
+        const request = copy;
+        if (!request || !request.name.trim()) return;
+        return run('saveAs', async () => {
+            const { data } = ok(
+                await api.saveProjectAs(store.id, {
+                    name: request.name.trim(),
+                    folder: request.folder
+                })
+            );
+            copy = null;
+            const original = store.id;
+            // On the same page of the copy.
+            await goto(page.url.pathname.replace(original, data.id));
+            await api.closeProject(original);
+            void refreshSaved();
         });
     }
 
@@ -182,6 +216,53 @@
             <Icon icon={save} class="size-3.5" />
             {saved ? 'Saved' : 'Save'}
         </button>
+        <div class="relative">
+            <button
+                type="button"
+                class={button}
+                title="Save the project, as it is now, as a new one, and go on in the copy; this one's file stays as last saved"
+                disabled={busy !== null}
+                aria-expanded={copy != null}
+                onclick={() => (copy ? (copy = null) : openSaveAs())}>
+                Save as
+            </button>
+            {#if copy}
+                <form
+                    class="border-line bg-panel absolute top-full right-0 z-30 mt-1 grid w-72 gap-2 rounded-md border p-3 shadow-lg"
+                    aria-label="Save as"
+                    onsubmit={saveAs}>
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Name</span>
+                        <!-- svelte-ignore a11y_autofocus -->
+                        <input
+                            class="control"
+                            bind:value={copy.name}
+                            required
+                            autofocus
+                            onkeydown={(event) => {
+                                if (event.key === 'Escape') copy = null;
+                            }} />
+                    </label>
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Folder</span>
+                        <select class="control" bind:value={copy.folder}>
+                            <option value="">Top</option>
+                            {#each savedFolders() as path (path)}
+                                <option value={path}>{path}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <div class="flex justify-end gap-2">
+                        <button type="button" class="btn btn-ghost" onclick={() => (copy = null)}>
+                            Cancel
+                        </button>
+                        <button type="submit" class="btn btn-primary" disabled={busy !== null}>
+                            Save
+                        </button>
+                    </div>
+                </form>
+            {/if}
+        </div>
         <button type="button" class={button} disabled={busy !== null} onclick={close}>
             <Icon icon={x} class="size-3.5" />
             Close
