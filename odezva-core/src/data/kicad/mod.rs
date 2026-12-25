@@ -503,6 +503,39 @@ fn vertices(pts: Option<&Sexpr>) -> Vec<Vertex> {
     points
 }
 
+/// Whether the point lies on the shape, its arcs taken as chords.
+fn covers(shape: &Shape, p: [f64; 2]) -> bool {
+    match shape {
+        Shape::Circle { center, radius } => distance(*center, p) <= *radius,
+        Shape::Polygon { points } => {
+            let mut inside = false;
+            for (k, a) in points.iter().enumerate() {
+                let (a, b) = (a.at, points[(k + 1) % points.len()].at);
+                if (a[1] > p[1]) != (b[1] > p[1])
+                    && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+                {
+                    inside = !inside;
+                }
+            }
+            inside
+        }
+        Shape::Track { points, width } => points.iter().enumerate().any(|(k, a)| {
+            let b = points.get(k + 1).map_or(a.at, |b| b.at);
+            let (d, e) = (
+                [b[0] - a.at[0], b[1] - a.at[1]],
+                [p[0] - a.at[0], p[1] - a.at[1]],
+            );
+            let length = d[0] * d[0] + d[1] * d[1];
+            let t = if length > 0.0 {
+                ((e[0] * d[0] + e[1] * d[1]) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            distance([a.at[0] + t * d[0], a.at[1] + t * d[1]], p) <= width / 2.0
+        }),
+    }
+}
+
 fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
@@ -1033,19 +1066,6 @@ fn pad_shapes(
         }
         "custom" => {
             let mut shapes = Vec::new();
-            let anchor = pad
-                .get("options")
-                .and_then(|o| o.get("anchor"))
-                .and_then(|a| a.text(0))
-                .unwrap_or("rect");
-            shapes.push(if anchor == "circle" {
-                Shape::Circle {
-                    center,
-                    radius: w / 2.0,
-                }
-            } else {
-                rectangle()
-            });
             for primitive in pad.get("primitives").map(Sexpr::args).unwrap_or_default() {
                 let Some(kind) = primitive.head().and_then(|h| h.strip_prefix("gr_")) else {
                     continue;
@@ -1053,6 +1073,33 @@ fn pad_shapes(
                 if let Some(piece) = drawing(kind, primitive, local) {
                     shapes.push(piece.copper());
                 }
+            }
+            // The pad is its anchor joined with its primitives: an anchor
+            // inside one of them adds nothing, and as a piece of its own
+            // (ours are 0.01 mm) it would only ask the mesh for cells that
+            // small.
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+                .map(|[sx, sy]| local([sx * w / 2.0, sy * h / 2.0]));
+            let covered = shapes
+                .iter()
+                .any(|shape| corners.iter().all(|&corner| covers(shape, corner)));
+            if !covered {
+                let anchor = pad
+                    .get("options")
+                    .and_then(|o| o.get("anchor"))
+                    .and_then(|a| a.text(0))
+                    .unwrap_or("rect");
+                shapes.insert(
+                    0,
+                    if anchor == "circle" {
+                        Shape::Circle {
+                            center,
+                            radius: w / 2.0,
+                        }
+                    } else {
+                        rectangle()
+                    },
+                );
             }
             shapes
         }

@@ -285,4 +285,18 @@ mod tests {
         assert_eq!(pad.drill, Some(1e-3));
         assert!(kicad::read_footprint_file("(kicad_pcb)").is_err());
     }
+
+    #[test]
+    fn a_custom_pads_anchor_inside_its_primitives_is_no_piece_of_its_own() {
+        let text = r#"(footprint "Block"
+            (pad "1" smd custom (at 0 0) (size 0.01 0.01) (layers "F.Cu")
+              (options (clearance outline) (anchor circle))
+              (primitives (gr_poly (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1)) (width 0) (fill yes))))
+            (pad "2" smd custom (at 5 0) (size 3 3) (layers "F.Cu")
+              (options (clearance outline) (anchor rect))
+              (primitives (gr_poly (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1)) (width 0) (fill yes)))))"#;
+        let (_, pads, _) = kicad::read_footprint_file(text).unwrap();
+        assert_eq!(pads[0].shapes.len(), 1, "{:?}", pads[0].shapes);
+        assert_eq!(pads[1].shapes.len(), 2, "a larger anchor adds copper");
+    }
 }
