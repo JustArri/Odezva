@@ -573,15 +573,21 @@ fn deserialization_rejects_inconsistent_stored_engines() {
 }
 
 #[test]
-fn deserialization_repairs_id_counters_behind_stored_ids() {
+fn new_ids_fill_the_gaps_below_stored_ids() {
     let json = r#"{"next_expr_id":0,"next_param_id":0,"expressions":[{"id":4,"source":"1","parameter":2}],"parameters":[{"id":2,"name":"a","description":"","expression_id":4}],"variables":{"t":0.0,"x":0.0,"y":0.0,"z":0.0}}"#;
     let mut engine: Engine = serde_json::from_str(json).unwrap();
 
     let (expression_id, _) = engine.create_expression("a");
-    assert_eq!(expression_id, ExpressionId(5));
+    assert_eq!(expression_id, ExpressionId(0));
     let (parameter_id, _) = engine.create_parameter("b", "", "1").unwrap();
-    assert_eq!(parameter_id, ParameterId(3));
+    assert_eq!(parameter_id, ParameterId(0));
     assert_eq!(engine.eval(expression_id).unwrap(), 1.0);
+    let (next, _) = engine.create_expression("2");
+    assert_eq!(next, ExpressionId(2));
+    // Counters saved stay past every id in use.
+    let saved = serde_json::to_value(&engine).unwrap();
+    assert_eq!(saved["next_expr_id"], 5);
+    assert_eq!(saved["next_param_id"], 3);
 }
 
 #[test]

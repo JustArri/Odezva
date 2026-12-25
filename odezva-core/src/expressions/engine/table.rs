@@ -207,6 +207,7 @@ impl Engine {
             for (c, &cell) in row.iter().enumerate() {
                 if rows.get(r).and_then(|row| row.get(c)).is_none() {
                     self.expressions.remove(&cell);
+                    self.low_expr_id = self.low_expr_id.min(cell.0);
                     changes.deleted_expressions.push(cell);
                 }
             }
@@ -235,6 +236,7 @@ impl Engine {
         let deleted: Vec<_> = table.cells().collect();
         for cell in &deleted {
             self.expressions.remove(cell);
+            self.low_expr_id = self.low_expr_id.min(cell.0);
         }
         let users = self.expressions_naming_table(&table.name);
         let changes = ChangeSet {

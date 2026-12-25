@@ -2990,8 +2990,14 @@ impl Project {
     /// A hash of the saved form: equal fingerprints mean equal projects.
     /// Stable across runs and builds (64-bit FNV-1a over the JSON), so it can
     /// be stored, unlike the revision, which restarts when a project opens.
+    /// A hash of the project as saved, less its id counters: an edit undone
+    /// gives back the same fingerprint, though it took ids meanwhile.
     pub fn fingerprint(&self) -> String {
-        let json = serde_json::to_vec(self).expect("a project always serializes");
+        let mut value = serde_json::to_value(self).expect("a project always serializes");
+        if let Some(object) = value.as_object_mut() {
+            object.remove("next_ids");
+        }
+        let json = serde_json::to_vec(&value).expect("a project always serializes");
         let hash = json.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         });
@@ -6217,6 +6223,48 @@ mod tests {
         let json = serde_json::to_string(&project).unwrap();
         let loaded: Project = serde_json::from_str(&json).unwrap();
         assert!(!loaded.is_unsaved(), "a loaded project matches its file");
+    }
+
+    #[test]
+    fn edits_undone_leave_the_project_saved() {
+        let (mut project, board) = matching_network();
+        project.mark_saved();
+        let patch = |v: serde_json::Value| -> NodePatch { serde_json::from_value(v).unwrap() };
+        let node = |v: serde_json::Value| -> NodeInput { serde_json::from_value(v).unwrap() };
+
+        project
+            .update_node(board, patch(serde_json::json!({"clearance": "0.1"})))
+            .unwrap();
+        assert!(project.is_unsaved());
+        // A field added and taken away again makes the node's expressions
+        // anew; they get their ids back.
+        project
+            .update_node(board, patch(serde_json::json!({"clearance": null})))
+            .unwrap();
+        assert!(!project.is_unsaved(), "a field set and cleared");
+
+        let id = project
+            .create_node(node(serde_json::json!({
+                "name": "x", "kind": "copper", "parent": "match/F.Cu/RF_OUT",
+                "shape": {"type": "path", "width": "0.2",
+                          "points": [{"x": "2", "y": "1"}, {"x": "4", "y": "1"}]}
+            })))
+            .unwrap();
+        assert!(project.is_unsaved());
+        project.delete_node(id, true).unwrap();
+        assert!(!project.is_unsaved(), "a node made and deleted");
+
+        let (parameter, _) = project
+            .create_parameter("k".into(), String::new(), "2".into())
+            .unwrap();
+        project.delete_parameter(parameter, false).unwrap();
+        assert!(!project.is_unsaved(), "a parameter made and deleted");
+
+        // The expressions a re-made field took still evaluate.
+        project
+            .update_node(board, patch(serde_json::json!({"clearance": "0.05"})))
+            .unwrap();
+        assert!(project.update_model().is_valid());
     }
 
     #[test]

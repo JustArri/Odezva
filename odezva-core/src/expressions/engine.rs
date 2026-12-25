@@ -565,6 +565,20 @@ pub struct Engine {
     /// Expressions awaiting evaluation, with their evaluation from before they
     /// were first invalidated (`None` for new or never-evaluated expressions).
     pending: BTreeMap<ExpressionId, Option<Result<Real, EvaluationError>>>,
+    /// No expression or parameter id below these is free. New ones take the
+    /// lowest free id, so that an edit undone gives back the ids it took
+    /// and the project reads as before.
+    low_expr_id: usize,
+    low_param_id: usize,
+}
+
+/// The lowest id from `low` on that `used` says is free, which `low` moves past.
+fn lowest_free(low: &mut usize, used: impl Fn(usize) -> bool) -> usize {
+    while used(*low) {
+        *low += 1;
+    }
+    *low += 1;
+    *low - 1
 }
 
 /// A project's expressions and parameters as saved. Fields refer to
@@ -688,9 +702,16 @@ impl Serialize for Engine {
             .collect();
         tables.sort_unstable_by_key(|table| table.id);
 
+        // Past the highest id, not the highest ever taken, so that an edit
+        // undone leaves the counters as they were.
         StoredEngine {
-            next_expr_id: self.next_expr_id,
-            next_param_id: self.next_param_id,
+            next_expr_id: self
+                .expressions
+                .keys()
+                .map(|id| id.0 + 1)
+                .max()
+                .unwrap_or(0),
+            next_param_id: self.parameters.keys().map(|id| id.0 + 1).max().unwrap_or(0),
             expressions,
             parameters,
             next_table_id: self.next_table_id,
@@ -1015,8 +1036,11 @@ impl Engine {
         let name = name.into();
         self.check_parameter_name(&name)?;
 
-        let id = ParameterId(self.next_param_id);
-        self.next_param_id += 1;
+        let parameters = &self.parameters;
+        let id = ParameterId(lowest_free(&mut self.low_param_id, |id| {
+            parameters.contains_key(&ParameterId(id))
+        }));
+        self.next_param_id = self.next_param_id.max(id.0 + 1);
 
         let expression_id = self.create_expression_internal(expression.into(), Some(id));
 
@@ -1054,6 +1078,8 @@ impl Engine {
         self.expressions
             .remove(&parameter.expression_id)
             .expect("parameter expression disappeared");
+        self.low_param_id = self.low_param_id.min(id.0);
+        self.low_expr_id = self.low_expr_id.min(parameter.expression_id.0);
 
         let changes = ChangeSet {
             deleted_expressions: vec![parameter.expression_id],
@@ -1325,8 +1351,11 @@ impl Engine {
         source: String,
         parameter: Option<ParameterId>,
     ) -> ExpressionId {
-        let id = ExpressionId(self.next_expr_id);
-        self.next_expr_id += 1;
+        let expressions = &self.expressions;
+        let id = ExpressionId(lowest_free(&mut self.low_expr_id, |id| {
+            expressions.contains_key(&ExpressionId(id))
+        }));
+        self.next_expr_id = self.next_expr_id.max(id.0 + 1);
 
         let parsed = self.parse_resolved(&source);
 
@@ -1361,6 +1390,7 @@ impl Engine {
         self.expressions
             .remove(&id)
             .expect("expression disappeared");
+        self.low_expr_id = self.low_expr_id.min(id.0);
         self.pending.remove(&id);
 
         Ok(ChangeSet {

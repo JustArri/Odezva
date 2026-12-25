@@ -48,24 +48,59 @@ impl ChangeSet {
 
     /// Adds a later change set to this one, so a series of edits can be
     /// reported together. An entity created and then deleted within the merged
-    /// span is reported as neither.
+    /// span is reported as neither; one deleted and then created again, its
+    /// id reused, as created.
     pub fn merge(&mut self, later: ChangeSet) {
-        self.created_expressions.extend(later.created_expressions);
-        self.created_parameters.extend(later.created_parameters);
+        fn follow<T: Copy + Eq + std::hash::Hash>(
+            created: &mut Vec<T>,
+            deleted: &mut Vec<T>,
+            later_created: Vec<T>,
+            later_deleted: Vec<T>,
+        ) -> HashSet<T> {
+            let mut gone = HashSet::new();
+            for id in later_deleted {
+                if let Some(at) = created.iter().position(|c| *c == id) {
+                    created.swap_remove(at);
+                } else {
+                    deleted.push(id);
+                }
+                gone.insert(id);
+            }
+            for id in later_created {
+                deleted.retain(|d| *d != id);
+                created.push(id);
+                gone.remove(&id);
+            }
+            gone
+        }
+        let deleted_expressions = follow(
+            &mut self.created_expressions,
+            &mut self.deleted_expressions,
+            later.created_expressions,
+            later.deleted_expressions,
+        );
+        let deleted_parameters = follow(
+            &mut self.created_parameters,
+            &mut self.deleted_parameters,
+            later.created_parameters,
+            later.deleted_parameters,
+        );
         self.updated_expressions.extend(later.updated_expressions);
         self.updated_parameters.extend(later.updated_parameters);
         self.invalidated_expressions
             .extend(later.invalidated_expressions);
         self.invalidated_parameters
             .extend(later.invalidated_parameters);
-        self.deleted_expressions.extend(later.deleted_expressions);
-        self.deleted_parameters.extend(later.deleted_parameters);
 
-        let deleted_expressions: HashSet<_> = self.deleted_expressions.iter().copied().collect();
-        let deleted_parameters: HashSet<_> = self.deleted_parameters.iter().copied().collect();
-        let created_expressions: HashSet<_> = self.created_expressions.iter().copied().collect();
-        let created_parameters: HashSet<_> = self.created_parameters.iter().copied().collect();
-
+        // Nothing gone at the end is updated or stale.
+        let deleted_expressions: HashSet<_> = deleted_expressions
+            .into_iter()
+            .chain(self.deleted_expressions.iter().copied())
+            .collect();
+        let deleted_parameters: HashSet<_> = deleted_parameters
+            .into_iter()
+            .chain(self.deleted_parameters.iter().copied())
+            .collect();
         for ids in [
             &mut self.updated_expressions,
             &mut self.invalidated_expressions,
@@ -78,14 +113,6 @@ impl ChangeSet {
         ] {
             ids.retain(|id| !deleted_parameters.contains(id));
         }
-        self.created_expressions
-            .retain(|id| !deleted_expressions.contains(id));
-        self.created_parameters
-            .retain(|id| !deleted_parameters.contains(id));
-        self.deleted_expressions
-            .retain(|id| !created_expressions.contains(id));
-        self.deleted_parameters
-            .retain(|id| !created_parameters.contains(id));
 
         self.sort_and_deduplicate();
     }
