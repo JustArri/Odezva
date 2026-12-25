@@ -1899,3 +1899,21 @@ it adds nothing
 The two boards now mesh within 3 % of each other's cells, with the same
 time step.
 
+## Browser tests that passed without the fix they guard
+
+**Symptom.** A Playwright test of "hiding a board's parts hides their
+elements" passed against the code without that fix.
+
+**Cause.** It checked that no selected row named R1 showed in the tree
+after a click on the hidden part. Without the fix the click did select
+the element, but the tree kept its row folded away, as the other bug of
+the same report did, so nothing selected showed either way.
+
+**Fix.** The test unfolds the parts first and checks the element's own
+row. A test of a fixed bug is run once against the code without the fix,
+on a scratch copy, to see it fail. Two more traps met writing them: a
+view cube face is turned in 3D, so a pointer click at its box can land on
+a neighbor face (the tests press the button itself); and `getByRole`
+names match by substring unless `exact` (a corner "View from top front
+left" for "View from top", a tab's "Close … undo" for "Undo").
+

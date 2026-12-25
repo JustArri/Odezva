@@ -10,6 +10,10 @@ node_modules
 /build
 /openapi*.json
 
+# Playwright
+/test-results
+/playwright-report
+
 # OS
 .DS_Store
 Thumbs.db

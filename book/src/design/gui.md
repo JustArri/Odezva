@@ -45,6 +45,23 @@ Additions to the aaw stack, for what a field solver needs:
   Threlte: one component builds its scene from the project. It loads as
   its own chunk (about 600 KB) only when a 3D project is open.
 
+- **Tests.** Plain functions (the tree's rules, expressions, units) have
+  `bun test` tests beside them in `src`. What only shows when the app runs
+  (a click in the 3D view that must reach the tree, a part hidden with its
+  element, a quick second edit, a download) has Playwright tests in
+  `e2e/`, run with `bun run test:e2e` after `bunx vite build` and
+  `cargo build --release`. `e2e/run.sh` starts an editor, a job service
+  and the app of their own on ports 8194–8196 (`E2E_PORT` moves them),
+  the editor's projects in a fresh temporary directory, so no saved
+  project is ever seen; the tests set projects up through the editor's
+  API and drive the GUI in headless Chromium. Playwright runs under bun,
+  which is why the script, not Playwright's `webServer`, starts the
+  servers: its readiness check stalls under bun. `bunx playwright install
+  chromium` fetches the browser (`PLAYWRIGHT_BROWSERS_PATH` keeps it
+  elsewhere), and Linux needs its libraries (`playwright install-deps`
+  lists them). Each test of a fixed bug was run once against the code
+  without its fix, to see it fail.
+
 Not proposed: a desktop shell (Tauri) or a native toolkit. The browser
 client served by the binary is enough now and keeps one code path; Tauri
 can wrap the same build later if a desktop app is wanted.
