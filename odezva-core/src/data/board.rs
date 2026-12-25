@@ -716,6 +716,9 @@ pub struct CopperView {
     pub net: String,
     pub z: Real,
     pub outline: Vec<[Real; 2]>,
+    /// A drawn board's: the copper, zone, part or via it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::data::node::NodeId>,
 }
 
 /// A plated hole as the GUI draws it, project units.
@@ -727,6 +730,51 @@ pub struct BarrelView {
     pub bottom: Real,
     pub top: Real,
     pub net: String,
+    /// A drawn board's: the via or via fence it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<crate::data::node::NodeId>,
+}
+
+/// A drawn board's copper paths and anchors as they resolve, for drawing
+/// on it, project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrawnView {
+    /// Each copper path's line, its anchored ends where they sit.
+    pub paths: Vec<PathView>,
+    /// The anchors of its copper and vias: `start`, `end`, `corner 1`,
+    /// `center`, each also dropped to other layers (`start@B.Cu`).
+    pub features: Vec<FeatureView>,
+    /// What could not be drawn, by node.
+    pub issues: Vec<NodeIssueView>,
+}
+
+/// A drawn copper path as it resolves, project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PathView {
+    pub node: crate::data::node::NodeId,
+    pub layer: String,
+    pub net: String,
+    pub points: Vec<[Real; 2]>,
+    pub width: Real,
+}
+
+/// A drawn node's anchor and where it is, project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureView {
+    pub node: crate::data::node::NodeId,
+    pub name: String,
+    pub point: [Real; 3],
+}
+
+/// Why a drawn node was left out.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeIssueView {
+    pub node: crate::data::node::NodeId,
+    pub message: String,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -766,6 +814,9 @@ pub struct BoardView {
     pub anchors: Vec<AnchorView>,
     /// What the file had that the board leaves out, and why.
     pub notes: Vec<String>,
+    /// A drawn board's paths and anchors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<DrawnView>,
 }
 
 /// A board's named point, in the node's frame and project units.
@@ -933,6 +984,7 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                 net: piece.net.clone(),
                 z: z / length,
                 outline: outline.into_iter().map(to).collect(),
+                node: None,
             });
         }
     }
@@ -947,6 +999,7 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
                 bottom: from.min(to_z) / length,
                 top: from.max(to_z) / length,
                 net: barrel.net.clone(),
+                node: None,
             })
         })
         .collect();
@@ -986,6 +1039,7 @@ pub fn view(file: &BoardFile, board: &kicad::Board, length: Real) -> BoardView {
             })
             .collect(),
         notes: board.notes.clone(),
+        drawn: None,
     }
 }
 

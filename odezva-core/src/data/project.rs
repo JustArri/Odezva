@@ -10956,6 +10956,24 @@ mod tests {
         assert_eq!(view.barrels.len(), 1);
         assert!(view.anchors.iter().any(|a| a.name == "R1.2@B.Cu"));
         assert_eq!(view.footprints[0].pads, ["R1.1", "R1.2"]);
+        // For the layout view: what each piece comes from, the line's
+        // path and the anchors to snap to.
+        let line_node = project.resolve_node(&path("F.Cu/in/line")).unwrap();
+        assert!(view.copper.iter().all(|c| c.node.is_some()));
+        assert!(view.barrels.iter().all(|b| b.node.is_some()));
+        let drawn_view = view.drawn.as_ref().unwrap();
+        let line_path = drawn_view
+            .paths
+            .iter()
+            .find(|p| p.node == line_node)
+            .unwrap();
+        assert_eq!((line_path.layer.as_str(), line_path.width), ("F.Cu", 1.0));
+        assert!(
+            drawn_view
+                .features
+                .iter()
+                .any(|f| f.node == line_node && f.name == "end")
+        );
 
         // Its shape changes as copper's: a plane path, 2 mm wide.
         let line_id = project.resolve_node(&path("F.Cu/in/line")).unwrap();

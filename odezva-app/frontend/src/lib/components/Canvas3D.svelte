@@ -21,6 +21,7 @@
     import boxIcon from '@iconify-icons/lucide/box';
     import axisIcon from '@iconify-icons/lucide/axis-3d';
     import ViewCube from './ViewCube.svelte';
+    import layoutIcon from '@iconify-icons/lucide/pen-tool';
     import { ui } from '$lib/state/ui.svelte';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
@@ -51,6 +52,7 @@
         boardCopperMaterial,
         boardLeftOut,
         isBoard,
+        isDrawnBoard,
         isOfBoard,
         layerMaterial,
         VIAS
@@ -1532,6 +1534,16 @@
             onclick={() => setViewSwitch(store.id, 'seeThrough', !seeThrough)}>
             <Icon icon={eye} class="size-3.5" />
         </button>
+        {#if section === 'geometry' && details.geometry.some(isDrawnBoard)}
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+                title="Draw on the board, in its 2D layout"
+                aria-label="Layout view"
+                onclick={() => setViewSwitch(store.id, 'layout', true)}>
+                <Icon icon={layoutIcon} class="size-3.5" />
+            </button>
+        {/if}
         {#if section === 'geometry'}
             <button
                 type="button"

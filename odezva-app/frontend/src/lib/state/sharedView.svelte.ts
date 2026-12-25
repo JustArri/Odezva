@@ -6,9 +6,10 @@
 
 import type { SavedView } from '$lib/viewCamera';
 
-type Switches = { seeThrough: boolean; axes: boolean };
+/** `layout`: a drawn board's 2D layout in place of the 3D view. */
+type Switches = { seeThrough: boolean; axes: boolean; layout: boolean };
 
-const DEFAULTS: Switches = { seeThrough: false, axes: true };
+const DEFAULTS: Switches = { seeThrough: false, axes: true, layout: false };
 
 // The camera moves often and no view redraws on it, so it is no state.
 const cameras = new Map<string, SavedView>();

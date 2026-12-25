@@ -1280,7 +1280,8 @@ pub fn view(
     length: Real,
 ) -> crate::data::board::BoardView {
     use crate::data::board::{
-        AnchorView, BarrelView, BoardView, CopperView, FootprintView, LayerView,
+        AnchorView, BarrelView, BoardView, CopperView, DrawnView, FeatureView, FootprintView,
+        LayerView, NodeIssueView, PathView,
     };
     let unit = |v: Real| v / length;
     let points = |ring: Vec<[Real; 2]>| ring.into_iter().map(|p| p.map(unit)).collect::<Vec<_>>();
@@ -1376,6 +1377,7 @@ pub fn view(
                     net: piece.net.clone(),
                     z: unit(z),
                     outline: points(ring),
+                    node: Some(piece.id),
                 })
             })
             .chain(drawn.holes.iter().flat_map(|hole| {
@@ -1385,6 +1387,7 @@ pub fn view(
                         net: hole.net.clone(),
                         z: unit(drawn.copper_z(layer)?),
                         outline: points(crate::data::board::circle(hole.at, hole.size / 2.0)),
+                        node: Some(hole.id),
                     })
                 })
             }))
@@ -1400,6 +1403,7 @@ pub fn view(
                     bottom: unit(a.min(b)),
                     top: unit(a.max(b)),
                     net: hole.net.clone(),
+                    node: Some(hole.id),
                 })
             })
             .collect(),
@@ -1417,6 +1421,43 @@ pub fn view(
             .iter()
             .map(|(_, message)| message.clone())
             .collect(),
+        drawn: Some(DrawnView {
+            paths: drawn
+                .copper
+                .iter()
+                .filter_map(|piece| {
+                    let Shape::Path { width, .. } = &piece.shape else {
+                        return None;
+                    };
+                    Some(PathView {
+                        node: piece.id,
+                        layer: piece.layer.clone(),
+                        net: piece.net.clone(),
+                        points: points(crate::data::drawn_fill::centerline(&piece.shape)?),
+                        width: unit(*width),
+                    })
+                })
+                .collect(),
+            features: drawn
+                .features
+                .iter()
+                .flat_map(|(&node, features)| {
+                    features.iter().map(move |feature| FeatureView {
+                        node,
+                        name: feature.name.clone(),
+                        point: feature.point.map(unit),
+                    })
+                })
+                .collect(),
+            issues: drawn
+                .issues
+                .iter()
+                .map(|(node, message)| NodeIssueView {
+                    node: *node,
+                    message: message.clone(),
+                })
+                .collect(),
+        }),
     }
 }
 
