@@ -39,6 +39,16 @@ fn spec(setup: SetupId) -> JobSpec {
         Interval::new("1".into(), "10".into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(odezva_core::data::domain::DomainPatch {
+            padding: Some(odezva_core::data::domain::Faces::all(
+                odezva_core::data::domain::Dimension::One,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .create_object(ObjectInput::new(
             "slab",

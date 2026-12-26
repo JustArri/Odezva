@@ -20,11 +20,12 @@
     } = $props();
 
     // Dragging the cube turns the view; a press that does not move clicks what it is on.
+    // The pointer is captured only once it moves: captured, the click would go to the
+    // cube rather than to the cell under it.
     let press: { x: number; y: number; moved: boolean } | null = null;
     let dragged = false;
     function down(event: PointerEvent) {
         if (!ondrag || event.button !== 0) return;
-        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
         press = { x: event.clientX, y: event.clientY, moved: false };
         dragged = false;
     }
@@ -32,6 +33,9 @@
         if (!press) return;
         const [dx, dy] = [event.clientX - press.x, event.clientY - press.y];
         if (!press.moved && Math.hypot(dx, dy) < 3) return;
+        if (!press.moved) {
+            (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+        }
         press = { x: event.clientX, y: event.clientY, moved: true };
         dragged = true;
         ondrag?.(dx, dy);

@@ -63,6 +63,16 @@ fn project_in(
         Interval::new(start.into(), end.into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Three,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
@@ -1590,6 +1600,16 @@ fn pec_rod_error(along: bool, cells: &str, subpixel: &str) -> f64 {
         Interval::new("1".into(), "10".into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Three,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
@@ -2178,6 +2198,16 @@ fn guide(size: (&str, &str, &str), band: (&str, &str)) -> Project {
         Interval::new(band.0.into(), band.1.into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Three,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
@@ -3334,6 +3364,16 @@ fn strip_line() -> Project {
         Interval::new("1".into(), "3".into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Three,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
@@ -3410,6 +3450,16 @@ fn a_part_from_pad_center_to_pad_center_feeds_across_the_gap() {
         Interval::new("1".into(), "3".into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Three,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .create_object(ObjectInput::new(
             "space",
@@ -6060,6 +6110,16 @@ fn square_coax(half: bool) -> Project {
         Interval::new("2".into(), "6".into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Three,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
@@ -6182,6 +6242,16 @@ fn twin_line(paths: bool) -> Project {
         Interval::new("2".into(), "6".into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Three,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {

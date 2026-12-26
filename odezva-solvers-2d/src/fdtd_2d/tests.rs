@@ -51,6 +51,16 @@ fn project_in(
         Interval::new(start.into(), end.into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::Two,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
