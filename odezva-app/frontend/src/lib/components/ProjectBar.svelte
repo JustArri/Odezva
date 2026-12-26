@@ -228,14 +228,14 @@
             </button>
             {#if copy}
                 <form
-                    class="border-line bg-panel absolute top-full right-0 z-30 mt-1 grid w-72 gap-2 rounded-md border p-3 shadow-lg"
+                    class="border-line bg-panel absolute top-full right-0 z-30 mt-1 grid w-72 grid-cols-1 gap-2 rounded-md border p-3 shadow-lg"
                     aria-label="Save as"
                     onsubmit={saveAs}>
-                    <label class="flex flex-col gap-1">
+                    <label class="flex min-w-0 flex-col gap-1">
                         <span class="label">Name</span>
                         <!-- svelte-ignore a11y_autofocus -->
                         <input
-                            class="control"
+                            class="control w-full min-w-0"
                             bind:value={copy.name}
                             required
                             autofocus
@@ -243,9 +243,9 @@
                                 if (event.key === 'Escape') copy = null;
                             }} />
                     </label>
-                    <label class="flex flex-col gap-1">
+                    <label class="flex min-w-0 flex-col gap-1">
                         <span class="label">Folder</span>
-                        <select class="control" bind:value={copy.folder}>
+                        <select class="control w-full min-w-0" bind:value={copy.folder}>
                             <option value="">Top</option>
                             {#each savedFolders() as path (path)}
                                 <option value={path}>{path}</option>
