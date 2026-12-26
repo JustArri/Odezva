@@ -2137,3 +2137,23 @@ against the fully fine one within a third of it
 (`a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine`).
 Compare refinement against a reference whose extra lines alone do not
 move the answer, or measure what the lines alone do.
+
+## A box inside a box too close to its parent's conductor
+
+**Symptom.** A 1.5 mm sphere above an 8 mm one, both by a dipole, gave
+`no boxes: … the fine box's surface cuts a conductor's wall …`, and
+every box was dropped: the model fell back to the fully fine mesh.
+
+**Cause.** The small sphere's box, inside the big sphere's box, came
+1.2 mm from the big sphere. In the big box's grid the sphere's walls
+changed the points next to the small box's surface, which the coupling
+must own. A rule that keeps boxes one parent cell off other conductors
+dropped the big sphere's box too: the cell there is about 4 mm, the
+dipole's arm 3 mm from its face, though that box coupled well.
+
+**Fix.** A box that cannot be coupled leaves its features on its parent,
+and the model is meshed and planned again without boxing them; the run
+notes `left on its parent grid: the box over …: why`. Only a model grid
+that cannot be built with boxes falls back to the fully fine mesh. Let
+the coupling decide what it can couple instead of guessing a distance
+that suits one level.

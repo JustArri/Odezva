@@ -532,10 +532,15 @@ holds only geometry, coupled to the fine box as the fine box is to the
 coarse grid. Its lines then no longer run through the fine box. Boxes
 reach `subgrid_margin` cells past their features and merge where they
 come close; a box that would hold a port's, element's or source's end
-or an output's point leaves its features on the fine box. Every grid
-steps at the finest one's time step. The run notes `boxed: 1 box of …
-points in a grid of …`, or `no boxes: …` and the reason when a box
-cannot be coupled (it then runs on the fully fine mesh). Boxes step on
+or an output's point, or cuts another conductor, leaves its features
+on the fine box, and so does one that cannot be coupled (the run notes
+it, `left on its parent grid: …`). A box finds boxes of its own the
+same way, up to three levels deep. With `subgrid_steps` `shared` every
+grid steps at the finest one's time step; with `local` each box takes
+as many steps per its parent's step as its own limit asks. The run
+notes `boxed: 2 boxes in 2 levels of … points in a grid of …, up to 2,
+then 3 steps per parent step`, or `no boxes: …` and the reason when the
+grid cannot be built with boxes (it then runs on the fully fine mesh). Boxes step on
 the CPU only for now: `fdtd_3d_gpu` keeps the fully fine mesh. With
 boxes, mirror planes are off.
 

@@ -542,7 +542,7 @@ Decided 2026-12-26, before building phases 3 and 4.
 - **One time step first.** Every grid steps at the finest box's step;
   local steps per level follow (plan step 5).
 
-#### Built: one level of boxes
+#### Built: boxes in boxes
 
 - **Which features.** Conductors, resistive sheets and wires no larger
   than 4 of the parent's cells along every axis, whose fully fine mesh
@@ -554,27 +554,43 @@ Decided 2026-12-26, before building phases 3 and 4.
   parent's cells) past it. Two boxes merge while they overlap, lie
   closer than two parent cells, or the box over both is no larger than
   the two. A box that holds a part's end, a path's end or an output's
-  point, or comes within two cells of the grid's faces, leaves its
-  features on the model grid.
+  point, comes within two cells of the grid's faces, or cuts a
+  conductor, sheet or wire it does not hold, leaves its features on its
+  parent grid.
+- **Nesting.** Inside a box, the same rules plan boxes of its own from
+  the features it holds, at the box's cell, up to three levels deep.
+  A box with boxes is meshed again with their features left out and
+  their faces as its lines.
 - **Meshing.** The model grid is meshed with the boxes' features left
   out and the boxes' faces as lines of its own. Each box takes the
   grid's lines inside it as lines of its own and meshes between them
   with every feature, its own wires and the sheets that reach it.
-- **One step.** The time step is the 3D Courant limit's on the finest
-  grid; every grid is built at it. The fine box of the coarse grid
-  reaches two cells past the boxes.
-- **Fallback.** If a box cannot be coupled, the model runs on the fully
-  fine mesh, with a note saying why.
+- **Time steps.** With `subgrid_steps` `shared`, every grid steps at the
+  Courant limit of the finest. With `local`, the model grid steps at its
+  own limit and each box takes as many steps per parent step as its own
+  limit asks, its surface held and then solved for as the coarse grid's
+  is around the model grid ([phase 4](#phase-4-in-the-cpu-solver)). The
+  fine box of the coarse grid reaches two cells past the boxes.
+- **Fallback.** A box that cannot be coupled (a conductor's walls in its
+  parent change the points its surface uses: a fixed distance cannot
+  tell this at every level) leaves its features on its parent, and the
+  model is meshed and planned again; the run notes the box and why. If
+  the model grid itself cannot be built with boxes, it runs on the fully
+  fine mesh.
 - **Not yet.** Boxes step on the CPU only: on the GPU the model keeps
-  the fully fine mesh. Mirror planes are off with boxes. Boxes in boxes
-  and local steps per level come next.
+  the fully fine mesh. Mirror planes are off with boxes.
 
 Validation: a PEC sphere of 8 mm radius 12 mm from a fed dipole's
 feed, ratio 3. The fully fine mesh's lines through the sphere change
 the dipole's own cells: an invisible sphere (ε 1.0001) with the same
 lines moves S11 by 0.0149. The sphere's own effect, against that
 invisible one, is up to 0.0279 in |S11|; the boxed run is off the fully
-fine one by 0.0073, and leaving the sphere out by 0.0331.
+fine one by 0.0073 with shared steps and with local ones (2 steps per
+parent step), and leaving the sphere out by 0.0331. A sphere of 1.5 mm
+radius 8 mm above it goes to a box in the first box: with local steps
+(3, then 9 steps per parent step) the run is off the fully fine one by
+0.0097, shared steps by 0.0098 in seven times the time; the second
+level's surface adds its own interpolation.
 
 ## Choices
 
