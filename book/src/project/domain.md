@@ -74,7 +74,11 @@ space)* boundary adds. It follows the band as the band changes; 1–10 GHz
 pads by 6.81 mm. The domain shows `auto` as the face's expression and the
 length it comes to as its value, and saves the face in `auto_padding`.
 Typing a length ends it. In the GUI each face has an **Automatic padding**
-switch, which turned off keeps the length it came to.
+switch, which turned off keeps the length it came to. An automatic face
+pads at least that much: a solver may pad it further where it needs
+room, as `fdtd_3d` does for a subgridded model's coarse cells
+([subgridding](../solvers/fdtd-3d.md#subgridding)); the model lists the
+automatic faces in its domain's `auto_padding`.
 
 Give an open face room this way where something radiates: an absorber
 right at the geometry takes in its near field too.

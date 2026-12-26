@@ -16,7 +16,7 @@ use super::{
     fields::Fields,
     space::{Component, Lattice, Space, position, span},
 };
-use odezva_fdtd::{grid::End, plane::Aux};
+use odezva_fdtd::plane::Aux;
 
 /// The total-field box: per axis, its first and last node, and whether it
 /// has a face at each end; the box takes in all of an axis with none.
@@ -28,7 +28,7 @@ pub(super) struct Frame {
 
 impl Frame {
     pub fn new(space: &Space) -> Self {
-        let faces = std::array::from_fn(|axis| space.lines[axis].ends.map(|end| end == End::Open));
+        let faces = std::array::from_fn(|axis| [0, 1].map(|end| space.open(axis, end)));
         Self {
             nodes: std::array::from_fn(|axis| {
                 let line = &space.lines[axis];

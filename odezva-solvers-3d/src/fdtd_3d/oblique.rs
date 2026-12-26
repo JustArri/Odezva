@@ -52,7 +52,7 @@ const SAME: f64 = 1e-6;
 /// The square lattice's G(0) − G(r) far out is (ln r + γ + 3/2 ln 2)/2π,
 /// γ Euler's constant: this sum, which makes a single node's R0 0.1985
 /// of a cell.
-const LATTICE_LOG: f64 = 1.616_936_435_741_450_8;
+pub(super) const LATTICE_LOG: f64 = 1.616_936_435_741_450_8;
 
 /// The square lattice's G(0) − G(m, n) for the five-point Laplacian, by
 /// |m| ≥ |n| up to 2.

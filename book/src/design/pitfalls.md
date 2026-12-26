@@ -1404,7 +1404,9 @@ method, as the bare grid's end held too much charge; with it the dipole
 reads as Umashankar's did, within 0.1 %. Only materials change, so the
 update keeps its energy and its charge at any bend; each face takes the
 least w of its edges, so none is stiffer than free space for w ≤ 1, and
-past 1 (r > 0.135 Δ) the time step shrinks by √w. The helix is stable
+past 1 (r > 0.135 Δ) the time step shrank by √w (since 2026-12-26 the
+faces across the wire keep μ there and the next ring of axial edges takes
+ε w, as Taniguchi, Baba, Nagaoka and Ametani do, at the full step). The helix is stable
 over 200 ns and radiates as an axial helix, 11–13 dBi on its axis.
 Guarded by `a_staircased_wire_in_a_closed_box_keeps_its_energy` (10⁷
 over 60 ns before), and the dipole and monopole tests, which still hold.
@@ -2066,6 +2068,33 @@ whole period does, to rounding on the CPU and to 5·10⁻⁷ on the GPU
 (`a_magnetic_wall_on_a_plane_of_symmetry_leaves_the_fields_as_they_were`).
 The 2D solver already left its ghosts at 0.
 
+## A thin wire that read thicker than its radius
+
+Run as a thin wire, a metal post 0.3 mm in radius across WR-90 reflected
+|S11| 0.861 at 8 GHz, where Marcuvitz's shunt reactance and the meshed
+post both give 0.824: it read as a post of 0.40 mm. Thinner wires read
+worse, 1.8 times their radius at 0.1 mm and 2.5 times at 0.03 mm. The
+axis wire's weight, w = 2/ln(Δ/r), takes a bare line of held edges as a
+wire of e⁻²Δ = 0.135 Δ; the square lattice's own is 0.1985 Δ (its
+Green's function far out, as straight wires already took it), and the
+first ring of four faces holds a quarter of μ in its inductance, not
+the coax's 1/2π. A wave along a wire keeps its speed either way, since ε
+and μ scale together, so dipoles resonated where the moment method has
+them and hid it; a post across a guide reads the inductance alone.
+
+**Fix.** 1/w = 1 + (2/π) ln(0.1985 Δ/r): one at the bare line's radius,
+and the coax's ln(R0/r) added to the ring. The post reads within 0.002
+of Marcuvitz's at 0.3 mm and 0.003 at 0.1 mm (30 cells per wavelength).
+Baba, Nagaoka and Ametani (IEEE Trans. EMC, 2005) measure the bare
+line's near field as a wire of 0.23 Δ and scale σ with ε, as the ring
+does, so a via in a lossy substrate needs nothing more. Railton's own
+weight for cells that are not square, 2 atan(Δ⊥/Δ)(Δ/Δ⊥)/ln(Δ/r), read
+the post twice as far off (0.005); a cylinder whose cells across it are
+more than 3:1, where Taniguchi et al. (2008) find that weight drifting,
+is meshed as a solid instead. Guarded by
+`a_thin_wire_post_reflects_as_its_radius_says` and
+`a_thin_post_runs_as_a_wire_and_scatters_as_the_meshed_post`.
+
 ## Mirrored meshes that moved tests' answers
 
 **Symptom.** Meshing symmetric models with lines that mirror failed
@@ -2089,6 +2118,63 @@ what they mean (`a_rectangular_guide_at_30_degrees_passes_te10_between_ports_alo
 `monitors_hold_no_field_in_a_perfect_conductor_and_the_surface_field_outside`,
 `conformal_walls_converge_at_second_order`,
 `global_mesh_settings_coarsen_the_padding_and_refine_metal_edges`).
+
+## A box test whose fully fine reference moved with its lines
+
+**Symptom.** A small PEC sphere beside a fed dipole, put in a box, came
+out at the dipole's S11 without the sphere: off the fully fine run by
+0.0275, while the sphere seemed to move S11 by 0.0353.
+
+**Cause.** The fully fine mesh runs the sphere's lines through the whole
+domain, and near the dipole's end they changed the dipole's own cells.
+An invisible sphere (ε 1.0001, same lines) moved S11 by 0.0357; the
+sphere itself only by 0.0013. The box, which keeps the dipole's cells,
+was right; the reference was not.
+
+**Fix.** The test puts the sphere beside the feed, where its effect
+(PEC against the invisible sphere) is 0.0279, and checks the boxed run
+against the fully fine one within a third of it
+(`a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine`).
+Compare refinement against a reference whose extra lines alone do not
+move the answer, or measure what the lines alone do.
+
+## A box inside a box too close to its parent's conductor
+
+**Symptom.** A 1.5 mm sphere above an 8 mm one, both by a dipole, gave
+`no boxes: … the fine box's surface cuts a conductor's wall …`, and
+every box was dropped: the model fell back to the fully fine mesh.
+
+**Cause.** The small sphere's box, inside the big sphere's box, came
+1.2 mm from the big sphere. In the big box's grid the sphere's walls
+changed the points next to the small box's surface, which the coupling
+must own. A rule that keeps boxes one parent cell off other conductors
+dropped the big sphere's box too: the cell there is about 4 mm, the
+dipole's arm 3 mm from its face, though that box coupled well.
+
+**Fix.** A box that cannot be coupled leaves its features on its parent,
+and the model is meshed and planned again without boxing them; the run
+notes `left on its parent grid: the box over …: why`. Only a model grid
+that cannot be built with boxes falls back to the fully fine mesh. Let
+the coupling decide what it can couple instead of guessing a distance
+that suits one level.
+
+## A subgridded far field whose phase moved with the box
+
+**Symptom.** On the Mie sphere project, the subgridded far field matched
+the fully fine one in magnitude within 1.3 %, its RCS within 1 %, but
+its E was turned by a phase that grew with frequency: 0.26 rad at
+ka = 0.5, 1.6 rad at ka = 3, the same in every direction.
+
+**Cause.** A plane wave's signal is its value where it reaches the
+extent's nearest corner, read from the grid the solver steps. With
+subgridding that grid is the fine box, so the wave was timed from the
+box's corner and arrived late by the distance between the corners.
+
+**Fix.** The corners are the coarse grid's, which spans the domain. The
+sphere test compares the backscattered E's phase with the fully fine
+run's (0.005 rad apart; −2.4 rad before). Wherever the solver reads the
+extent, with a fine box it means the coarse grid's lines, not the
+stepped space's.
 
 ## Mirrored ports that did not find each other
 

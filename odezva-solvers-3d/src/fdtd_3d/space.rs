@@ -216,6 +216,10 @@ pub(super) struct Space {
     /// energy balance.
     pub lossy: [Vec<LossSite>; 6],
     pub pool: Pool,
+    /// Whether this is a subgridded run's fine box, whose faces the coarse
+    /// grid carries on: a plane wave's and a far field's boxes lie inside
+    /// them, as inside a domain's open faces.
+    pub boxed: bool,
 }
 
 /// A point whose material can take energy from the field.
@@ -310,6 +314,21 @@ const PROBES: [f64; 3] = [0.0, 0.5, 1.0];
 /// walls take them.
 const EDGE_SAMPLES: usize = 32;
 
+/// The time step on `lines` at `courant` of the 3D Courant limit on the
+/// smallest cells, for the fastest material.
+pub(super) fn time_step(lines: &[Line; 3], materials: &Materials, courant: f64) -> f64 {
+    let fastest = materials
+        .media
+        .iter()
+        .filter(|medium| !medium.pec)
+        .map(|medium| 1.0 / (medium.eps * medium.mu).sqrt())
+        .fold(0.0, f64::max)
+        .max(f64::MIN_POSITIVE);
+    let smallest = |line: &Line| line.h.iter().copied().fold(f64::INFINITY, f64::min);
+    let sum: f64 = lines.iter().map(|line| smallest(line).powi(-2)).sum();
+    courant / (fastest * sum.sqrt())
+}
+
 impl Space {
     pub fn new(
         input: &SolverInput,
@@ -337,19 +356,7 @@ impl Space {
             [Lattice::Node, Lattice::Cell].map(|lattice| lengths(&lines[axis], lattice))
         });
 
-        // The time step: the 3D Courant limit on the smallest cells, for
-        // the fastest material, less where thick wires stiffen faces.
-        let fastest = materials
-            .media
-            .iter()
-            .filter(|medium| !medium.pec)
-            .map(|medium| 1.0 / (medium.eps * medium.mu).sqrt())
-            .fold(0.0, f64::max)
-            .max(f64::MIN_POSITIVE);
-        let smallest = |line: &Line| line.h.iter().copied().fold(f64::INFINITY, f64::min);
-        let sum: f64 = lines.iter().map(|line| smallest(line).powi(-2)).sum();
-        let stiffness = super::walls::wire_stiffness(materials, &lines);
-        let dt = courant / (fastest * (sum * stiffness).sqrt());
+        let dt = time_step(&lines, materials, courant);
         if !(dt.is_finite() && dt > 0.0) {
             return Err("the grid gives no stable time step".into());
         }
@@ -386,6 +393,7 @@ impl Space {
             sites: Default::default(),
             lossy: Default::default(),
             pool,
+            boxed: false,
         };
         space.average(
             input,
@@ -988,6 +996,12 @@ impl Space {
 
     pub fn points(&self) -> usize {
         self.lines.iter().map(Line::len).product()
+    }
+
+    /// Whether the waves leave through the face at `end` of `axis`: an
+    /// open face, or a fine box's.
+    pub fn open(&self, axis: usize, end: usize) -> bool {
+        self.boxed || self.lines[axis].ends[end] == End::Open
     }
 }
 

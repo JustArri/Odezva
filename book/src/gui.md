@@ -27,7 +27,9 @@
   project or a folder to move it, the pencil renames it, and the filter
   finds projects by name. A tab's × closes its project
   like **Close**, asking first if it has unsaved edits, and moves on to
-  the next open project.
+  the next open project. More tabs than fit scroll with the wheel, with no
+  scrollbar: a fade at either end shows that more lie beyond, and the
+  current project's tab stays in view.
 - **The section menu** collapses to icons, and expands again, with the
   button at its foot. The choice is remembered, separately for Results,
   whose own list beside the menu keeps it collapsed until expanded there. A
@@ -509,6 +511,9 @@ with a color bar and the value under the mouse below it:
   plays the length of the vector at each instant. A 1D monitor has the
   same **Phase** button beside its component: the curve at each instant
   between ±|c|, on a fixed axis.
+- **Space** plays and pauses a player, unless the focus is in a field;
+  with several on screen, the one last used. A field map opens on |E|
+  (the magnitude) until another component is picked.
 - In the 3D view, the pointer reads the plane under it. The readout
   gives the value there, blended between nodes like the pixel when
   **Interpolate** is on, its point, and a swatch of the pixel's color. A

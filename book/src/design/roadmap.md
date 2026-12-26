@@ -443,3 +443,12 @@ Left from the [conversion results](conversion.md):
   `/api/status` reporting the machine's GPUs and their memory, and the
   automatic pick preferring a service with a free GPU when a setup asks
   for one.
+- **Formal verification with Lean** (asked 2026-12-26): a pass over the
+  code to choose the parts worth proving in Lean, such as the stability
+  of the subgrid coupling and its local time steps, the energy balance
+  of the update, and the expression evaluator.
+- **Reload a board in one click** (asked 2026-12-26): the board's tree
+  row re-imports it, but through the file picker, since the browser
+  gives the editor a file's content and name, not its path. Keeping the
+  file's handle (the File System Access API, in Chromium browsers only)
+  would let the row read the same file again without asking.

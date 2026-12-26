@@ -113,6 +113,12 @@
 
     /** Ctrl+S saves, anywhere; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, except where text is being typed. */
     function onkeydown(event: KeyboardEvent) {
+        // Esc closes the Save as form wherever the focus is.
+        if (event.key === 'Escape' && copy) {
+            event.preventDefault();
+            copy = null;
+            return;
+        }
         if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
         if (event.key.toLowerCase() === 's' && !event.shiftKey) {
             event.preventDefault();
@@ -228,24 +234,21 @@
             </button>
             {#if copy}
                 <form
-                    class="border-line bg-panel absolute top-full right-0 z-30 mt-1 grid w-72 gap-2 rounded-md border p-3 shadow-lg"
+                    class="border-line bg-panel absolute top-full right-0 z-30 mt-1 grid w-72 grid-cols-1 gap-2 rounded-md border p-3 shadow-lg"
                     aria-label="Save as"
                     onsubmit={saveAs}>
-                    <label class="flex flex-col gap-1">
+                    <label class="flex min-w-0 flex-col gap-1">
                         <span class="label">Name</span>
                         <!-- svelte-ignore a11y_autofocus -->
                         <input
-                            class="control"
+                            class="control w-full min-w-0"
                             bind:value={copy.name}
                             required
-                            autofocus
-                            onkeydown={(event) => {
-                                if (event.key === 'Escape') copy = null;
-                            }} />
+                            autofocus />
                     </label>
-                    <label class="flex flex-col gap-1">
+                    <label class="flex min-w-0 flex-col gap-1">
                         <span class="label">Folder</span>
-                        <select class="control" bind:value={copy.folder}>
+                        <select class="control w-full min-w-0" bind:value={copy.folder}>
                             <option value="">Top</option>
                             {#each savedFolders() as path (path)}
                                 <option value={path}>{path}</option>

@@ -359,14 +359,297 @@ grows against the box, and lose only on small domains, where each
 coarse step's fixed costs (dispatches, the solve) outweigh what they
 save. So `local` is the default.
 
+## Local refinement: boxes in boxes
+
+Status: accepted on 2026-12-25 ("I care about the software performance in
+general"): a tree of fine boxes found automatically, subgridding on by
+default once the validation suite passes, and small vias as thin wires.
+
+### Why one box is not enough
+
+The one box spans the whole model, so inside it every line a small
+feature needs still runs through the model. Meshed with their own
+setups, eleven projects put most of their cells in slabs, fine along one
+or two axes only (fine: below a quarter of the largest cell):
+
+| Project | Cells | Smallest | Fine along 3 axes | Slabs | If only the 3-axis fine cells stayed fine |
+|---|---|---|---|---|---|
+| KiCad match, imported | 1 641 k | 30 µm | 4.8 % | 80.9 % | 6.8× fewer |
+| Drawn match | 1 688 k | 30 µm | 4.8 % | 80.6 % | 6.9× |
+| RFID tag, flex PCB | 463 k | 354 µm | 6.6 % | 77.5 % | 4.8× |
+| RFID tag, coupled loop | 499 k | 177 µm | 7.1 % | 78.2 % | 4.9× |
+| probe-fed patch | 500 k | 242 µm | 0 | 51 % | 5.0× |
+| Wilkinson divider | 356 k | 91 µm | 27 % | 73 % | 3.3× |
+| axial helix | 745 k | 288 µm | 0 | 24 % | 3.6× |
+| Y-junction circulator | 458 k | 267 µm | 5.2 % | 94.8 % | 5.6× |
+| wire dipole, Mie sphere, magic tee | | | | 0–5.5 % | 1.2–2.2× |
+
+(The last column is a bound: the rest at the largest cell, with no
+grading between.) On the two boards, the via fence's barrels alone make
+half the cells: with `cells_per_radius` 0 they mesh to 809 k and 845 k.
+Relaxing the other rules gains little elsewhere (`sheet_cells` 0: 1.4×
+on the RFID tags, nothing on the rest).
+
+### The plan
+
+1. **Small vias and cylinders as thin wires.** A barrel whose radius is
+   small against the cell the rest of the model asks for there runs on
+   the solver's subcell wire model, with no lines of its own; larger
+   ones stay meshed.
+2. **The coarse grid carries what the model's surroundings hold**:
+   plane waves (the TF/SF box on the coarse grid), far-field boxes, and
+   waveguide ports, whose box reaches the domain's face.
+3. **Several boxes.** The features are clustered by the cell size they
+   need; each cluster's box is meshed on its own, and boxes merge where
+   one box costs fewer cells than two. Each couples to the coarse grid
+   as the one box does.
+4. **Boxes in boxes.** A box may hold finer boxes, and objects may cross
+   a box's surface, such as a board's substrate and planes around a
+   via's box: the coupling takes materials on both sides from the same
+   samples, and a conductor's edges are held on both.
+5. **Local time steps per level**, each box stepping its own step, as
+   phase 4 does for one box.
+6. **On the GPU.**
+7. **On by default**: a setting `subgrid`, `auto` or `off`, once the
+   validation suite runs to its tolerances with it; the run notes the
+   boxes it made. Built 2026-12-26 with an `on` as well
+   ([below](#built-on-by-default)).
+
+Each phase is measured on these projects: cells, time step, run time,
+and the change of their S-parameters against the full mesh.
+
+### What the papers add
+
+Status: proposed on 2026-12-26, after reading the subgridding papers,
+for discussion before phases 2 to 5 are built.
+
+**The coupling stays.** Yan and Jiao (IEEE T-MTT, 2017), Zeng and Jiao
+(IEEE TAP, 2020) and Deng et al. (IEEE TAP, 2023) all build the scheme
+phase 1 built: fine edges on the box's surface interpolated from the
+coarse ones (P), the coarse surface stepped through Pᵀ, so that the
+system is symmetric and stable below the Courant limit. Bekmambetova,
+Zhang and Triverio (IEEE TAP, 2018, with its 2022 corrections) reach a
+stable scheme from the other side: each grid as a system that cannot
+make energy, the fine samples along a coarse edge constant, and a small
+constant solve per coarse edge. Neither is more accurate than ours by
+what they show: their tests are cavities and long pulses against
+reference runs, at the first order the interface costs every scheme
+(phase 1's 0.08 %).
+
+**What it means for materials across a surface.** The energy argument
+holds for any positive masses and any P, so a box whose surface cuts
+substrates and planes stays stable by construction, as Triverio et al.
+prove for material traverse and test with copper and lossy blocks
+across the surface. What needs care is accuracy:
+
+- *Dielectrics.* A coarse surface edge takes the ε of the material
+  around it from the same samples on both sides (Triverio's half-cell
+  averages); a hanging fine edge's mass lumped onto it through Pᵀ
+  already does so.
+- *Conductors.* A fine edge must not read a coarse edge across a metal
+  sheet, or the field leaks through it. Deng et al. (IEEE MWTL, 2025)
+  mask P per side of the sheet and split the coarse face it cuts. The
+  simpler way here: a box keeps the coarse lines, ratio 1, along the
+  normal of any sheet that crosses its surface. A board's planes and
+  layers then lie on lines both grids share, every fine edge reads
+  coarse edges on its own side, and P needs no mask. Boxes around
+  vias and gaps on a board refine x and y only, which is what the
+  boards need: their smallest cells are 30 to 37 µm across the board
+  and 254 µm through it. The coupling already takes a ratio per axis.
+
+**Local time steps stay Collino's.** Zeng and Jiao's local steps split
+each surface E into a coarse part and a fine part stepped at their own
+steps and added; their stability argument is made in the frequency
+domain, without the time-domain energy balance that phase 4's prototype
+showed every explicit coupling of physical substeps breaks. Phase 4's
+scheme is proved and keeps its energy to 10⁻¹³; it stays, per level.
+
+**Built 2026-12-26: dielectrics across the surface.** The box spans
+conductors, sheets, wires, elements, ports and outputs only; the coarse
+grid keeps the dielectrics, its cells near the model as fine as the
+densest asks. Each surface edge takes ε and σ from the material at it,
+and a lossy one steps by the trapezoid in σ, shared and local. The
+traverse test (`a_dielectric_across_the_boxs_surface_scatters_as_on_the_fully_fine_grid`):
+an εr 3 block beside the fed dipole, cut by the surface, lossless and
+with σ 0.05 S/m, keeps S₁₁ within 0.005 of the fully fine run, so
+Triverio et al.'s claim holds here too.
+
+**Built 2026-12-26: plane waves and far fields.** Rather than teach the
+coarse grid the total-field correction and the Huygens surface, both
+boxes move inside the fine box, two cells and one cell inside its faces,
+which the solver treats as open faces (`Space::boxed`); the coarse grid
+carries the scattered field alone. A conducting sphere 7 mm across in
+a 90 mm domain backscatters within 1 % of the Mie series and 0.5 % of
+the fully fine run, on the CPU and the GPU, and the fed dipole's
+directivity stays within 0.2 %
+(`a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid`).
+
+**Not adopted.**
+
+- *HIE-FDTD* (Wang et al., IEEE T-MTT, 2014; its CPML, Zhai et al.,
+  IEEE AWPL, 2015): implicit along one axis, so the time step follows
+  the other two. On the eleven projects the smallest cells lie in the
+  plane of the boards, so it would not lengthen their steps, and every
+  feature on an implicit axis (elements, wires, conformal walls) would
+  need a new update. Revisit for models thin along one axis only.
+- *SBP-SAT subgridding* (Liu et al., IEEE TAP, 2025): stable too, but
+  it changes the update next to the interface; nothing here needs it.
+
+**Tests that check the papers' claims here.**
+
+1. Triverio's material traverse: a copper block and a lossy dielectric
+   (εr 3, σ 0.05 S/m) across one face and across an edge of the box,
+   against the block inside it and the full mesh.
+2. A thin metal plane through the box's surface, as in Deng et al.,
+   against the full mesh: the ratio-1 rule must leak nothing.
+3. A million steps with random ε and σ on both sides of the surface:
+   the energy stays bounded (lossless: constant).
+4. Then the eleven projects: cells, step, time and |ΔS| against the full
+   mesh, per phase.
+
+**How the boxes are found** is the solver's own design; no paper covers
+it for FDTD. Each feature already asks the mesher for a cell size near
+it (edges, curvature, wires, gaps). Features asking cells below the
+coarse cell over the ratio are clustered into boxes; two boxes merge
+where one box costs fewer cell-steps than two (with local steps a box's
+cells cost its substeps); a box's own features asking finer still make
+the next level inside it. The coarse lines outside every box grade from
+the boxes' cells as the mesher grades now.
+
+### Several boxes: the grid tree
+
+Decided 2026-12-26, before building phases 3 and 4.
+
+- **The model grid keeps the parts.** The solver's own grid, today's
+  fine box, keeps every port, element, source, wire feed and output:
+  all their machinery (the elements' engine, the ports' launch, the
+  sampling) runs on one grid, as now. The coarse grid stays around it.
+- **Boxes are passive.** A box is a finer grid of its own inside the
+  model grid, holding geometry only: conductors, dielectrics, sheets
+  and thin wires (vias). It steps its own fields and couples to its
+  parent with the coupling the model grid has with the coarse grid,
+  the parent on the coarse side. A box may hold boxes: boxes in boxes
+  are the same tree one level deeper.
+- **Meshing per grid.** The model grid is meshed without the features
+  its boxes take, so their lines no longer cross it; each box takes its
+  parent's lines inside it, each a line of the box too, and adds its own
+  features' breakpoints and cell sizes, grading from its faces.
+- **What a box takes.** A conductor, sheet or wire whose cells (its
+  breakpoints' spacing, edge refinement, curvature, wire radius) would
+  be finer than the parent's cell over the ratio is clustered with its
+  neighbors; clusters merge while one box costs fewer cell-steps than
+  two. A cluster that holds a part's edge or an output's point stays on
+  the model grid, meshed as now.
+- **One time step first.** Every grid steps at the finest box's step;
+  local steps per level follow (plan step 5).
+
+#### Built: boxes in boxes
+
+- **Which features.** Conductors, resistive sheets and wires no larger
+  than 4 of the parent's cells along every axis, whose fully fine mesh
+  is finer there than the parent's cell over the ratio; the parent's
+  cell is the background's, finer inside a denser dielectric that
+  reaches the feature. Large features (a board, a long arm) stay on the
+  model grid.
+- **Clustering.** Each feature's box reaches the subgrid margin (in the
+  parent's cells) past it. Two boxes merge while they overlap, lie
+  closer than two parent cells, or the box over both is no larger than
+  the two. A box that holds a part's end, a path's end or an output's
+  point, comes within two cells of the grid's faces, or cuts a
+  conductor, sheet or wire it does not hold, leaves its features on its
+  parent grid.
+- **Nesting.** Inside a box, the same rules plan boxes of its own from
+  the features it holds, at the box's cell, up to three levels deep.
+  A box with boxes is meshed again with their features left out and
+  their faces as its lines.
+- **Meshing.** The model grid is meshed with the boxes' features left
+  out and the boxes' faces as lines of its own. Each box takes the
+  grid's lines inside it as lines of its own and meshes between them
+  with every feature, its own wires and the sheets that reach it.
+- **Time steps.** With `subgrid_steps` `shared`, every grid steps at the
+  Courant limit of the finest. With `local`, the model grid steps at its
+  own limit and each box takes as many steps per parent step as its own
+  limit asks, its surface held and then solved for as the coarse grid's
+  is around the model grid ([phase 4](#phase-4-in-the-cpu-solver)). The
+  fine box of the coarse grid reaches two cells past the boxes.
+- **Fallback.** A box that cannot be coupled (a conductor's walls in its
+  parent change the points its surface uses: a fixed distance cannot
+  tell this at every level) leaves its features on its parent, and the
+  model is meshed and planned again; the run notes the box and why. If
+  the model grid itself cannot be built with boxes, it runs on the fully
+  fine mesh.
+- **Not yet.** Boxes step on the CPU only: on the GPU the model keeps
+  the fully fine mesh. Mirror planes are off with boxes.
+
+Validation: a PEC sphere of 8 mm radius 12 mm from a fed dipole's
+feed, ratio 3. The fully fine mesh's lines through the sphere change
+the dipole's own cells: an invisible sphere (ε 1.0001) with the same
+lines moves S11 by 0.0149. The sphere's own effect, against that
+invisible one, is up to 0.0279 in |S11|; the boxed run is off the fully
+fine one by 0.0073 with shared steps and with local ones (2 steps per
+parent step), and leaving the sphere out by 0.0331. A sphere of 1.5 mm
+radius 8 mm above it goes to a box in the first box: with local steps
+(3, then 9 steps per parent step) the run is off the fully fine one by
+0.0097, shared steps by 0.0098 in seven times the time; the second
+level's surface adds its own interpolation.
+
+### Built: on by default
+
+`subgrid` is `auto` by default, with `on` and `off`; `subgrid_ratio`
+runs from 2 to 5, 3 by default. Auto subgrids where the fine box's and
+the coarse grid's points come to under 70 % of the full mesh's: on a
+model whose mesh is nearly uniform (a sphere in a box) the coarse grid
+is the full mesh again and the coupling only costs time, so the CPU ran
+the Mie sphere in 18 s subgridded against 9 s. On subgrids wherever the
+model allows it, and the tests of the coupling, whose models are small,
+use it. Tests that do not test subgridding hold it off.
+
+Automatic padding grows to the larger of `subgrid_margin` and the cells
+the box keeps (`subgrid_ratio` + 3 for local steps, 4 around a wave's or
+far field's box), plus 2 · `subgrid_ratio` + 2 background cells.
+
+Validation on the 11 projects (their own setups, on the GPU solver: one
+fine box, and the small ones again on the CPU, boxes and local steps):
+
+| Project | Subgridding | Largest change against the full mesh | Run time |
+|---|---|---|---|
+| KiCad match, imported | fine box 297 k, coarse 576 k | \|ΔS\| 0.0003 | 577 → 339 s |
+| Drawn match, exported | fine box 307 k, coarse 594 k | \|ΔS\| 0.0002 | 583 → 348 s |
+| RFID tag, flex PCB | fine box 76 k, coarse 165 k | \|ΔS\| 0.0002 (CPU too) | CPU 63 → 42 s |
+| RFID tag, coupled loop | fine box 85 k, coarse 177 k | \|ΔS\| 0.0003 (CPU too) | CPU 135 → 87 s |
+| c26 dipole | 95 % of the points: full mesh under auto; on: | \|ΔS\| 0.0003, directivity 0.6 % | – |
+| c32 Mie sphere | 118 %: full mesh under auto; on: | RCS 1 %, directivity 1.1 %, E's phase after the fix below | slower |
+| c28 patch, c30 helix | padding set by hand leaves no room | – | – |
+| c15 magic tee, c50 Wilkinson, circulator | waveguide ports: not yet | – | – |
+
+The Mie sphere found a bug: a plane wave was timed from the fine box's
+corner, not the domain's, so the far field's phase moved with the box
+(1.6 rad at ka = 3; [pitfall](pitfalls.md#a-subgridded-far-field-whose-phase-moved-with-the-box)).
+
+**Still open:**
+
+- **Waveguide ports.** The fine box would have to reach the port's
+  face, through the coarse grid's PML, with a PML of its own on that
+  face; the coupling's surface edges inside the PML would need its
+  stretched terms. Projects with waveguide ports run on the full mesh.
+- **Energy balances, monitors of the whole domain, periodic faces**:
+  not carried either; such a model runs on the full mesh with a note.
+  (Until the merge with dev these failed the run: a test of mirrored
+  ports with an energy balance found it.)
+- **Plane waves' and far fields' boxes on the coarse grid**: they lie
+  in the fine box, which then spans the dielectrics; moving them out
+  would shrink the box on scattering models.
+- **Boxes on the GPU**: the GPU steps the one fine box; boxes in boxes
+  run on the CPU.
+
 ## Choices
 
 - **Structured blocks over a sparse system**: the experiment's sparse
   stepping took 20 to 40 ns per cell on one thread against the stencil's
   15, and the stencil runs on the GPU.
 - **One fine box per model**, chosen automatically: a tag, a board or an
-  antenna is one compact region. Several boxes, and boxes in boxes, can
-  come when projects need them.
+  antenna is one compact region. Compact features finer than it needs
+  go to boxes inside it (above); boxes in boxes come next.
 - **The model inside the box**, so that every feature runs unchanged on
   the fine grid, rather than teaching each feature to cross the surface.
 

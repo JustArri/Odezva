@@ -35,11 +35,13 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `edge_refinement` | Mesh | a number ≥ 0: cells around conductors', sheets' and wires' faces are the largest cell near the model over this; 0 off | 0 |
 | `edge_cells` | Mesh | a number ≥ 0: refined cells reaching out on each side of a metal face | 3 |
 | `cells_per_radius` | Mesh | a number ≥ 0: cells across the smallest radius of each curved solid; 0 leaves curves to the wavelength | 4 |
+| `thin_cylinders` | Mesh | 0 to 0.36: a straight metal cylinder along an axis, such as a via's barrel, whose radius is below this share of the cell its surroundings ask for runs as a thin wire, with no fine cells across it; 0 meshes every cylinder | 0.3 |
 | `sheet_cells` | Mesh | a number ≥ 0: along a metal sheet's or flat conductor's normal, cells near it no larger than its narrowest width over this; 0 off | 2 |
 | `thin_layers` | Mesh | a number ≥ 0: a dielectric box thinner along an axis than this share of the cells around it gets no lines along it and is averaged into them; 0 meshes every layer | 0.5 |
 | `subpixel` | Mesh | 1 to 16: samples per axis over a dual cell where materials meet; 1 staircases | 4 |
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
-| `subgrid_ratio` | Subgridding | 0 to 5: up to how many fine cells a coarse cell groups per axis around the model's fine box; 0 or 1 off | 0 |
+| `subgrid` | Subgridding | `auto`: a fine box in a coarse grid where its points and the grid's come to under 70 % of the full mesh's; `on`: wherever the model allows it; `off`: the full mesh ([Subgridding](#subgridding)) | `auto` |
+| `subgrid_ratio` | Subgridding | 2 to 5: up to how many fine cells a coarse cell groups per axis around the model's fine box | 3 |
 | `subgrid_margin` | Subgridding | 0 to 10: how far the fine box reaches past the model, in the background's cells | 2 |
 | `subgrid_steps` | Subgridding | `shared`: both grids at the fine box's step; `local`: the coarse grid at its own, with a solve on the box's surface each step that keeps the energy ([design](../design/fdtd-3d-subgridding.md#phase-4-in-the-cpu-solver)); about twice as fast in a large domain, a little slower in a small one | `local` |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
@@ -102,7 +104,14 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
    extrusion of an ellipse or ring), also inside booleans and beveled
    ones, asks for cells no longer than its smallest radius over
    `cells_per_radius` across its bounding box, along the axes it curves
-   across: not along a cylinder's or a straight extrusion's axis.
+   across: not along a cylinder's or a straight extrusion's axis. A
+   straight metal cylinder along an axis whose radius is below
+   `thin_cylinders` of the cell the material around its middle asks for
+   (a via's barrel in its substrate) asks for nothing: it runs as a thin
+   wire on a line through its axis, its radius setting its inductance
+   ([wires](../project/geometry.md#sheets-and-wires)), and the run notes
+   it. Where the cells beside it come out under e times its radius, or
+   more than 3:1 across it, it is meshed as a solid after all. It keeps no surface currents of its own.
 6. Cells grade by `max_grading` at most between neighbors, away from
    the refined regions and from cells two close breakpoints make small,
    such as a thin substrate's.
@@ -122,6 +131,18 @@ only conductor, or PML); `fewest_cells_per_wavelength` is the fewest of
 any cell in the extent, conductors not counted. `cell_materials` gives
 each cell's material id, at its center, as runs of `[id, count, …]`
 with x fastest, then y, then z: what the GUI's mesh view fills.
+
+With subgridding these describe the fine box, and the answer adds the
+coarse grid around it: `coarse_cells`, per axis
+`coarse_extent_<axis>_start` and `_end`, and the arrays `coarse_<axis>`.
+Boxes add `box_points` and `boxes`, per box its level (1 in the fine
+box, 2 in a box) and its line counts along x, y and z, parents before
+their boxes; `box_<axis>` holds their lines and `box_materials` their
+cells' materials as `cell_materials` does, one box after another. The
+mesh shows boxes as a run on the CPU builds them; on the GPU a run keeps
+the fully fine mesh. The GUI's mesh plane steps through every grid's
+lines: the coarse grid fainter, each box's lines and section over its
+parent's.
 
 ## Materials
 
@@ -490,34 +511,78 @@ the results match the whole run's to rounding.
 
 A rectilinear mesh runs each line the model needs through the whole
 domain, so a small model fills whole slabs of it with fine cells. With
-`subgrid_ratio` above 1 the solver, and
+`subgrid` `auto`, the default, the solver, and
 [`fdtd_3d_gpu`](fdtd-3d-gpu.md#subgridding), steps the model in a fine
-box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
+box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)),
+where the box's points and the coarse grid's come to under 70 % of the
+full mesh's; `on` does so wherever the model allows it:
 
-1. The mesh is meshed as above. The box spans every object not of the
-   background's material, the sheets, wires, elements and discrete
-   ports, and the outputs' points and regions, widened by
-   `subgrid_margin` cells of the background's size. Inside it the fine
-   lines stay.
+1. The mesh is meshed as above. The box spans the conductors, the
+   sheets, wires, elements and discrete ports, and the outputs' points
+   and regions, widened by `subgrid_margin` cells of the background's
+   size. Inside it the fine lines stay. Dielectrics may reach outside
+   it. With local steps the box keeps at least `subgrid_ratio` + 3 of
+   its cells past the model, and around a plane wave's or far field's
+   box 4. A face whose padding is automatic is padded at least the
+   larger of `subgrid_margin` and those cells, plus 2 · `subgrid_ratio`
+   + 2 background cells, room for two coarse cells and one more; padding
+   set by hand stays as set, and where it leaves no room the run notes
+   `not subgridded: …`.
 2. The coarse grid groups the box's lines, up to `subgrid_ratio` fine
    cells per coarse cell and no larger than the background's cell, so
    each coarse line inside the box is a fine line too; outside it, it
-   meshes anew, grading up from the box's coarse cells. It holds the
-   background, the PML and the domain's faces; the model's objects are
-   left out of it.
+   meshes anew, grading up from the box's coarse cells, near the model
+   as fine as the densest dielectric asks. It holds the background, the
+   dielectrics, the PML and the domain's faces; the conductors, sheets
+   and wires are left out of it.
 3. Fine E on the box's surface is interpolated from the coarse E there;
    a coarse E of the surface takes its update from the coarse H outside
    and the fine H inside, the transpose of the interpolation, with the
-   fine edges' masses lumped onto it. The two grids keep one energy and
-   step at the fine grid's time step, which the coupling keeps stable.
+   fine edges' masses lumped onto it. Each edge of the surface takes the
+   ε and σ of the material at it, on either grid. The two grids keep one
+   energy (lose it, where the surface cuts a lossy material) and step at
+   the fine grid's time step, which the coupling keeps stable. A
+   surface that would cut a conductor's wall, a thin wire or a
+   dispersive or varying material is refused.
 
 The run notes `subgridded: a fine box of … points in a coarse grid of
 …`, or why it was not (`not subgridded: the model with its margin
-reaches the domain's faces along x`: then it runs on the full mesh).
-Plane waves, waveguide ports, far fields, energy balances, monitors of
-the whole domain, periodic faces and a conducting or varying background
-are refused: the coarse grid does not carry them yet.
-The mesh answer gives the fine box's mesh.
+reaches the domain's faces along x`, or `… would save too little
+against the full mesh's …`: then it runs on the full mesh).
+A plane wave's total-field box and a far field's box (with no region of
+its own) lie inside the fine box, two cells and one cell inside its
+faces, as they lie inside a domain's open faces, so the coarse grid
+carries only the scattered field out to the PML; with either, the box
+spans the dielectrics too, so that the background surrounds the model.
+A plane wave's signal is its value where it reaches the domain's
+nearest corner, as without subgridding, so a far field's phase does not
+move with the box.
+Waveguide ports, energy balances, monitors of the whole domain,
+periodic faces and a conducting or varying background leave the model
+on the full mesh (`not subgridded: subgridding does not take … yet`):
+the coarse grid does not carry them yet.
+The mesh answer gives the fine box's mesh with the coarse grid around it
+([Mesh](#mesh)).
+
+Inside the fine box, a compact conductor, resistive sheet or thin wire,
+no larger than 4 of the box's cells across, whose mesh would be finer
+there than the box's cell over `subgrid_ratio` (a small sphere's
+curvature, a narrow gap) goes to a box of its own: a finer grid that
+holds only geometry, coupled to the fine box as the fine box is to the
+coarse grid. Its lines then no longer run through the fine box. Boxes
+reach `subgrid_margin` cells past their features and merge where they
+come close; a box that would hold a port's, element's or source's end
+or an output's point, or cuts another conductor, leaves its features
+on the fine box, and so does one that cannot be coupled (the run notes
+it, `left on its parent grid: …`). A box finds boxes of its own the
+same way, up to three levels deep. With `subgrid_steps` `shared` every
+grid steps at the finest one's time step; with `local` each box takes
+as many steps per its parent's step as its own limit asks. The run
+notes `boxed: 2 boxes in 2 levels of … points in a grid of …, up to 2,
+then 3 steps per parent step`, or `no boxes: …` and the reason when the
+grid cannot be built with boxes (it then runs on the fully fine mesh). Boxes step on
+the CPU only for now: `fdtd_3d_gpu` keeps the fully fine mesh. With
+boxes, mirror planes are off.
 
 On the slow point of the RFID tag's study (442 k points, about 40 000
 steps, 32 threads):

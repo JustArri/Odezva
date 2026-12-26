@@ -31,6 +31,12 @@
         onchange: (value: number) => void;
     } = $props();
 
+    const widest = $derived(
+        [min, max, value]
+            .map((v) => `${prefix}${v}${suffix}`)
+            .reduce((a, b) => (b.length > a.length ? b : a))
+    );
+
     let editing = $state(false);
     let input = $state<HTMLInputElement>();
 
@@ -126,7 +132,11 @@
             onclick={() => set(value - step)}>
             ‹
         </button>
-        <span>{prefix}{value}{suffix}</span>
+        <!-- As wide as the widest value, so dragging never reflows a row. -->
+        <span class="grid">
+            <span class="invisible col-start-1 row-start-1" aria-hidden="true">{widest}</span>
+            <span class="col-start-1 row-start-1">{prefix}{value}{suffix}</span>
+        </span>
         <button
             type="button"
             class="text-muted hover:text-fg invisible px-1 group-hover:visible"

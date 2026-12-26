@@ -3,8 +3,12 @@
 use super::super::{
     edges::Edges,
     medium::Materials,
-    space::{Space, SpaceSettings},
-    subgrid::coupling::Outer,
+    space::{Space, SpaceSettings, time_step},
+    subgrid::{
+        boxes::Child,
+        cluster::{Planned, Tree},
+        coupling::Outer,
+    },
 };
 use crate::{
     data::{
@@ -29,19 +33,17 @@ pub(in super::super) struct Boxed {
 }
 
 /// Refuses what the coarse grid would have to carry: it holds the
-/// background, the PML and the boundaries only.
+/// background, dielectrics, the PML and the boundaries only. A plane
+/// wave's and a far field's boxes lie inside the fine box.
 pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(), String> {
     let not = |what: &str| Err(format!("subgridding does not take {what} yet"));
     for excitation in &model.excitations {
-        match excitation.kind {
-            ExcitationKind::PlaneWave { .. } => return not("plane waves"),
-            ExcitationKind::WaveguidePort { .. } => return not("waveguide ports"),
-            _ => {}
+        if let ExcitationKind::WaveguidePort { .. } = excitation.kind {
+            return not("waveguide ports");
         }
     }
     for output in &model.outputs {
         match &output.kind {
-            OutputKind::FarField { .. } => return not("far fields"),
             OutputKind::EnergyBalance {} => return not("energy balances"),
             OutputKind::FieldMonitor { region: None, .. } => {
                 return not("monitors of the whole domain: give the monitor a region");
@@ -71,9 +73,11 @@ pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(
     Ok(())
 }
 
-/// Per axis, the span the fine box must hold: the model's objects but
-/// those of the background's material, its sheets, wires, elements and
-/// ports, and the outputs' points and regions.
+/// Per axis, the span the fine box must hold: the model's conductors,
+/// its sheets, wires, elements and ports, and the outputs' points and
+/// regions. Dielectrics may cross the box's surface, since the coarse grid
+/// holds them too, but where a plane wave or a far field asks for the
+/// background around the model.
 pub(in super::super) fn reach(
     model: &Model,
     materials: &Materials,
@@ -114,10 +118,13 @@ pub(in super::super) fn reach(
             }
         }
     }
+    let surrounded = surrounded(model);
     let boxes = materials
         .objects
         .iter()
-        .filter(|(_, _, material)| *material != materials.background)
+        .filter(|(_, _, material)| {
+            *material != materials.background && (surrounded || materials.media[*material].pec)
+        })
         .map(|(_, bounds, _)| *bounds)
         .chain(materials.resistive.iter().map(|sheet| sheet.bounds));
     for bounds in boxes {
@@ -139,6 +146,50 @@ pub(in super::super) fn reach(
         }
     }
     reach
+}
+
+/// The outputs' points: probes, and the corners and middles of monitors'
+/// and current loops' regions, which no box may hold.
+pub(in super::super) fn output_points(model: &Model) -> Vec<[f64; 3]> {
+    let constant = |value: &Option<ExpressionValue>| value.as_ref().and_then(|v| v.constant());
+    let point =
+        |p: &Point<ExpressionValue>| Some([constant(&p.x)?, constant(&p.y)?, constant(&p.z)?]);
+    let mut points = Vec::new();
+    for output in &model.outputs {
+        match &output.kind {
+            OutputKind::FieldProbe { position, .. } => points.extend(point(position)),
+            OutputKind::FieldMonitor {
+                region: Some(r), ..
+            }
+            | OutputKind::Current { region: r, .. } => {
+                if let (Some(low), Some(high)) = (point(&r.min), point(&r.max)) {
+                    for k in 0..27 {
+                        let pick = |a: usize, j: usize| match j {
+                            0 => low[a],
+                            1 => (low[a] + high[a]) / 2.0,
+                            _ => high[a],
+                        };
+                        points.push([pick(0, k % 3), pick(1, k / 3 % 3), pick(2, k / 9)]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    points
+}
+
+/// Whether the model has a plane wave or a far field, whose boxes lie in
+/// the background inside the fine box's faces.
+pub(in super::super) fn surrounded(model: &Model) -> bool {
+    model
+        .excitations
+        .iter()
+        .any(|excitation| matches!(excitation.kind, ExcitationKind::PlaneWave { .. }))
+        || model
+            .outputs
+            .iter()
+            .any(|output| matches!(output.kind, OutputKind::FarField { .. }))
 }
 
 /// The fine box over `reach` widened by `margin`, and by `cells` of its
@@ -269,9 +320,9 @@ pub(in super::super) fn boxed(
 
 /// The coarse grid on `lines` around `fine`, stepping at its time step,
 /// or with `local` at its own (`courant` of its limit), as many of the
-/// fine box's steps at once as fit, `local` at most: the background
-/// alone, the model's objects set aside while it is built. Returns a note
-/// on the local time steps, or why there are none.
+/// fine box's steps at once as fit, `local` at most: the model's
+/// conductors, sheets and wires set aside while it is built, since the
+/// box holds them; its dielectrics kept. Returns a note on the local time steps, or why there are none.
 pub(in super::super) fn outer(
     input: &SolverInput,
     fine: &Space,
@@ -292,7 +343,11 @@ pub(in super::super) fn outer(
     let shared = fine.dt * fastest * sum.sqrt();
     let steps = local.map_or(1, |most| ((courant_limit / shared) as usize).clamp(1, most));
     let courant = shared * steps as f64;
-    let objects = std::mem::take(&mut materials.objects);
+    let objects = materials.objects.clone();
+    let media = &materials.media;
+    materials
+        .objects
+        .retain(|(_, _, material)| !media[*material].pec);
     let resistive = std::mem::take(&mut materials.resistive);
     let wires = std::mem::take(&mut materials.wires);
     let coarse = Space::new(input, lines, materials, settings, courant);
@@ -303,8 +358,13 @@ pub(in super::super) fn outer(
     if (coarse.dt / (steps as f64 * fine.dt) - 1.0).abs() > 1e-9 {
         return Err("the coarse grid steps at another time step than the fine box".into());
     }
-    let eps = materials.media[materials.background].eps;
-    let mut outer = Outer::new(coarse, fine, origin, extent, eps)?;
+    let mut outer = Outer::new(
+        coarse,
+        fine,
+        origin,
+        extent,
+        (&materials.values, materials.background),
+    )?;
     let note = match local {
         None => None,
         Some(_) if steps == 1 => Some(
@@ -314,4 +374,193 @@ pub(in super::super) fn outer(
         Some(_) => Some(outer.localize(fine, steps)?),
     };
     Ok((outer, note))
+}
+
+/// Removes the items of `list` that `keep` refuses, with their places.
+fn set_aside<T>(list: &mut Vec<T>, keep: impl Fn(usize) -> bool) -> Vec<(usize, T)> {
+    let mut aside = Vec::new();
+    let mut kept = Vec::new();
+    for (k, item) in std::mem::take(list).into_iter().enumerate() {
+        if keep(k) {
+            kept.push(item);
+        } else {
+            aside.push((k, item));
+        }
+    }
+    *list = kept;
+    aside
+}
+
+/// Puts back what `set_aside` removed, in its places.
+fn put_back<T>(list: &mut Vec<T>, aside: Vec<(usize, T)>) {
+    for (k, item) in aside {
+        list.insert(k, item);
+    }
+}
+
+/// Why grids could not be built, and the box that could not, if one.
+pub(in super::super) struct Refusal {
+    pub why: String,
+    pub planned: Option<Box<Planned>>,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self { why, planned: None }
+    }
+}
+
+/// The solver's grid on `lines` and its boxes, each on its lines, each
+/// holding none of its boxes' features; a box holds its own wires and the
+/// sheets that reach it. Every grid steps at the finest one's time step
+/// (`courant` of its limit), or with `local` each at its own: the grid at
+/// its limit, a box at as many steps per parent step as its limit asks.
+pub(in super::super) fn grids(
+    input: &SolverInput,
+    lines: [Line; 3],
+    trees: Vec<Tree>,
+    materials: &mut Materials,
+    settings: &SpaceSettings,
+    (courant, local): (f64, bool),
+) -> Result<(Space, Vec<Child>), Refusal> {
+    let own = time_step(&lines, materials, courant);
+    let dt = match local {
+        true => own,
+        false => trees
+            .iter()
+            .flat_map(Tree::all)
+            .map(|tree| time_step(&tree.lines, materials, courant))
+            .fold(own, f64::min),
+    };
+    let planned: Vec<&Planned> = trees.iter().map(|tree| &tree.planned).collect();
+    let grid = build(
+        input,
+        lines,
+        &planned,
+        None,
+        materials,
+        settings,
+        (courant, dt),
+    )?;
+    let children = trees
+        .into_iter()
+        .map(|tree| child(input, tree, &grid, materials, settings, (courant, local)))
+        .collect::<Result<_, _>>()?;
+    Ok((grid, children))
+}
+
+/// A grid on `lines` at time step `dt`, without the features of
+/// `children`; a box's (`own`) with its own wires and the sheets that reach
+/// it.
+fn build(
+    input: &SolverInput,
+    lines: [Line; 3],
+    children: &[&Planned],
+    own: Option<&Planned>,
+    materials: &mut Materials,
+    settings: &SpaceSettings,
+    (courant, dt): (f64, f64),
+) -> Result<Space, String> {
+    let boxed = |list: fn(&Planned) -> &Vec<usize>, k: usize| {
+        children.iter().any(|planned| list(planned).contains(&k))
+    };
+    let reaches = |b: &[f64; 6]| {
+        own.is_none_or(|own| (0..3).all(|a| b[a] <= own.span[a].1 && own.span[a].0 <= b[a + 3]))
+    };
+    let bounds: Vec<[f64; 6]> = materials.resistive.iter().map(|s| s.bounds).collect();
+    let objects_aside = set_aside(&mut materials.objects, |k| !boxed(|p| &p.objects, k));
+    let nodes_aside = set_aside(&mut materials.object_nodes, |k| !boxed(|p| &p.objects, k));
+    let sheets_aside = set_aside(&mut materials.resistive, |k| {
+        !boxed(|p| &p.sheets, k) && reaches(&bounds[k])
+    });
+    let wires_aside = set_aside(&mut materials.wires, |k| {
+        !boxed(|p| &p.wires, k) && own.is_none_or(|own| own.wires.contains(&k))
+    });
+    let courant = courant * dt / time_step(&lines, materials, courant);
+    let space = Space::new(input, lines, materials, settings, courant);
+    put_back(&mut materials.objects, objects_aside);
+    put_back(&mut materials.object_nodes, nodes_aside);
+    put_back(&mut materials.resistive, sheets_aside);
+    put_back(&mut materials.wires, wires_aside);
+    let space = space?;
+    if (space.dt / dt - 1.0).abs() > 1e-9 {
+        return Err("a box steps at another time step than its parent".into());
+    }
+    Ok(space)
+}
+
+/// Box `tree` inside `parent`, with its boxes: at its parent's time step,
+/// or with `local` at as many steps per parent step as its limit asks.
+fn child(
+    input: &SolverInput,
+    tree: Tree,
+    parent: &Space,
+    materials: &mut Materials,
+    settings: &SpaceSettings,
+    (courant, local): (f64, bool),
+) -> Result<Child, Refusal> {
+    let own = tree.planned.clone();
+    let refuse = |why: String| {
+        let mm = |(low, high): (f64, f64)| format!("{:.1}–{:.1}", low * 1e3, high * 1e3);
+        Refusal {
+            why: format!(
+                "the box over x {}, y {}, z {} mm: {why}",
+                mm(own.span[0]),
+                mm(own.span[1]),
+                mm(own.span[2])
+            ),
+            planned: Some(Box::new(own.clone())),
+        }
+    };
+    let steps = match local {
+        true => (parent.dt / time_step(&tree.lines, materials, courant) - 1e-9)
+            .ceil()
+            .max(1.0) as usize,
+        false => 1,
+    };
+    let dt = parent.dt / steps as f64;
+    let planned: Vec<&Planned> = tree.children.iter().map(|tree| &tree.planned).collect();
+    let space = build(
+        input,
+        tree.lines,
+        &planned,
+        Some(&tree.planned),
+        materials,
+        settings,
+        (courant, dt),
+    )
+    .map_err(refuse)?;
+    let children = tree
+        .children
+        .into_iter()
+        .map(|tree| child(input, tree, &space, materials, settings, (courant, local)))
+        .collect::<Result<_, _>>()?;
+    let mut origin = [0; 3];
+    let mut extent = [0; 3];
+    for a in 0..3 {
+        let line = &parent.lines[a];
+        let tolerance = 1e-9 * (line.nodes[line.last] - line.nodes[line.first]);
+        let at = |x: f64| {
+            line.nodes
+                .iter()
+                .position(|&node| (node - x).abs() <= tolerance)
+                .ok_or_else(|| "a box's face lies off its parent's lines".to_owned())
+        };
+        let nodes = &space.lines[a].nodes;
+        let (first, last) = (
+            at(nodes[0]).map_err(refuse)?,
+            at(nodes[nodes.len() - 1]).map_err(refuse)?,
+        );
+        origin[a] = first;
+        extent[a] = last - first;
+    }
+    Child::new(
+        space,
+        parent,
+        (origin, extent),
+        (&materials.values, materials.background),
+        steps,
+        children,
+    )
+    .map_err(refuse)
 }

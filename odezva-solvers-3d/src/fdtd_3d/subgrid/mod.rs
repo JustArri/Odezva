@@ -19,13 +19,15 @@
 
 use odezva_fdtd::medium::{EPS_0, MU_0};
 
+pub(super) mod boxes;
+pub(super) mod cluster;
 pub(super) mod coupling;
 mod local;
 mod place;
 #[cfg(test)]
 mod tests;
 
-pub(super) use place::{boxed, outer, reach, refuse};
+pub(super) use place::{Refusal, boxed, grids, outer, output_points, reach, refuse, surrounded};
 
 /// A structured grid's edge voltages and face fluxes, with their masses:
 /// arrays over its nodes, an edge or face named by its lowest node.

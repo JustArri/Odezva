@@ -1035,8 +1035,13 @@
                 ((result.data.type === 'field_series' || result.data.type === 'scalar_series') &&
                     !!seriesMap2d))
     );
+    // |E| unless another was picked.
     const mapShown = $derived<MapComponent>(
-        mapComponent && mapChoices.includes(mapComponent) ? mapComponent : shown
+        mapComponent && mapChoices.includes(mapComponent)
+            ? mapComponent
+            : mapChoices.includes('magnitude')
+              ? 'magnitude'
+              : shown
     );
     // The vector shows only at an instant; a component's peak is its |·|.
     const mapPartShown = $derived<MapPart | 'phase'>(
@@ -3579,7 +3584,7 @@ the domain out along marked, what that means in their tooltip. -->
                             narrow
                             title={`Where the fog starts, as a share of the color range: weaker values stay clear. ${db ? 'This start is for dB scales, where weak fields take much of the range; linear scales keep their own' : 'This start is for linear scales; dB scales keep their own'}. Drag, click to type, or scroll`}
                             prefix="from "
-                            suffix={db ? ' % (dB)' : ' %'}
+                            suffix={db ? ' % dB' : ' %'}
                             min={0}
                             max={95}
                             value={Math.round((db ? fog.fromDb : fog.from) * 100)}

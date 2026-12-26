@@ -19,7 +19,7 @@ use super::{
     space::{Component, Entry, Lattice, Space, key, position, span},
 };
 use crate::data::material::lossy_metal;
-use odezva_fdtd::grid::{End, Line};
+use odezva_fdtd::grid::End;
 use std::{
     collections::{HashMap, HashSet},
     sync::Mutex,
@@ -153,6 +153,23 @@ pub(super) struct Walls {
 }
 
 impl Walls {
+    /// The places (component · size + index) whose update a wall, a cut
+    /// share, a borrowing or a thin wire changes.
+    pub fn changed(&self) -> HashSet<usize> {
+        self.places
+            .keys()
+            .chain(self.shares.keys())
+            .chain(self.cut_shares.keys())
+            .chain(self.wire_edges.keys())
+            .copied()
+            .chain(
+                self.electric
+                    .iter()
+                    .map(|lent| lent.component.index() * self.size + lent.index),
+            )
+            .collect()
+    }
+
     /// The walls of `space`'s conductors, its coefficients set for them;
     /// none on the staircase (`conformal` false). Lossy metals'
     /// impedances are fitted up to `max_frequency` (Hz); `courant` is the
@@ -188,20 +205,36 @@ impl Walls {
         // A thin wire's first ring of cells takes the wire's capacitance
         // and inductance (Railton, Paul, Craddock and Hilton, 2005): ε w
         // on the E edges at its nodes, μ/w on every face those edges
-        // bound, each face with the least w of its edges. Only materials
-        // change, so the update keeps its energy and its charge at any
-        // bend and on any grid, and no face is stiffer than free space
-        // where w ≤ 1 (past 1 the time step shrinks: `wire_stiffness`).
+        // bound, each face with the least w of its edges. So that no wave
+        // runs out from the wire faster than light (Taniguchi, Baba,
+        // Nagaoka and Ametani, 2008): past w = 1 the faces across the
+        // wire's axis keep μ and the edges along the wire one cell off
+        // take ε w too, below 1 those faces take μ/w as the rest. Only
+        // materials change, so the update keeps its energy and its charge
+        // at any bend and on any grid, at the grid's own time step.
         let held: HashSet<usize> = wires.edges.iter().copied().collect();
-        let mut edges: HashMap<usize, (Component, [usize; 3], f64)> = HashMap::new();
-        for &(component, p, weight) in &wires.across {
+        let mut edges: HashMap<usize, (Component, [usize; 3], f64, Option<usize>)> = HashMap::new();
+        for &(component, p, weight, axis) in &wires.across {
             let index = space.layout.at(p);
             let place = component.index() * size + index;
             if held.contains(&place) || space.entry(component, index).b == 0.0 {
                 continue;
             }
-            let found = edges.entry(place).or_insert((component, p, weight));
+            let found = edges.entry(place).or_insert((component, p, weight, axis));
             found.2 = found.2.min(weight);
+        }
+        let mut outer: HashMap<usize, (Component, [usize; 3], f64)> = HashMap::new();
+        for &(component, p, weight) in &wires.outer {
+            let index = space.layout.at(p);
+            let place = component.index() * size + index;
+            if held.contains(&place)
+                || edges.contains_key(&place)
+                || space.entry(component, index).b == 0.0
+            {
+                continue;
+            }
+            let found = outer.entry(place).or_insert((component, p, weight));
+            found.2 = found.2.max(weight);
         }
         // A free end's node sits mid-way in its dual cell, whose half past
         // the end would hold the wire's charge as though it went on: its E
@@ -219,9 +252,15 @@ impl Walls {
             }
         }
         let mut faces: HashMap<usize, (Component, [usize; 3], f64)> = HashMap::new();
-        for &(component, p, weight) in edges.values() {
+        for &(component, p, weight, axis) in edges.values() {
             let e = component.axis();
             for u in (0..3).filter(|&u| u != e) {
+                // Across the wire's axis, μ/w only below one.
+                let weight = if axis == Some(u) {
+                    weight.min(1.0)
+                } else {
+                    weight
+                };
                 let v = 3 - e - u;
                 for qv in [p[v] - 1, p[v]] {
                     if qv < 1 || qv >= space.lines[v].len() {
@@ -237,7 +276,13 @@ impl Walls {
                 }
             }
         }
-        for &(component, p, weight) in edges.values() {
+        for &(component, p, weight) in edges
+            .values()
+            .map(|&(component, p, weight, _)| (component, p, weight))
+            .chain(outer.into_values())
+            .collect::<Vec<_>>()
+            .iter()
+        {
             let index = space.layout.at(p);
             let entry = *space.entry(component, index);
             space.set_entry(component, index, entry.value * weight, entry.sigma * weight);
@@ -514,8 +559,12 @@ struct WireGrid {
     /// The places of the E edges along them, held at 0.
     edges: Vec<usize>,
     /// The E edges at their nodes off the wire, across it and past its
-    /// free ends: component, p and the weight w = 2/ln(Δ/r).
-    across: Vec<(Component, [usize; 3], f64)>,
+    /// free ends: component, p, the weight w ([`wire_weight`]) and, for
+    /// one across it, the wire's axis.
+    across: Vec<(Component, [usize; 3], f64, Option<usize>)>,
+    /// The E edges along a wire one cell off it, at the far nodes of
+    /// those across it whose weight is past one: component, p and w.
+    outer: Vec<(Component, [usize; 3], f64)>,
     /// Each free end of a wire's path: the place of the E edge past it
     /// along the wire, and the E edges across the wire at the end's node.
     ends: Vec<(usize, Vec<(Component, usize)>)>,
@@ -668,12 +717,11 @@ impl<'a> Geometry<'a> {
     }
 
     /// The thin wires on the grid: the E edges along them, by their places,
-    /// and the other E edges at their nodes, each with its weight
-    /// 2/ln(Δ/r). With E and H falling as 1/r from the wire's surface, the
-    /// first ring of cells holds 2/ln(Δ/r) times the capacitance and
-    /// inductance the grid gives a bare line of edges, whose radius is
-    /// e⁻²Δ ≈ 0.135 Δ; a free end's edge past it takes the end's least
-    /// weight. The wire's own edges are held; an element's device on one
+    /// and the other E edges at their nodes, each with its weight w
+    /// ([`wire_weight`]): the first ring of cells holds 1/w times the
+    /// inductance and w times the capacitance the grid gives a bare line
+    /// of edges, so that the wire carries those of its radius; a free
+    /// end's edge past it takes the end's least weight. The wire's own edges are held; an element's device on one
     /// keeps its E.
     ///
     /// A wire's end is free unless a device ends at it (`joints`) or
@@ -759,7 +807,7 @@ impl<'a> Geometry<'a> {
                 // The edge past the end holds the end's own charge.
                 if weight.is_finite() {
                     grid.across
-                        .push((Component::along(true, a), beyond, weight));
+                        .push((Component::along(true, a), beyond, weight, None));
                 }
                 grid.ends.push((place, across));
             }
@@ -789,7 +837,21 @@ impl<'a> Geometry<'a> {
                             })?;
                             let mut q = p;
                             q[b] = qb;
-                            grid.across.push((Component::along(true, b), q, weight));
+                            grid.across
+                                .push((Component::along(true, b), q, weight, Some(a)));
+                            // The far node's edges along the wire, up and
+                            // down from it.
+                            if weight > 1.0 {
+                                let mut far = p;
+                                far[b] = if qb < p[b] { qb } else { qb + 1 };
+                                for fa in [far[a] - 1, far[a]] {
+                                    if fa >= 1 && fa < space.lines[a].len() {
+                                        let mut e = far;
+                                        e[a] = fa;
+                                        grid.outer.push((Component::along(true, a), e, weight));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1506,42 +1568,14 @@ struct Edge {
     weight: f64,
 }
 
-/// A thin wire's weight on an E edge at its node of `length` (m):
-/// 2/ln(Δ/r), none where the wire is as thick as its cells.
+/// A thin wire's weight on an E edge at its node of `length` (m), none
+/// where the wire is as thick as its cells. A bare held line reads as a
+/// wire of radius R0 = 0.1985 Δ (the lattice's own, as straight wires
+/// take it), and its first ring of four faces holds a quarter of μ in
+/// its inductance: μ/w there adds the coax's μ/2π ln(R0/r) when
+/// 1/w = 1 + (2/π) ln(R0/r).
 fn wire_weight(length: f64, radius: f64) -> Option<f64> {
     let ratio = (length / radius).ln();
-    (ratio >= 1.0).then_some(2.0 / ratio)
-}
-
-/// The largest weight thin wires put on an E edge across them, and at
-/// least one. A weight past one leaves a face's μ/w against its outer
-/// edges' full ε, so the time step shrinks by its square root.
-pub(super) fn wire_stiffness(materials: &Materials, lines: &[Line; 3]) -> f64 {
-    let nearest = |line: &Line, value: f64| {
-        (line.first..=line.last).min_by(|&a, &b| {
-            (line.nodes[a] - value)
-                .abs()
-                .total_cmp(&(line.nodes[b] - value).abs())
-        })
-    };
-    let mut most = 1.0f64;
-    for wire in &materials.wires {
-        for &(a, from, _) in &wire.runs {
-            for b in (0..3).filter(|&b| b != a) {
-                let Some(k) = nearest(&lines[b], from[b]) else {
-                    continue;
-                };
-                for length in [k.checked_sub(1), Some(k)]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|cell| lines[b].h.get(cell))
-                {
-                    if let Some(weight) = wire_weight(*length, wire.radius) {
-                        most = most.max(weight);
-                    }
-                }
-            }
-        }
-    }
-    most
+    (ratio >= 1.0)
+        .then(|| 1.0 / (1.0 + 2.0 / std::f64::consts::PI * (ratio - super::oblique::LATTICE_LOG)))
 }

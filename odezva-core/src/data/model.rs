@@ -166,6 +166,10 @@ pub struct ModelDomain {
     pub dimension: Dimension,
     pub background: MaterialId,
     pub padding: Faces<ExpressionValue>,
+    /// The faces whose padding is automatic: at least the length it comes
+    /// to here, and a solver may pad them further where it needs room.
+    #[serde(default)]
+    pub auto_padding: Vec<Face>,
     pub boundaries: Faces<Boundary>,
     /// The objects' bounding box plus padding. `None` when it
     /// cannot be computed (no objects, or an issue in their bounds or the
@@ -1902,6 +1906,7 @@ impl Model {
                 dimension: domain.dimension(),
                 background: domain.background(),
                 padding,
+                auto_padding: domain.auto_padding().to_vec(),
                 boundaries,
                 extent,
             },

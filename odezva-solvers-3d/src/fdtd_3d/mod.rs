@@ -36,7 +36,7 @@ use crate::{
             Capabilities, CellShape, DiagnosticSpec, ExcitationType, MesherCapabilities,
             MesherInfo, OutputType, SignalType, SolverInfo,
         },
-        domain::{Boundary, Dimension},
+        domain::{Boundary, Dimension, Face},
         excitation::{ExcitationKind, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
@@ -294,7 +294,7 @@ enum Device {
 
 /// The ports' modes at the mode frequency, without a run.
 fn port_survey(input: &SolverInput) -> Result<DiagnosticResult<Array>, String> {
-    let problem = Problem::new(input, false)?;
+    let problem = Problem::new(input, false, false)?;
     let (mode_frequency, samples, band) = problem.port_settings;
     port::survey(
         problem.model,
@@ -318,7 +318,7 @@ fn solve(
     let choice = context.gpu().map(str::to_owned);
     let opening = matches!(device, Device::Gpu)
         .then(|| std::thread::spawn(move || gpu::open(choice.as_deref())));
-    let problem = Problem::new(input, true);
+    let problem = Problem::new(input, true, matches!(device, Device::Cpu));
     let opened = opening.map(|opening| {
         opening
             .join()
@@ -437,8 +437,9 @@ impl Mesher for Rectilinear3d {
     }
 
     fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
-        // The mesh needs no port modes.
-        let problem = Problem::new(input, false).map_err(SolverError::Failed)?;
+        // The mesh needs no port modes; it shows boxes as a run on the CPU
+        // builds them.
+        let problem = Problem::new(input, false, true).map_err(SolverError::Failed)?;
         let mut diagnostic = problem.mesh_diagnostic();
         let mut mesh = GridMesh::new(
             &problem.space,
@@ -467,7 +468,7 @@ fn mesh_spec() -> DiagnosticSpec {
 
 /// What each kind of model part a mesh rule ignores, in the materials'
 /// order.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Ignored {
     objects: Vec<bool>,
     sheets: Vec<bool>,
@@ -483,6 +484,126 @@ struct Rule {
     across: f64,
     edge: Option<f64>,
     buffer: f64,
+}
+
+/// How deep boxes may nest.
+const BOX_DEPTH: usize = 3;
+
+/// Meshes an axis over a span, features ignored as given, through the
+/// required nodes, the whole axis (with its padding) or a part of it.
+type MeshAxis<'a> =
+    dyn Fn(usize, (f64, f64), &Ignored, &[f64], bool) -> Result<Vec<f64>, String> + 'a;
+
+/// Meshes box `planned` at `depth` inside the lines of its parent, whose
+/// cell is `near` (m): the parent's lines inside it are lines of its own,
+/// meshed between with every feature but those `base` leaves out, and its
+/// own compact features finer than its cell over `ratio` go to boxes
+/// inside it, whose features it is then meshed without.
+#[allow(clippy::too_many_arguments)]
+fn mesh_box(
+    planned: subgrid::cluster::Planned,
+    parent: &[Line; 3],
+    mesh_axis: &MeshAxis<'_>,
+    base: &Ignored,
+    materials: &medium::Materials,
+    (near, ratio, margin): (f64, usize, f64),
+    avoid: &[[f64; 3]],
+    refused: &subgrid::cluster::Planned,
+    depth: usize,
+) -> Result<subgrid::cluster::Tree, String> {
+    let mut shared: [Vec<f64>; 3] = Default::default();
+    for (axis, (&(low, high), line)) in planned.span.iter().zip(parent).enumerate() {
+        let tolerance = 1e-9 * (line.nodes[line.last] - line.nodes[line.first]);
+        shared[axis] = line
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&x| x > low - tolerance && x < high + tolerance)
+            .collect();
+        if shared[axis].len() < 2 {
+            return Err("a box has no lines of its parent".into());
+        }
+    }
+    let lines_with = |ignored: &Ignored, extra: &[Vec<f64>; 3]| -> Result<[Line; 3], String> {
+        let mut lines = Vec::with_capacity(3);
+        for axis in 0..3 {
+            let span = (shared[axis][0], shared[axis][shared[axis].len() - 1]);
+            let mut required = shared[axis].clone();
+            required.extend(&extra[axis]);
+            let nodes = mesh_axis(axis, span, ignored, &required, false)?;
+            lines.push(Line::new(&nodes, [End::Electric; 2], 0));
+        }
+        Ok(lines.try_into().expect("three axes"))
+    };
+    let full = lines_with(base, &Default::default())?;
+    let near = near / ratio as f64;
+    let inside: [(f64, f64); 3] = std::array::from_fn(|a| {
+        let nodes = &full[a].nodes;
+        (
+            nodes[2.min(nodes.len() - 1)],
+            nodes[nodes.len().saturating_sub(3)],
+        )
+    });
+    let children = if depth < BOX_DEPTH {
+        subgrid::cluster::plan(
+            materials,
+            &full,
+            near,
+            ratio,
+            margin,
+            avoid,
+            inside,
+            Some(&planned),
+            refused,
+        )
+    } else {
+        Vec::new()
+    };
+    if children.is_empty() {
+        return Ok(subgrid::cluster::Tree {
+            planned,
+            lines: full,
+            children: Vec::new(),
+        });
+    }
+    let mut ignored = base.clone();
+    let mut faces: [Vec<f64>; 3] = Default::default();
+    for child in &children {
+        for &k in &child.objects {
+            ignored.objects[k] = true;
+        }
+        for &k in &child.sheets {
+            ignored.sheets[k] = true;
+        }
+        for &k in &child.wires {
+            ignored.wires[k] = true;
+        }
+        for (axis, &(low, high)) in child.span.iter().enumerate() {
+            faces[axis].extend([low, high]);
+        }
+    }
+    let lines = lines_with(&ignored, &faces)?;
+    let children = children
+        .into_iter()
+        .map(|child| {
+            mesh_box(
+                child,
+                &lines,
+                mesh_axis,
+                base,
+                materials,
+                (near, ratio, margin),
+                avoid,
+                refused,
+                depth + 1,
+            )
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(subgrid::cluster::Tree {
+        planned,
+        lines,
+        children,
+    })
 }
 
 /// A setup's mesh rules over the model's parts.
@@ -771,6 +892,21 @@ fn mesh_settings() -> Vec<SettingSpec> {
                  torus, round extrusion), within its box and across its axis, so the curve is \
                  resolved. 0 leaves curves to the wavelength alone.",
         ),
+        SettingSpec::number(
+            "thin_cylinders",
+            "Thin cylinders",
+            Quantity::Dimensionless,
+            0.3,
+        )
+        .min(0.0, true)
+        .max(0.36, true)
+        .grouped("Mesh")
+        .described(
+            "A straight metal cylinder along an axis, such as a via's barrel, whose radius is \
+                 below this share of the cell its surroundings ask for runs as a thin wire: no \
+                 fine cells across it, and the wire model gives it the inductance its radius \
+                 sets. 0 meshes every cylinder.",
+        ),
         SettingSpec::number("max_cell_far", "Far cells", Quantity::Dimensionless, 1.0)
             .min(1.0, true)
             .max(10.0, true)
@@ -864,16 +1000,31 @@ fn mesh_settings() -> Vec<SettingSpec> {
 fn settings() -> Vec<SettingSpec> {
     let mut settings = mesh_settings();
     settings.extend([
-        SettingSpec::integer("subgrid_ratio", "Subgrid ratio", 0)
-            .min(0.0, true)
+        SettingSpec::choice(
+            "subgrid",
+            "Subgridding",
+            &[
+                ("auto", "Auto: a fine box where it saves enough"),
+                ("on", "On: a fine box wherever the model allows it"),
+                ("off", "Off: the fully fine mesh"),
+            ],
+        )
+        .grouped("Subgridding")
+        .described(
+            "Auto steps the model's cells in a fine box inside a coarse grid, so that the lines \
+             the model needs no longer run through the whole domain, and compact conductors in \
+             finer boxes of their own, where that leaves under 70 % of the full mesh's points. \
+             On does so wherever the model allows it. Where it does not (waveguide ports, \
+             periodic faces, no room in the padding), or saves too little, the run notes why \
+             and runs on the fully fine mesh.",
+        ),
+        SettingSpec::integer("subgrid_ratio", "Subgrid ratio", 3)
+            .min(2.0, true)
             .max(5.0, true)
             .grouped("Subgridding")
             .described(
-                "Off at 0 or 1. Otherwise the model's cells form a fine box in a coarse grid, whose \
-                 cells group up to this many fine ones per axis, no larger than the background \
-                 asks: the lines the model needs no longer run through the whole domain. With \
-                 discrete ports, elements, probes, voltages, currents and monitors with regions, \
-                 all inside the box.",
+                "How many fine cells, at most, a coarse cell groups per axis, no larger than the \
+                 background asks.",
             ),
         SettingSpec::number(
             "subgrid_margin",
@@ -1046,6 +1197,27 @@ fn settings() -> Vec<SettingSpec> {
 }
 
 /// Every how many steps of `dt` the running transforms take a sample.
+/// Subgridding goes ahead only where the fine box's and the coarse grid's
+/// points come to less than this share of the full mesh's.
+const SUBGRID_SAVES: f64 = 0.7;
+
+/// The fine box's cells kept past the model's margin, at least: room for
+/// local steps' response, and for a plane wave's box (two cells in) or a
+/// far field's (one).
+fn box_cells(settings: &Settings, model: &Model, ratio: usize) -> usize {
+    let local = settings.has("subgrid_steps") && settings.choice("subgrid_steps") == "local";
+    (if local { ratio + 3 } else { 0 }).max(if subgrid::surrounded(model) { 4 } else { 0 })
+}
+
+/// The subgrid ratio, 0 with subgridding off.
+fn subgrid_ratio(settings: &Settings) -> usize {
+    if settings.choice("subgrid") == "off" {
+        0
+    } else {
+        settings.integer("subgrid_ratio").max(2) as usize
+    }
+}
+
 fn fourier_every(settings: &Settings, dt: f64, top: f64, highest: f64) -> Result<usize, String> {
     match settings.choice("fourier_sampling") {
         "every_step" => Ok(1),
@@ -1156,6 +1328,8 @@ struct Problem<'a> {
     port_settings: (f64, usize, (f64, f64)),
     /// With subgridding, the coarse grid around `space`, the fine box.
     outer: Option<subgrid::coupling::Outer>,
+    /// Finer boxes inside `space` that hold geometry only.
+    boxes: Vec<subgrid::boxes::Child>,
     /// What the grid mirrors through: a run whose drives all lie on a
     /// plane steps the half below it.
     planes: Vec<symmetry::Plane>,
@@ -1247,7 +1421,8 @@ impl<'a> Problem<'a> {
     }
 
     /// The problem of `input`, with its ports' modes solved if `ports`.
-    fn new(input: &SolverInput<'a>, ports: bool) -> Result<Self, String> {
+    /// `boxes`: compact features may go to boxes, which step on the CPU only.
+    fn new(input: &SolverInput<'a>, ports: bool, boxes: bool) -> Result<Self, String> {
         let model = input.model;
         let settings = input.settings;
         let stop = StopCriterion::from_settings(settings);
@@ -1256,7 +1431,7 @@ impl<'a> Problem<'a> {
             .extent
             .clone()
             .ok_or("the domain has no extent")?;
-        let ranges: [(f64, f64); 3] = {
+        let mut ranges: [(f64, f64); 3] = {
             let along = |axis: Axis| {
                 extent
                     .along(axis)
@@ -1351,6 +1526,60 @@ impl<'a> Problem<'a> {
         } else {
             size_for(background.max_index)
         };
+        // With subgridding, an automatic face is padded at least as far as
+        // the fine box's margin (or the cells it keeps for local steps and
+        // a wave's or far field's box) and two coarse cells reach, and a
+        // cell more.
+        let ratio = subgrid_ratio(settings);
+        if ratio > 1 && near.is_finite() {
+            let kept = box_cells(settings, model, ratio);
+            let wanted = (settings.number("subgrid_margin").max(0.0).max(kept as f64)
+                + 2.0 * ratio as f64
+                + 2.0)
+                * near;
+            let mut grown = false;
+            // What an automatic face comes to, as the model padded it.
+            let pad =
+                crate::data::domain::auto_padding(crate::data::units::Interval { start, end });
+            for &face in &model.domain.auto_padding {
+                if pad >= wanted {
+                    continue;
+                }
+                let (axis, high) = match face {
+                    Face::XMin => (0, false),
+                    Face::XMax => (0, true),
+                    Face::YMin => (1, false),
+                    Face::YMax => (1, true),
+                    Face::ZMin => (2, false),
+                    Face::ZMax => (2, true),
+                };
+                match high {
+                    true => ranges[axis].1 += wanted - pad,
+                    false => ranges[axis].0 -= wanted - pad,
+                }
+                grown = true;
+            }
+            if grown {
+                materials = Materials::new(
+                    input,
+                    model,
+                    [
+                        ranges[0].0,
+                        ranges[1].0,
+                        ranges[2].0,
+                        ranges[0].1,
+                        ranges[1].1,
+                        ranges[2].1,
+                    ],
+                    duration,
+                    max_frequency,
+                )?;
+            }
+        }
+        let mut thin =
+            materials.thin_cylinders(model, settings.number("thin_cylinders").max(0.0), |index| {
+                size_for(index).min(near)
+            });
         let mut min_cell_size = settings.number("min_cell_size");
         if min_cell_fraction > 0.0 && near.is_finite() {
             min_cell_size = min_cell_size.max(near / min_cell_fraction);
@@ -1395,398 +1624,696 @@ impl<'a> Problem<'a> {
             }
             b
         };
-        let rules = MeshRules::new(&input.setup.setup.mesh_rules, &materials)?;
-        // Where metal ends along an axis: conductors', sheets' and wires'
-        // faces, which edge refinement surrounds.
-        let metal_faces = |axis: usize| {
-            let mut faces = Vec::new();
-            for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
-                if !materials.media[*material].pec || rules.ignored.objects[index] {
-                    continue;
-                }
-                faces.extend([bounds[axis], bounds[axis + 3]]);
-                for leaf in shapes_within(outline) {
-                    let b = leaf.bounds();
-                    let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
-                    faces.extend(along(&b.min).into_iter().chain(along(&b.max)));
-                }
-            }
-            for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
-                if !ignored {
-                    faces.extend([sheet.bounds[axis], sheet.bounds[axis + 3]]);
-                }
-            }
-            for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
-                for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
-                    faces.extend([from[axis], to[axis]]);
-                }
-            }
-            faces
-        };
-        // Lines that mirror where the model may: both faces alike, not
-        // periodic, symmetry not turned off, and the materials alike at
-        // points of the model's box and their images; the lines' own
-        // inputs are checked as they are made.
-        let mirror_axis = |axis: usize| {
-            let faces = &model.domain.boundaries;
-            let ends = [
-                faces.x_min.zip(faces.x_max),
-                faces.y_min.zip(faces.y_max),
-                Some((faces.z_min, faces.z_max)),
-            ][axis];
-            if settings.choice("symmetry") != "auto"
-                || !ends.is_some_and(|(low, high)| low == high && low != Boundary::Periodic)
-            {
-                return false;
-            }
-            let middle = (ranges[axis].0 + ranges[axis].1) / 2.0;
-            let span = |a: usize| {
-                let (start, end) = ranges[a];
-                let low = model_box[a].max(start);
-                let high = model_box[a + 3].min(end);
-                if high > low {
-                    (low, high)
-                } else {
-                    (start, end)
-                }
-            };
-            const SAMPLES: usize = 17;
-            // Offsets no structure lines up with.
-            let at = |a: usize, k: usize| {
-                let (low, high) = span(a);
-                let fraction = ((k as f64 + 0.5) / SAMPLES as f64 + 0.0137 * (a + 1) as f64) % 1.0;
-                low + fraction * (high - low)
-            };
-            (0..SAMPLES.pow(3)).all(|k| {
-                let point = [k % SAMPLES, k / SAMPLES % SAMPLES, k / SAMPLES / SAMPLES]
-                    .iter()
-                    .enumerate()
-                    .map(|(a, &k)| at(a, k))
-                    .collect::<Vec<_>>();
-                let point = [point[0], point[1], point[2]];
-                let mut image = point;
-                image[axis] = 2.0 * middle - point[axis];
-                materials.at(point) == materials.at(image)
-            })
-        };
-        let lines = |axis: usize| {
-            let (start, end) = ranges[axis];
-            let mut breakpoints = Vec::new();
-            let (low, high) = (model_box[axis].max(start), model_box[axis + 3].min(end));
-            let mut targets = if max_cell_far > 1.0 && high > low {
-                // Coarser outside the model's box, as fine as the
-                // background asks inside it.
-                vec![
-                    Target {
-                        start,
-                        end,
-                        size: near * max_cell_far,
-                    },
-                    Target {
-                        start: low,
-                        end: high,
-                        size: near,
-                    },
-                ]
-            } else {
-                vec![Target {
-                    start,
-                    end,
-                    size: near,
-                }]
-            };
-            if edge_refinement > 0.0 && near.is_finite() {
-                let step = near / edge_refinement;
-                let reach = edge_cells * step;
-                for face in metal_faces(axis) {
-                    targets.push(Target {
-                        start: (face - reach).max(start),
-                        end: (face + reach).min(end),
-                        size: step,
-                    });
-                }
-            }
-            // Along a flat conductor's normal, cells near it as fine as
-            // its narrowest width asks: its fringing fields change over
-            // that distance, and no other line need come near its plane.
-            if sheet_cells > 0.0 {
-                let flat = materials
-                    .resistive
-                    .iter()
-                    .zip(&rules.ignored.sheets)
-                    .filter(|&(sheet, &ignored)| !ignored && sheet.axis == axis)
-                    .map(|(sheet, _)| sheet.bounds)
-                    .chain(
-                        materials
-                            .objects
-                            .iter()
-                            .zip(&rules.ignored.objects)
-                            .filter(|&((_, _, material), &ignored)| {
-                                !ignored && materials.media[*material].pec
-                            })
-                            .map(|((_, bounds, _), _)| *bounds),
-                    );
-                for b in flat {
-                    let narrow = (0..3)
-                        .filter(|&a| a != axis)
-                        .map(|a| b[a + 3] - b[a])
-                        .fold(f64::INFINITY, f64::min);
-                    let thick = b[axis + 3] - b[axis];
-                    if !(narrow.is_finite() && narrow > 0.0 && thick < narrow / sheet_cells) {
-                        continue;
-                    }
-                    let size = narrow / sheet_cells;
-                    let reach = edge_cells.max(1.0) * size;
-                    targets.push(Target {
-                        start: (b[axis] - reach).max(start),
-                        end: (b[axis + 3] + reach).min(end),
-                        size,
-                    });
-                }
-            }
-            targets.extend(rules.targets(axis, (start, end)));
-            // Element, port and monitor path ends must lie on lines: a
-            // geometry breakpoint closer than the smallest cell gives way.
-            let mut required = edges.breakpoints(axis);
-            required.extend(
-                path_ends
-                    .iter()
-                    .filter_map(|point| [point.x, point.y, point.z][axis]),
-            );
-            breakpoints.extend(model.mask_planes.along(axis));
-            for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
-                if !ignored {
-                    breakpoints.push(sheet.bounds[axis]);
-                    breakpoints.push(sheet.bounds[axis + 3]);
-                }
-            }
-            for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
-                for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
-                    breakpoints.push(from[axis]);
-                    breakpoints.push(to[axis]);
-                }
-            }
-            // Where straight wires join wires along the axes, at a node.
-            breakpoints.extend(oblique::junctions(&materials).iter().map(|p| p[axis]));
-            // Dielectric slabs, whose faces may give way if they are thin.
-            let mut slabs = Vec::new();
-            for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
-                if rules.ignored.objects[index] {
-                    continue;
-                }
-                if !materials.media[*material].pec && is_slab(outline) {
-                    slabs.push((bounds[axis], bounds[axis + 3]));
-                } else {
-                    breakpoints.push(bounds[axis]);
-                    breakpoints.push(bounds[axis + 3]);
-                }
-                // A polygon's sides along the axes, too: past its bounds
-                // only they keep a strip's width or a notch's depth.
-                for leaf in shapes_within(outline) {
-                    breakpoints.extend(axis_sides(leaf, axis));
-                }
-                // A boolean's shapes' own faces, too, beveled or not.
-                let shapes = shapes_within(outline);
-                if shapes.len() > 1 {
-                    for leaf in shapes {
-                        let b = leaf.bounds();
-                        let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
-                        breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));
-                    }
-                }
-                if cells_per_radius > 0.0 {
-                    for leaf in shapes_within(outline) {
-                        let Some((radius, straight)) = curvature(leaf) else {
-                            continue;
-                        };
-                        // Along its axis a cylinder or a straight extrusion does not curve.
-                        if straight.is_some_and(|direction| direction[axis].abs() > 0.99) {
+        let ratio = subgrid_ratio(settings);
+        // What boxes must leave on the solver's grid: the parts' ends and
+        // the outputs' points.
+        let avoid: Vec<[f64; 3]> = edges
+            .elements
+            .list
+            .iter()
+            .flat_map(|element| std::iter::once(element.position).chain(element.end))
+            .chain(path_ends.iter().filter_map(|p| Some([p.x?, p.y?, p.z?])))
+            .chain(subgrid::output_points(model))
+            .collect();
+        // A box that cannot be coupled refuses its features to boxes, and
+        // the model is meshed again with them on its parent.
+        let mut refused = subgrid::cluster::Planned::default();
+        let mut left_out: Vec<String> = Vec::new();
+        let (mut space, outer, boxes, mut notes, center_frequency) = 'replan: loop {
+            // A thin cylinder whose cells come out finer than a wire allows,
+            // fine for something beside it, is meshed again as a solid. With
+            // subgridding, compact features whose cells would be finer than
+            // the grid's go to boxes, and the grid is meshed without them.
+            let (lines, tree) = loop {
+                let rules = MeshRules::new(&input.setup.setup.mesh_rules, &materials)?;
+                // Where metal ends along an axis: conductors', sheets' and wires'
+                // faces, which edge refinement surrounds.
+                let metal_faces = |axis: usize, ignored: &Ignored| {
+                    let mut faces = Vec::new();
+                    for (index, (outline, bounds, material)) in materials.objects.iter().enumerate()
+                    {
+                        if !materials.media[*material].pec || ignored.objects[index] {
                             continue;
                         }
-                        let b = leaf.bounds();
-                        let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
-                        if let (Some(low), Some(high)) = (along(&b.min), along(&b.max)) {
+                        faces.extend([bounds[axis], bounds[axis + 3]]);
+                        for leaf in shapes_within(outline) {
+                            let b = leaf.bounds();
+                            let along =
+                                |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                            faces.extend(along(&b.min).into_iter().chain(along(&b.max)));
+                        }
+                    }
+                    for (sheet, &ignored) in materials.resistive.iter().zip(&ignored.sheets) {
+                        if !ignored {
+                            faces.extend([sheet.bounds[axis], sheet.bounds[axis + 3]]);
+                        }
+                    }
+                    for (wire, &ignored) in materials.wires.iter().zip(&ignored.wires) {
+                        for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
+                            faces.extend([from[axis], to[axis]]);
+                        }
+                    }
+                    faces
+                };
+                // Lines that mirror where the model may: both faces alike, not
+                // periodic, symmetry not turned off, and the materials alike at
+                // points of the model's box and their images; the lines' own
+                // inputs are checked as they are made.
+                let mirror_axis = |axis: usize| {
+                    let faces = &model.domain.boundaries;
+                    let ends = [
+                        faces.x_min.zip(faces.x_max),
+                        faces.y_min.zip(faces.y_max),
+                        Some((faces.z_min, faces.z_max)),
+                    ][axis];
+                    if settings.choice("symmetry") != "auto"
+                        || !ends.is_some_and(|(low, high)| low == high && low != Boundary::Periodic)
+                    {
+                        return false;
+                    }
+                    let middle = (ranges[axis].0 + ranges[axis].1) / 2.0;
+                    let span = |a: usize| {
+                        let (start, end) = ranges[a];
+                        let low = model_box[a].max(start);
+                        let high = model_box[a + 3].min(end);
+                        if high > low {
+                            (low, high)
+                        } else {
+                            (start, end)
+                        }
+                    };
+                    const SAMPLES: usize = 17;
+                    // Offsets no structure lines up with.
+                    let at = |a: usize, k: usize| {
+                        let (low, high) = span(a);
+                        let fraction =
+                            ((k as f64 + 0.5) / SAMPLES as f64 + 0.0137 * (a + 1) as f64) % 1.0;
+                        low + fraction * (high - low)
+                    };
+                    (0..SAMPLES.pow(3)).all(|k| {
+                        let point = [k % SAMPLES, k / SAMPLES % SAMPLES, k / SAMPLES / SAMPLES]
+                            .iter()
+                            .enumerate()
+                            .map(|(a, &k)| at(a, k))
+                            .collect::<Vec<_>>();
+                        let point = [point[0], point[1], point[2]];
+                        let mut image = point;
+                        image[axis] = 2.0 * middle - point[axis];
+                        materials.at(point) == materials.at(image)
+                    })
+                };
+                let mesh_axis = |axis: usize,
+                                 (start, end): (f64, f64),
+                                 ignored: &Ignored,
+                                 extra: &[f64],
+                                 whole: bool| {
+                    let mut breakpoints = Vec::new();
+                    let (low, high) = (model_box[axis].max(start), model_box[axis + 3].min(end));
+                    let mut targets = if max_cell_far > 1.0 && high > low {
+                        // Coarser outside the model's box, as fine as the
+                        // background asks inside it.
+                        vec![
+                            Target {
+                                start,
+                                end,
+                                size: near * max_cell_far,
+                            },
+                            Target {
+                                start: low,
+                                end: high,
+                                size: near,
+                            },
+                        ]
+                    } else {
+                        vec![Target {
+                            start,
+                            end,
+                            size: near,
+                        }]
+                    };
+                    if edge_refinement > 0.0 && near.is_finite() {
+                        let step = near / edge_refinement;
+                        let reach = edge_cells * step;
+                        for face in metal_faces(axis, ignored) {
                             targets.push(Target {
-                                start: low.max(start),
-                                end: high.min(end),
-                                size: radius / cells_per_radius,
+                                start: (face - reach).max(start),
+                                end: (face + reach).min(end),
+                                size: step,
                             });
                         }
                     }
+                    // Along a flat conductor's normal, cells near it as fine as
+                    // its narrowest width asks: its fringing fields change over
+                    // that distance, and no other line need come near its plane.
+                    if sheet_cells > 0.0 {
+                        let flat = materials
+                            .resistive
+                            .iter()
+                            .zip(&ignored.sheets)
+                            .filter(|&(sheet, &ignored)| !ignored && sheet.axis == axis)
+                            .map(|(sheet, _)| sheet.bounds)
+                            .chain(
+                                materials
+                                    .objects
+                                    .iter()
+                                    .zip(&ignored.objects)
+                                    .filter(|&((_, _, material), &ignored)| {
+                                        !ignored && materials.media[*material].pec
+                                    })
+                                    .map(|((_, bounds, _), _)| *bounds),
+                            );
+                        for b in flat {
+                            let narrow = (0..3)
+                                .filter(|&a| a != axis)
+                                .map(|a| b[a + 3] - b[a])
+                                .fold(f64::INFINITY, f64::min);
+                            let thick = b[axis + 3] - b[axis];
+                            if !(narrow.is_finite() && narrow > 0.0 && thick < narrow / sheet_cells)
+                            {
+                                continue;
+                            }
+                            let size = narrow / sheet_cells;
+                            let reach = edge_cells.max(1.0) * size;
+                            targets.push(Target {
+                                start: (b[axis] - reach).max(start),
+                                end: (b[axis + 3] + reach).min(end),
+                                size,
+                            });
+                        }
+                    }
+                    targets.extend(rules.targets(axis, (start, end)));
+                    // Element, port and monitor path ends must lie on lines: a
+                    // geometry breakpoint closer than the smallest cell gives way.
+                    let mut required = edges.breakpoints(axis);
+                    required.extend(extra.iter().copied());
+                    required.extend(
+                        path_ends
+                            .iter()
+                            .filter_map(|point| [point.x, point.y, point.z][axis]),
+                    );
+                    breakpoints.extend(model.mask_planes.along(axis));
+                    for (sheet, &ignored) in materials.resistive.iter().zip(&ignored.sheets) {
+                        if !ignored {
+                            breakpoints.push(sheet.bounds[axis]);
+                            breakpoints.push(sheet.bounds[axis + 3]);
+                        }
+                    }
+                    for (wire, &ignored) in materials.wires.iter().zip(&ignored.wires) {
+                        for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
+                            breakpoints.push(from[axis]);
+                            breakpoints.push(to[axis]);
+                        }
+                    }
+                    // Where straight wires join wires along the axes, at a node.
+                    breakpoints.extend(oblique::junctions(&materials).iter().map(|p| p[axis]));
+                    // Dielectric slabs, whose faces may give way if they are thin.
+                    let mut slabs = Vec::new();
+                    for (index, (outline, bounds, material)) in materials.objects.iter().enumerate()
+                    {
+                        if ignored.objects[index] {
+                            continue;
+                        }
+                        if !materials.media[*material].pec && is_slab(outline) {
+                            slabs.push((bounds[axis], bounds[axis + 3]));
+                        } else {
+                            breakpoints.push(bounds[axis]);
+                            breakpoints.push(bounds[axis + 3]);
+                        }
+                        // A polygon's sides along the axes, too: past its bounds
+                        // only they keep a strip's width or a notch's depth.
+                        for leaf in shapes_within(outline) {
+                            breakpoints.extend(axis_sides(leaf, axis));
+                        }
+                        // A boolean's shapes' own faces, too, beveled or not.
+                        let shapes = shapes_within(outline);
+                        if shapes.len() > 1 {
+                            for leaf in shapes {
+                                let b = leaf.bounds();
+                                let along =
+                                    |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                                breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));
+                            }
+                        }
+                        if cells_per_radius > 0.0 {
+                            for leaf in shapes_within(outline) {
+                                let Some((radius, straight)) = curvature(leaf) else {
+                                    continue;
+                                };
+                                // Along its axis a cylinder or a straight extrusion does not curve.
+                                if straight.is_some_and(|direction| direction[axis].abs() > 0.99) {
+                                    continue;
+                                }
+                                let b = leaf.bounds();
+                                let along =
+                                    |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                                if let (Some(low), Some(high)) = (along(&b.min), along(&b.max)) {
+                                    targets.push(Target {
+                                        start: low.max(start),
+                                        end: high.min(end),
+                                        size: radius / cells_per_radius,
+                                    });
+                                }
+                            }
+                        }
+                        let medium = &materials.media[*material];
+                        if !medium.pec {
+                            targets.push(Target {
+                                start: bounds[axis].max(start),
+                                end: bounds[axis + 3].min(end),
+                                size: size_for(medium.max_index),
+                            });
+                        }
+                    }
+                    // A slab thinner than the cells around it gets no lines of its
+                    // own: the cells it crosses average it exactly.
+                    for (low, high) in slabs {
+                        let around = odezva_fdtd::grid::allowed(
+                            &targets,
+                            &line_settings,
+                            (low + high) / 2.0,
+                        );
+                        if high - low >= thin_layers * around {
+                            breakpoints.extend([low, high]);
+                        }
+                    }
+                    match input.mesh_lines.and_then(|kept| kept.axis(axis)) {
+                        _ if !whole => mesh_lines(
+                            (start, end),
+                            &breakpoints,
+                            &required,
+                            &targets,
+                            &line_settings,
+                        ),
+                        Some(kept) => {
+                            let lines = (start, end);
+                            fixed_mesh_lines(
+                                lines,
+                                kept,
+                                &breakpoints,
+                                &required,
+                                &targets,
+                                &line_settings,
+                            )
+                        }
+                        None if mirror_axis(axis)
+                            && !edges.cross(axis, (start + end) / 2.0, 1e-9 * (end - start))
+                            && odezva_fdtd::grid::mirrored(
+                                (start, end),
+                                &breakpoints,
+                                &required,
+                                &targets,
+                            ) =>
+                        {
+                            odezva_fdtd::grid::mirrored_mesh_lines(
+                                (start, end),
+                                &breakpoints,
+                                &required,
+                                &targets,
+                                &line_settings,
+                            )
+                        }
+                        None => mesh_lines(
+                            (start, end),
+                            &breakpoints,
+                            &required,
+                            &targets,
+                            &line_settings,
+                        ),
+                    }
+                };
+                let boundaries = &model.domain.boundaries;
+                let ends = [
+                    [boundaries.x_min, boundaries.x_max],
+                    [boundaries.y_min, boundaries.y_max],
+                    [Some(boundaries.z_min), Some(boundaries.z_max)],
+                ];
+                let pml = settings.integer("pml_cells").max(1) as usize;
+                let mut axes = Vec::with_capacity(3);
+                for (axis, [low, high]) in ends.into_iter().enumerate() {
+                    let (Some(low), Some(high)) = (low, high) else {
+                        return Err("a 3D domain needs a boundary on each of its six faces".into());
+                    };
+                    axes.push(Line::new(
+                        &mesh_axis(axis, ranges[axis], &rules.ignored, &[], true)?,
+                        [low, high].map(End::from),
+                        pml,
+                    ));
                 }
-                let medium = &materials.media[*material];
-                if !medium.pec {
-                    targets.push(Target {
-                        start: bounds[axis].max(start),
-                        end: bounds[axis + 3].min(end),
-                        size: size_for(medium.max_index),
+                let lines: [Line; 3] = axes.try_into().expect("three axes");
+                // The cells beside a wire's run on an axis across it, below
+                // and above it.
+                let beside = |b: usize, at: f64| -> Vec<f64> {
+                    let line = &lines[b];
+                    let Some(k) = (line.first..=line.last).min_by(|&p, &q| {
+                        (line.nodes[p] - at)
+                            .abs()
+                            .total_cmp(&(line.nodes[q] - at).abs())
+                    }) else {
+                        return Vec::new();
+                    };
+                    [k.checked_sub(1), Some(k)]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|cell| line.h.get(cell).copied())
+                        .collect()
+                };
+                // Too thick for its cells, or cells across it more than 3:1
+                // (past that the ring's weight drifts: Taniguchi, Baba, Nagaoka
+                // and Ametani, 2008).
+                let thick: Vec<usize> = thin
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| {
+                        let wire = &item.wire;
+                        wire.runs.iter().any(|&(a, from, _)| {
+                            let cells: Vec<f64> = (0..3)
+                                .filter(|&b| b != a)
+                                .flat_map(|b| beside(b, from[b]))
+                                .collect();
+                            let (least, most) = cells
+                                .iter()
+                                .fold((f64::INFINITY, 0.0_f64), |(l, m), &h| (l.min(h), m.max(h)));
+                            least < std::f64::consts::E * wire.radius || most > 3.0 * least
+                        })
+                    })
+                    .map(|(k, _)| k)
+                    .collect();
+                if thick.is_empty() {
+                    let inside: [(f64, f64); 3] = std::array::from_fn(|a| {
+                        let line = &lines[a];
+                        let two = |k: usize| line.nodes[k.min(line.nodes.len() - 1)];
+                        (two(line.first + 2), line.nodes[line.last.saturating_sub(2)])
                     });
+                    let planned = if boxes && ratio > 1 && input.mesh_lines.is_none() {
+                        subgrid::cluster::plan(
+                            &materials,
+                            &lines,
+                            near,
+                            ratio,
+                            settings.number("subgrid_margin").max(0.0),
+                            &avoid,
+                            inside,
+                            None,
+                            &refused,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    if planned.is_empty() {
+                        break (lines, None);
+                    }
+                    let mut ignored = rules.ignored.clone();
+                    for planned in &planned {
+                        for &k in &planned.objects {
+                            ignored.objects[k] = true;
+                        }
+                        for &k in &planned.sheets {
+                            ignored.sheets[k] = true;
+                        }
+                        for &k in &planned.wires {
+                            ignored.wires[k] = true;
+                        }
+                    }
+                    let mut grid = Vec::with_capacity(3);
+                    for (axis, [low, high]) in ends.into_iter().enumerate() {
+                        let (Some(low), Some(high)) = (low, high) else {
+                            unreachable!("checked above");
+                        };
+                        let faces: Vec<f64> = planned
+                            .iter()
+                            .flat_map(|planned| [planned.span[axis].0, planned.span[axis].1])
+                            .collect();
+                        grid.push(Line::new(
+                            &mesh_axis(axis, ranges[axis], &ignored, &faces, true)?,
+                            [low, high].map(End::from),
+                            pml,
+                        ));
+                    }
+                    let grid: [Line; 3] = grid.try_into().expect("three axes");
+                    let margin = settings.number("subgrid_margin").max(0.0);
+                    let mut boxes = Vec::with_capacity(planned.len());
+                    for planned in planned {
+                        boxes.push(mesh_box(
+                            planned,
+                            &grid,
+                            &mesh_axis,
+                            &rules.ignored,
+                            &materials,
+                            (near, ratio, margin),
+                            &avoid,
+                            &refused,
+                            1,
+                        )?);
+                    }
+                    break (lines, Some((grid, boxes)));
                 }
-            }
-            // A slab thinner than the cells around it gets no lines of its
-            // own: the cells it crosses average it exactly.
-            for (low, high) in slabs {
-                let around =
-                    odezva_fdtd::grid::allowed(&targets, &line_settings, (low + high) / 2.0);
-                if high - low >= thin_layers * around {
-                    breakpoints.extend([low, high]);
-                }
-            }
-            match input.mesh_lines.and_then(|kept| kept.axis(axis)) {
-                Some(kept) => {
-                    let lines = (start, end);
-                    fixed_mesh_lines(
-                        lines,
-                        kept,
-                        &breakpoints,
-                        &required,
-                        &targets,
-                        &line_settings,
-                    )
-                }
-                None if mirror_axis(axis)
-                    && !edges.cross(axis, (start + end) / 2.0, 1e-9 * (end - start))
-                    && odezva_fdtd::grid::mirrored(
-                        (start, end),
-                        &breakpoints,
-                        &required,
-                        &targets,
-                    ) =>
-                {
-                    odezva_fdtd::grid::mirrored_mesh_lines(
-                        (start, end),
-                        &breakpoints,
-                        &required,
-                        &targets,
-                        &line_settings,
-                    )
-                }
-                None => mesh_lines(
-                    (start, end),
-                    &breakpoints,
-                    &required,
-                    &targets,
-                    &line_settings,
-                ),
-            }
-        };
-        let boundaries = &model.domain.boundaries;
-        let ends = [
-            [boundaries.x_min, boundaries.x_max],
-            [boundaries.y_min, boundaries.y_max],
-            [Some(boundaries.z_min), Some(boundaries.z_max)],
-        ];
-        let pml = settings.integer("pml_cells").max(1) as usize;
-        let mut axes = Vec::with_capacity(3);
-        for (axis, [low, high]) in ends.into_iter().enumerate() {
-            let (Some(low), Some(high)) = (low, high) else {
-                return Err("a 3D domain needs a boundary on each of its six faces".into());
+                materials.thicken(&mut thin, &thick);
             };
-            axes.push(Line::new(&lines(axis)?, [low, high].map(End::from), pml));
-        }
-        let lines: [Line; 3] = axes.try_into().expect("three axes");
-        let ratio = settings.integer("subgrid_ratio").max(0) as usize;
-        let local = (ratio > 1
-            && settings.has("subgrid_steps")
-            && settings.choice("subgrid_steps") == "local")
-            .then_some(ratio);
-        let mut notes = Vec::new();
-        let boxed = if ratio > 1 {
-            subgrid::refuse(model, &materials)?;
-            let reach = subgrid::reach(model, &materials, &edges, &path_ends);
-            let margin = settings.number("subgrid_margin").max(0.0) * near;
-            match subgrid::boxed(
-                &lines,
-                reach,
-                margin,
-                local.map_or(0, |ratio| ratio + 3),
-                (near, near * max_cell_far),
-                ratio,
-                &line_settings,
-            ) {
-                Ok(boxed) => Some(boxed),
-                Err(why) => {
-                    notes.push(format!("not subgridded: {why}"));
+            let local = (ratio > 1
+                && settings.has("subgrid_steps")
+                && settings.choice("subgrid_steps") == "local")
+                .then_some(ratio);
+            let mut notes = Vec::new();
+            if let Some(first) = thin.first().map(|item| &item.wire.name) {
+                notes.push(match thin.len() {
+                1 => format!(
+                    "'{first}' runs as a thin wire, its radius small against the cells around it"
+                ),
+                n => format!(
+                    "{n} metal cylinders, '{first}' among them, run as thin wires, their radii \
+                     small against the cells around them"
+                ),
+            });
+            }
+            let center_frequency = if end > start {
+                (start + end) / 2.0
+            } else {
+                max_frequency / 2.0
+            };
+            let full_lines = lines;
+            let mut planned = tree;
+            let notes_before = notes.len();
+            // With boxes the grid is meshed without their features; boxes that
+            // do not couple leave them to the fully fine grid.
+            let (space, outer, boxes) = loop {
+                let lines = match &planned {
+                    Some((grid, _)) => grid.clone(),
+                    None => full_lines.clone(),
+                };
+                let boxed = if ratio > 1 {
+                    // What the coarse grid does not carry leaves the model on
+                    // the full mesh, with a note, as any other reason does.
+                    let carried = subgrid::refuse(model, &materials);
+                    let mut reach = subgrid::reach(model, &materials, &edges, &path_ends);
+                    // The boxes keep two of the fine box's cells from its faces.
+                    for tree in planned.iter().flat_map(|(_, boxes)| boxes) {
+                        for (a, (low, high)) in tree.planned.span.iter().enumerate() {
+                            reach[a].0 = reach[a].0.min(low - 2.0 * near);
+                            reach[a].1 = reach[a].1.max(high + 2.0 * near);
+                        }
+                    }
+                    let margin = settings.number("subgrid_margin").max(0.0) * near;
+                    // Dielectrics may lie outside the box: the coarse cells near
+                    // the model as fine as the densest asks.
+                    let around = &materials.media[materials.background];
+                    let index = materials
+                        .objects
+                        .iter()
+                        .map(|(_, _, material)| &materials.media[*material])
+                        .filter(|medium| !medium.pec)
+                        .map(|medium| (medium.eps * medium.mu / (around.eps * around.mu)).sqrt())
+                        .fold(1.0, f64::max);
+                    match carried
+                        .and_then(|()| {
+                            subgrid::boxed(
+                                &lines,
+                                reach,
+                                margin,
+                                box_cells(settings, model, ratio),
+                                (near / index, near * max_cell_far),
+                                ratio,
+                                &line_settings,
+                            )
+                        })
+                        .and_then(|boxed| {
+                            // Subgridding pays only where it saves points: the
+                            // coupling and the coarse grid cost steps too.
+                            let points = |lines: &[Line; 3]| -> usize {
+                                lines.iter().map(|line| line.nodes.len()).product()
+                            };
+                            let (full, sub) =
+                                (points(&lines), points(&boxed.fine) + points(&boxed.coarse));
+                            if settings.choice("subgrid") == "on"
+                                || (sub as f64) < SUBGRID_SAVES * full as f64
+                            {
+                                Ok(boxed)
+                            } else {
+                                Err(format!(
+                                    "a fine box and coarse grid of {sub} points would save too \
+                                 little against the full mesh's {full}"
+                                ))
+                            }
+                        }) {
+                        Ok(boxed) => Some(boxed),
+                        Err(why) => {
+                            notes.push(format!("not subgridded: {why}"));
+                            None
+                        }
+                    }
+                } else {
                     None
+                };
+                let (lines, coarse_lines) = match boxed {
+                    Some(boxed) => (boxed.fine, Some((boxed.coarse, boxed.origin, boxed.extent))),
+                    None => (lines, None),
+                };
+                let threads = match settings.integer("threads") {
+                    0 => None,
+                    n => Some(n.max(1) as usize),
+                };
+                let space_settings = SpaceSettings {
+                    subpixel: settings.integer("subpixel").max(1) as usize,
+                    threads,
+                    pml_shift_frequency: if start > 0.0 {
+                        start / 10.0
+                    } else {
+                        max_frequency / 1000.0
+                    },
+                    max_frequency,
+                    center_frequency,
+                    lossy: input
+                        .model
+                        .outputs
+                        .iter()
+                        .any(|output| matches!(output.kind, OutputKind::EnergyBalance {})),
+                    // A Bloch-periodic run's fields that are evanescent along
+                    // the normal grow in a CPML alone.
+                    pml_loss: if crosses_periodic_faces(model) {
+                        PML_LOSS
+                    } else {
+                        0.0
+                    },
+                    joints: edges
+                        .elements
+                        .list
+                        .iter()
+                        .flat_map(|element| std::iter::once(element.position).chain(element.end))
+                        .collect(),
+                    devices: edges
+                        .elements
+                        .list
+                        .iter()
+                        .filter_map(|element| Some((element.position, element.end?)))
+                        .collect(),
+                };
+                let built = match &planned {
+                    Some((_, boxes)) => subgrid::grids(
+                        input,
+                        lines,
+                        boxes.clone(),
+                        &mut materials,
+                        &space_settings,
+                        (COURANT, local.is_some()),
+                    ),
+                    None => Space::new(input, lines, &materials, &space_settings, COURANT)
+                        .map(|space| (space, Vec::new()))
+                        .map_err(subgrid::Refusal::from),
+                };
+                let (mut space, boxes) = match built {
+                    Err(refusal) if planned.is_some() => match refusal.planned {
+                        Some(left) => {
+                            left_out.push(format!("left on its parent grid: {}", refusal.why));
+                            refused.objects.extend(left.objects);
+                            refused.sheets.extend(left.sheets);
+                            refused.wires.extend(left.wires);
+                            continue 'replan;
+                        }
+                        None => {
+                            notes.truncate(notes_before);
+                            notes.push(format!("no boxes: {}", refusal.why));
+                            planned = None;
+                            continue;
+                        }
+                    },
+                    built => built.map_err(|refusal| refusal.why)?,
+                };
+                if !boxes.is_empty() {
+                    let count: usize = boxes.iter().map(subgrid::boxes::Child::count).sum();
+                    let depth = boxes
+                        .iter()
+                        .map(subgrid::boxes::Child::depth)
+                        .max()
+                        .unwrap_or(1);
+                    let note = format!(
+                        "boxed: {count} box{}{} of {} points in a grid of {}{}",
+                        if count == 1 { "" } else { "es" },
+                        if depth > 1 {
+                            format!(" in {depth} levels")
+                        } else {
+                            String::new()
+                        },
+                        boxes
+                            .iter()
+                            .map(subgrid::boxes::Child::points)
+                            .sum::<usize>(),
+                        space.points(),
+                        {
+                            let mut most: Vec<usize> = Vec::new();
+                            for child in &boxes {
+                                for (k, n) in child.steps().into_iter().enumerate() {
+                                    match most.get_mut(k) {
+                                        Some(m) => *m = (*m).max(n),
+                                        None => most.push(n),
+                                    }
+                                }
+                            }
+                            if most.iter().all(|&n| n == 1) {
+                                String::new()
+                            } else {
+                                format!(
+                                    ", up to {} steps per parent step",
+                                    most.iter()
+                                        .map(usize::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(", then ")
+                                )
+                            }
+                        }
+                    );
+                    tracing::info!("{note}");
+                    notes.push(note);
                 }
-            }
-        } else {
-            None
-        };
-        let (lines, coarse_lines) = match boxed {
-            Some(boxed) => (boxed.fine, Some((boxed.coarse, boxed.origin, boxed.extent))),
-            None => (lines, None),
-        };
-        let threads = match settings.integer("threads") {
-            0 => None,
-            n => Some(n.max(1) as usize),
-        };
-        let center_frequency = if end > start {
-            (start + end) / 2.0
-        } else {
-            max_frequency / 2.0
-        };
-        let space_settings = SpaceSettings {
-            subpixel: settings.integer("subpixel").max(1) as usize,
-            threads,
-            pml_shift_frequency: if start > 0.0 {
-                start / 10.0
-            } else {
-                max_frequency / 1000.0
-            },
-            max_frequency,
-            center_frequency,
-            lossy: input
-                .model
-                .outputs
-                .iter()
-                .any(|output| matches!(output.kind, OutputKind::EnergyBalance {})),
-            // A Bloch-periodic run's fields that are evanescent along
-            // the normal grow in a CPML alone.
-            pml_loss: if crosses_periodic_faces(model) {
-                PML_LOSS
-            } else {
-                0.0
-            },
-            joints: edges
-                .elements
-                .list
-                .iter()
-                .flat_map(|element| std::iter::once(element.position).chain(element.end))
-                .collect(),
-            devices: edges
-                .elements
-                .list
-                .iter()
-                .filter_map(|element| Some((element.position, element.end?)))
-                .collect(),
-        };
-        let mut space = Space::new(input, lines, &materials, &space_settings, COURANT)?;
-        let outer = match coarse_lines {
-            Some((coarse, origin, extent)) => {
-                let (outer, local_note) = subgrid::outer(
-                    input,
-                    &space,
-                    coarse,
-                    (origin, extent),
-                    &mut materials,
-                    &space_settings,
-                    (local, COURANT),
-                )?;
-                let note = format!(
-                    "subgridded: a fine box of {} points in a coarse grid of {}",
-                    space.points(),
-                    outer.points()
-                );
-                tracing::info!("{note}; {}", outer.describe());
-                notes.push(note);
-                if let Some(local_note) = local_note {
-                    tracing::info!("{local_note}");
-                    notes.push(local_note);
-                }
-                Some(outer)
-            }
-            None => None,
+                space.boxed = coarse_lines.is_some();
+                let outer = match coarse_lines {
+                    Some((coarse, origin, extent)) => {
+                        let (outer, local_note) = subgrid::outer(
+                            input,
+                            &space,
+                            coarse,
+                            (origin, extent),
+                            &mut materials,
+                            &space_settings,
+                            (local, COURANT),
+                        )?;
+                        let note = format!(
+                            "subgridded: a fine box of {} points in a coarse grid of {}",
+                            space.points(),
+                            outer.points()
+                        );
+                        tracing::info!("{note}; {}", outer.describe());
+                        notes.push(note);
+                        if let Some(local_note) = local_note {
+                            tracing::info!("{local_note}");
+                            notes.push(local_note);
+                        }
+                        Some(outer)
+                    }
+                    None => None,
+                };
+                break (space, outer, boxes);
+            };
+            notes.splice(0..0, left_out.iter().cloned());
+            break 'replan (space, outer, boxes, notes, center_frequency);
         };
         edges.attach(&mut space, &materials)?;
         let frame = Frame::new(&space);
@@ -1808,7 +2335,11 @@ impl<'a> Problem<'a> {
                 mode_frequency / 1e9
             ));
         }
-        let planes = if ports && settings.choice("symmetry") == "auto" && outer.is_none() {
+        let planes = if ports
+            && settings.choice("symmetry") == "auto"
+            && outer.is_none()
+            && boxes.is_empty()
+        {
             let (planes, why) = symmetry::planes(&space, &edges);
             notes.extend(why);
             planes
@@ -1844,6 +2375,7 @@ impl<'a> Problem<'a> {
             edges,
             port_settings: (mode_frequency, samples, (start, end)),
             outer,
+            boxes,
             planes,
             notes,
         })
@@ -1891,17 +2423,89 @@ impl<'a> Problem<'a> {
                     &[&format!("cell_{name}")],
                 );
         }
-        diagnostic.array(
+        diagnostic = diagnostic.array(
             "cell_materials",
             Array::real("", self.cell_materials()),
             &[],
-        )
+        );
+        // With subgridding, the coarse grid around this one: its lines and
+        // the extent its PMLs sit outside of.
+        if let Some(outer) = &self.outer {
+            let lines = &outer.space.lines;
+            diagnostic = diagnostic.number(
+                "coarse_cells",
+                lines.iter().map(|line| line.h.len()).product::<usize>() as f64,
+                "",
+            );
+            for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+                let line = &lines[axis];
+                diagnostic = diagnostic
+                    .number(
+                        &format!("coarse_extent_{name}_start"),
+                        line.nodes[line.first],
+                        "m",
+                    )
+                    .number(
+                        &format!("coarse_extent_{name}_end"),
+                        line.nodes[line.last],
+                        "m",
+                    )
+                    .array(
+                        &format!("coarse_{name}"),
+                        Array::real("m", line.nodes.clone()),
+                        &[],
+                    );
+            }
+        }
+        // The boxes inside this grid, parents before their boxes: per box
+        // its level (1 inside this grid) and its line counts along x, y and
+        // z; its lines, and its cells' materials as in `cell_materials`,
+        // one box after another.
+        let mut levels = Vec::new();
+        let mut lines: [Vec<f64>; 3] = Default::default();
+        let mut cells = Vec::new();
+        let mut stack: Vec<(&subgrid::boxes::Child, usize)> =
+            self.boxes.iter().rev().map(|child| (child, 1)).collect();
+        while let Some((child, level)) = stack.pop() {
+            levels.push(level as f64);
+            for (axis, line) in child.space.lines.iter().enumerate() {
+                levels.push(line.nodes.len() as f64);
+                lines[axis].extend(&line.nodes);
+            }
+            cells.extend(self.cell_materials_on(&child.space.lines));
+            stack.extend(child.children.iter().rev().map(|c| (c, level + 1)));
+        }
+        if !levels.is_empty() {
+            diagnostic = diagnostic
+                .number(
+                    "box_points",
+                    self.boxes
+                        .iter()
+                        .map(subgrid::boxes::Child::points)
+                        .sum::<usize>() as f64,
+                    "",
+                )
+                .array("boxes", Array::real("", levels), &[])
+                .array("box_materials", Array::real("", cells), &[]);
+            for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+                diagnostic = diagnostic.array(
+                    &format!("box_{name}"),
+                    Array::real("m", std::mem::take(&mut lines[axis])),
+                    &[],
+                );
+            }
+        }
+        diagnostic
     }
 
     /// The material of each cell, at its center, by id: runs of cells,
     /// x fastest, then y, then z, as pairs of id and count.
     fn cell_materials(&self) -> Vec<f64> {
-        let lines = &self.space.lines;
+        self.cell_materials_on(&self.space.lines)
+    }
+
+    /// As `cell_materials`, on the cells of `lines`.
+    fn cell_materials_on(&self, lines: &[Line; 3]) -> Vec<f64> {
         let materials = &self.materials;
         let ids = self.material_ids();
         let [cx, cy, cz] = [0, 1, 2].map(|a| lines[a].h.len());
@@ -2363,7 +2967,11 @@ impl<'a> Problem<'a> {
             if along.abs() <= 1e-9 {
                 continue;
             }
-            let line = &self.space.lines[axis];
+            // The domain's faces: with subgridding, the coarse grid's.
+            let line = &self
+                .outer
+                .as_ref()
+                .map_or(&self.space.lines, |outer| &outer.space.lines)[axis];
             // Across periodic faces the run is Bloch-periodic.
             if line.periodic() {
                 continue;
@@ -2578,10 +3186,16 @@ impl<'a> Problem<'a> {
             let line = &lines[axis];
             (line.nodes[line.last] - line.nodes[line.first]) / (line.last - line.first) as f64
         });
+        // The extent's corners, the coarse grid's around a fine box, so that
+        // a wave's timing does not hang on the box.
+        let extent = self
+            .outer
+            .as_ref()
+            .map_or(lines, |outer| &outer.space.lines);
         let corners: Vec<[f64; 3]> = (0..8)
             .map(|corner| {
                 std::array::from_fn(|axis| {
-                    let line = &lines[axis];
+                    let line = &extent[axis];
                     if corner >> axis & 1 == 0 {
                         line.nodes[line.first]
                     } else {
@@ -2926,6 +3540,24 @@ impl<'a> Problem<'a> {
                 precision,
             )),
             _ => None,
+        };
+        if !self.boxes.is_empty() && opened.is_some() {
+            return Err(failed("boxes step on the CPU only yet".into()));
+        }
+        let mut box_runs = self
+            .boxes
+            .iter()
+            .map(|child| {
+                child.run(&mut |space: &Space| General::new(input, space, &self.materials))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(failed)?;
+        let box_energy = |runs: &[subgrid::boxes::ChildRun]| -> f64 {
+            self.boxes
+                .iter()
+                .zip(runs)
+                .map(|(child, run)| child.energy(run))
+                .sum()
         };
         let outer_energy = |run: &Option<subgrid::coupling::OuterRun>| match (&self.outer, run) {
             (Some(outer), Some(run)) => outer.energy(run),
@@ -3500,6 +4132,12 @@ impl<'a> Problem<'a> {
                     if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
                         outer.step_h(run, fields).map_err(failed)?;
                     }
+                    // Boxes take no mirror parts: they step with the first.
+                    if base {
+                        for (child, run) in self.boxes.iter().zip(&mut box_runs) {
+                            child.step_h(run, fields).map_err(failed)?;
+                        }
+                    }
                     if base && let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
                         part.general
                             .half_step(space, &self.materials, time - dt / 2.0)
@@ -3541,6 +4179,11 @@ impl<'a> Problem<'a> {
                     if let Some(edges) = edges.as_mut() {
                         edges.keep(fields);
                     }
+                    if base {
+                        for (child, run) in self.boxes.iter().zip(&mut box_runs) {
+                            child.before_e(run, fields);
+                        }
+                    }
                     fields
                         .update_e(space, general, |fields| {
                             corrections.1.apply(fields, &incident);
@@ -3557,6 +4200,11 @@ impl<'a> Problem<'a> {
                         .map_err(failed)?;
                     if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
                         outer.step_e(run, space, fields, n).map_err(failed)?;
+                    }
+                    if base {
+                        for (child, run) in self.boxes.iter().zip(&mut box_runs) {
+                            child.step_e(run, fields).map_err(failed)?;
+                        }
                     }
                     if base && let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
                         part.general
@@ -3608,7 +4256,7 @@ impl<'a> Problem<'a> {
                 );
             }
             if n % ENERGY_INTERVAL == 0 || n + 1 == steps {
-                let energy = energy_now(&parts, n, &outer_run, &imaginary);
+                let energy = energy_now(&parts, n, &outer_run, &imaginary) + box_energy(&box_runs);
                 if !energy.is_finite() {
                     return Err(failed(format!(
                         "{run_name}: the fields diverged at t = {:.4} {time_symbol}",
@@ -3635,7 +4283,7 @@ impl<'a> Problem<'a> {
                 } else if runs.iter_mut().all(|run| run.settled(signal_end, level)) {
                     extrapolated = true;
                     // The energy where it stopped, for the balance.
-                    last_energy = energy_now(&parts, n, &outer_run, &None);
+                    last_energy = energy_now(&parts, n, &outer_run, &None) + box_energy(&box_runs);
                     break;
                 } else {
                     next_check = n + 1 + check_every.max(since / 4).max(affordable);
