@@ -50,6 +50,16 @@ fn project_in(length: &str, start: &str, end: &str) -> Project {
         Interval::new(start.into(), end.into()),
     )
     .unwrap();
+    // Tests set the padding they rely on.
+    project
+        .update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::One,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
     project
         .create_object(ObjectInput::new(
             "space",

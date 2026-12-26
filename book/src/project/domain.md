@@ -64,10 +64,11 @@ padding has a value. A project without enabled objects has no extent: an
 The GUI's Domain section shows it as a table: per axis the domain's
 minimum, maximum and size, and the geometry's span inside it.
 
-Padding is a constant length, not negative; new projects have none. The
-padding is filled with the background material (Vacuum unless changed).
+Padding is a constant length, not negative. The padding is filled with
+the background material (Vacuum unless changed).
 
-A face's padding may be `auto` instead: an eighth of the wavelength in
+A face's padding may be `auto` instead, as every face of a new project's
+domain starts, its boundary open: an eighth of the wavelength in
 vacuum at the middle of the frequencies of interest, as CST's *open (add
 space)* boundary adds. It follows the band as the band changes; 1–10 GHz
 pads by 6.81 mm. The domain shows `auto` as the face's expression and the

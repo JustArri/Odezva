@@ -5316,13 +5316,21 @@ mod tests {
     }
 
     fn project() -> Project {
-        Project::new(
+        let mut project = Project::new(
             "test".into(),
             Dimension::One,
             Units::default(),
             Interval::new("1".into(), "2".into()),
         )
-        .unwrap()
+        .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces::all(Dimension::One, "0".to_owned())),
+                ..Default::default()
+            })
+            .unwrap();
+        project
     }
 
     /// Whether two JSON values match, numbers to a relative 1e-9.
@@ -6222,8 +6230,13 @@ mod tests {
 
         let mut flat = saved.clone();
         flat["geometry"]["0"]["shape"]["min"]["x"] = 7.into();
+        let name = saved["geometry"]["0"]["name"].as_str().unwrap().to_owned();
+        let error = load(flat);
         assert!(
-            load(flat).contains("object 'object 1': min gives x, which 1D projects do not have")
+            error.contains(&format!(
+                "object '{name}': min gives x, which 1D projects do not have"
+            )),
+            "{error}"
         );
     }
 
@@ -6935,12 +6948,21 @@ mod tests {
 
     #[test]
     fn domain_defaults_edits_and_extent() {
-        let mut project = project();
-        let domain = project.domain();
+        let fresh = Project::new(
+            "test".into(),
+            Dimension::One,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let domain = fresh.domain();
         assert_eq!(domain.dimension, Dimension::One);
         assert_eq!(domain.background, VACUUM);
         assert_eq!(domain.boundaries, Faces::both(Boundary::Open));
-        assert_eq!(domain.padding.z_min.expression, "0");
+        assert_eq!(domain.padding.z_min.expression, "auto");
+        assert_eq!(domain.padding.z_max.expression, "auto");
+
+        let mut project = project();
 
         let model = project.update_model();
         assert_eq!(
@@ -8826,6 +8848,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let vacuum = project.materials()[0].id;
         let point = |x: &str, y: &str, z: &str| Point {
             anchor: None,
@@ -8910,6 +8942,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let vacuum = project.materials()[0].id;
         project
             .create_object(ObjectInput::new(
@@ -8980,6 +9025,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let vacuum = project.materials()[0].id;
         project
             .create_object(ObjectInput::new(
@@ -9119,6 +9174,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let vacuum = project.materials()[0].id;
         project
             .create_object(ObjectInput::new(
@@ -9173,13 +9238,21 @@ mod tests {
     }
 
     fn project_2d() -> Project {
-        Project::new(
+        let mut project = Project::new(
             "flat".into(),
             Dimension::Two,
             Units::default(),
             Interval::new("1".into(), "2".into()),
         )
-        .unwrap()
+        .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces::all(Dimension::Two, "0".to_owned())),
+                ..Default::default()
+            })
+            .unwrap();
+        project
     }
 
     fn issue_codes(project: &mut Project) -> Vec<(IssueTarget, IssueCode)> {
@@ -9313,6 +9386,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let p =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         let square = |size: &str| Shape::Box {
@@ -9457,6 +9543,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let p =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         project
@@ -9595,6 +9694,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let p =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         let cuboid = |name: &str, min: Point<String>, max: Point<String>| {
@@ -9881,6 +9993,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let p =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         let moved = |z: &str| Transform {
@@ -10062,6 +10187,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let flat = |x: &str, y: &str| Point::new(Some(x.into()), Some(y.into()), None);
         let sheet = |name: &str, at: &str, profile: Shape<String>| {
             NodeInput::new(
@@ -10257,6 +10395,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let v = |x: &str, y: &str, z: &str| {
             Vertex::from(Point::new(Some(x.into()), Some(y.into()), Some(z.into())))
         };
@@ -10348,6 +10499,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let p =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         let block = |name: &str, max: &str| {
@@ -10469,6 +10630,19 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let p =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         let boxed = |name: &str, min: Point<String>, max: Point<String>| {
@@ -10650,6 +10824,19 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let board = project
             .import_board(BoardImport {
                 name: "pcb".into(),
@@ -10848,6 +11035,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let imported = project
             .import_board(BoardImport {
                 name: "pcb".into(),
@@ -11002,6 +11199,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let node =
             |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
         // A grounded coplanar line along x at y = 5, 1 mm wide, its ground
@@ -11177,6 +11384,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let node =
             |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
         let rectangle = |x: f64, y: f64| {
@@ -11472,6 +11689,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         project
             .import_board(BoardImport {
                 name: "board".into(),
@@ -11686,6 +11913,16 @@ mod tests {
             Interval::new("1".into(), "6".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let node =
             |value: serde_json::Value| -> NodeInput { serde_json::from_value(value).unwrap() };
         let board = project
@@ -11865,6 +12102,16 @@ mod tests {
             Interval::new("1".into(), "6".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let input: NodeInput = serde_json::from_value(serde_json::json!({
             "name": "b", "kind": "board", "source": "x.kicad_pcb", "clearance": "0.2"
         }))
@@ -11933,6 +12180,16 @@ mod tests {
             Interval::new("1".into(), "6".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        imported
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         imported
             .import_board(BoardImport {
                 name: "board".into(),
@@ -12177,6 +12434,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let imported = project
             .import_board(BoardImport {
                 name: "pcb".into(),
@@ -12357,6 +12624,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let board = project
             .import_board(BoardImport {
                 name: "pcb".into(),
@@ -12505,6 +12782,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let choice = |parts| crate::data::board::BoardParameters {
             parts,
             ..Default::default()
@@ -12676,6 +12963,16 @@ mod tests {
             Interval::new("1".into(), "3".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let p =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         project
@@ -13913,6 +14210,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         let wire = |straight: bool, points: serde_json::Value| -> NodeInput {
             NodeInput::new(
                 "helix",
@@ -13980,6 +14290,19 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+
+        // Tests set the padding they rely on.
+
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+
+                ..Default::default()
+            })
+            .unwrap();
         project
             .create_parameter("top".into(), String::new(), "4".into())
             .unwrap();
@@ -14500,6 +14823,15 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        line.update_domain(crate::data::domain::DomainPatch {
+            padding: Some(crate::data::domain::Faces::all(
+                crate::data::domain::Dimension::One,
+                "0".to_owned(),
+            )),
+            ..Default::default()
+        })
+        .unwrap();
         let id = line.create_output(far_field("5")).unwrap();
         assert_eq!(
             issues(&mut line, id),
@@ -14512,6 +14844,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        plane
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Two,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let fine = plane.create_output(far_field("90")).unwrap();
         let coarse = plane.create_output(far_field("120")).unwrap();
         assert_eq!(issues(&mut plane, fine), []);
@@ -14530,6 +14872,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let vacuum = project.materials()[0].id;
         let at = |x: &str, y: &str, z: &str| Point {
             anchor: None,
@@ -15113,6 +15465,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Two,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         project
             .create_object(ObjectInput::new(
                 "space",
@@ -15530,6 +15892,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let xyz =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         let cuboid = |name: &str, min: Point<String>, max: Point<String>| {
@@ -15656,6 +16028,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::Three,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let xyz =
             |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
         let cuboid = |name: &str, min: Point<String>, max: Point<String>| {
