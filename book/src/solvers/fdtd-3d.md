@@ -139,8 +139,9 @@ Boxes add `box_points` and `boxes`, per box its level (1 in the fine
 box, 2 in a box) and its line counts along x, y and z, parents before
 their boxes; `box_<axis>` holds their lines and `box_materials` their
 cells' materials as `cell_materials` does, one box after another. The
-mesh shows boxes as a run on the CPU builds them; on the GPU a run keeps
-the fully fine mesh. The GUI's mesh plane steps through every grid's
+mesh shows boxes as a run of `fdtd_3d` builds them; a `fdtd_3d_gpu`
+setup's mesh has none, as its runs do: the coarse grid and the fine box
+only. The GUI's mesh plane steps through every grid's
 lines: the coarse grid fainter, each box's lines and section over its
 parent's.
 
