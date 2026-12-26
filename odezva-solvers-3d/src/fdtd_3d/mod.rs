@@ -437,9 +437,10 @@ impl Mesher for Rectilinear3d {
     }
 
     fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
-        // The mesh needs no port modes; it shows boxes as a run on the CPU
-        // builds them.
-        let problem = Problem::new(input, false, true).map_err(SolverError::Failed)?;
+        // The mesh needs no port modes; it shows boxes where the setup's
+        // solver builds them, on the CPU.
+        let boxes = input.setup.setup.solver != Fdtd3dGpu.info().id;
+        let problem = Problem::new(input, false, boxes).map_err(SolverError::Failed)?;
         let mut diagnostic = problem.mesh_diagnostic();
         let mut mesh = GridMesh::new(
             &problem.space,

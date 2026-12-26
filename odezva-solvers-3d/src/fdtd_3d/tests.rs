@@ -7939,6 +7939,23 @@ fn the_mesh_shows_the_coarse_grid_and_the_boxes_in_boxes() {
         outer.0 <= inner.0 && inner.1 <= outer.1,
         "{outer:?} {inner:?}"
     );
+    // The GPU solver builds no boxes, so its setup's mesh shows none: the
+    // coarse grid and the fine box only.
+    let setup = project
+        .create_setup(SetupInput {
+            name: "gpu".into(),
+            setup: full_mesh("fdtd_3d_gpu")
+                .with("cells_per_wavelength", "20")
+                .subgrid("3")
+                .with("subgrid_margin", "2")
+                .with("cells_per_radius", "4"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let mesh =
+        crate::jobs::solver::mesh_job(&spec, &Fdtd3dGpu.info(), &super::Rectilinear3d).unwrap();
+    assert!(mesh.arrays.contains_key("coarse_x"));
+    assert!(!mesh.arrays.contains_key("boxes"));
 }
 
 #[test]
