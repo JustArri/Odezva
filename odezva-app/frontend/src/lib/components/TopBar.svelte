@@ -4,6 +4,8 @@
     import gear from '@iconify-icons/lucide/settings';
     import cpu from '@iconify-icons/lucide/cpu';
     import x from '@iconify-icons/lucide/x';
+    import chevronLeft from '@iconify-icons/lucide/chevron-left';
+    import chevronRight from '@iconify-icons/lucide/chevron-right';
     import { closeProject } from '$lib/closeProject';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
@@ -12,6 +14,45 @@
     import ConnectionIndicator from './ConnectionIndicator.svelte';
 
     const current = $derived(page.params.id);
+
+    // The tabs scroll with no scrollbar, which would push them up; fades
+    // at the ends show that more lie beyond.
+    let tabs = $state<HTMLElement>();
+    let canScrollLeft = $state(false);
+    let canScrollRight = $state(false);
+    function updateScrollHints() {
+        if (!tabs) return;
+        canScrollLeft = tabs.scrollLeft > 1;
+        canScrollRight = tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1;
+    }
+    $effect(() => {
+        if (!tabs) return;
+        const observer = new ResizeObserver(updateScrollHints);
+        observer.observe(tabs);
+        for (const child of tabs.children) observer.observe(child);
+        updateScrollHints();
+        return () => observer.disconnect();
+    });
+    // A tab opened or closed changes the width; the current one is kept
+    // in view.
+    $effect(() => {
+        void openProjects().map((project) => [project.id, project.name, project.unsaved]);
+        const id = current;
+        queueMicrotask(() => {
+            tabs?.querySelector(`[data-project="${id}"]`)?.scrollIntoView({
+                block: 'nearest',
+                inline: 'nearest'
+            });
+            updateScrollHints();
+        });
+    });
+    // A wheel that turns up and down scrolls the row sideways.
+    function onwheel(event: WheelEvent) {
+        if (!tabs || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+        if (tabs.scrollWidth <= tabs.clientWidth) return;
+        event.preventDefault();
+        tabs.scrollLeft += event.deltaY;
+    }
 
     async function close(project: { id: string; name: string; unsaved: boolean }) {
         try {
@@ -37,46 +78,70 @@
         Odezva
     </a>
 
-    <nav class="flex min-w-0 flex-1 items-stretch overflow-x-auto" aria-label="Open projects">
-        {#each openProjects() as project (project.id)}
-            <div
-                class={[
-                    'group text-muted hover:text-fg flex max-w-60 items-center transition-colors',
-                    project.id === current && 'text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
-                ]}>
-                <a
-                    href="/projects/{project.id}"
-                    class="flex min-w-0 items-center gap-2 self-stretch pl-3"
-                    aria-current={project.id === current ? 'page' : undefined}>
-                    <span class="truncate">{project.name}</span>
-                    {#if project.unsaved}
-                        <span
-                            class="bg-accent size-1.5 shrink-0 rounded-full"
-                            title="Unsaved changes">
-                        </span>
-                    {/if}
-                </a>
-                <button
-                    type="button"
+    <div class="relative flex min-w-0 flex-1 overflow-hidden">
+        <nav
+            bind:this={tabs}
+            class="flex min-w-0 flex-1 [scrollbar-width:none] items-stretch overflow-x-auto [&::-webkit-scrollbar]:hidden"
+            aria-label="Open projects"
+            onscroll={updateScrollHints}
+            {onwheel}>
+            {#each openProjects() as project (project.id)}
+                <div
+                    data-project={project.id}
                     class={[
-                        'hover:bg-hover hover:text-fg mx-1 rounded p-0.5',
-                        project.id === current ? 'opacity-70' : 'opacity-0 group-hover:opacity-70',
-                        'focus-visible:opacity-100'
-                    ]}
-                    title="Close {project.name}"
-                    aria-label="Close {project.name}"
-                    onclick={() => close(project)}>
-                    <Icon icon={x} class="size-3.5" />
-                </button>
+                        'group text-muted hover:text-fg flex max-w-60 items-center transition-colors',
+                        project.id === current && 'text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
+                    ]}>
+                    <a
+                        href="/projects/{project.id}"
+                        class="flex min-w-0 items-center gap-2 self-stretch pl-3"
+                        aria-current={project.id === current ? 'page' : undefined}>
+                        <span class="truncate">{project.name}</span>
+                        {#if project.unsaved}
+                            <span
+                                class="bg-accent size-1.5 shrink-0 rounded-full"
+                                title="Unsaved changes">
+                            </span>
+                        {/if}
+                    </a>
+                    <button
+                        type="button"
+                        class={[
+                            'hover:bg-hover hover:text-fg mx-1 rounded p-0.5',
+                            project.id === current
+                                ? 'opacity-70'
+                                : 'opacity-0 group-hover:opacity-70',
+                            'focus-visible:opacity-100'
+                        ]}
+                        title="Close {project.name}"
+                        aria-label="Close {project.name}"
+                        onclick={() => close(project)}>
+                        <Icon icon={x} class="size-3.5" />
+                    </button>
+                </div>
+            {/each}
+            <a
+                href="/"
+                class="text-muted hover:bg-hover hover:text-fg flex items-center px-2"
+                title="Open or create a project">
+                <Icon icon={plus} class="size-4" />
+            </a>
+        </nav>
+        {#if canScrollLeft}
+            <div
+                class="from-panel text-faint pointer-events-none absolute inset-y-0 left-0 flex w-8 items-center justify-start bg-linear-to-r to-transparent"
+                aria-hidden="true">
+                <Icon icon={chevronLeft} class="size-4" />
             </div>
-        {/each}
-        <a
-            href="/"
-            class="text-muted hover:bg-hover hover:text-fg flex items-center px-2"
-            title="Open or create a project">
-            <Icon icon={plus} class="size-4" />
-        </a>
-    </nav>
+        {/if}
+        {#if canScrollRight}
+            <div
+                class="from-panel text-faint pointer-events-none absolute inset-y-0 right-0 flex w-8 items-center justify-end bg-linear-to-l to-transparent"
+                aria-hidden="true">
+                <Icon icon={chevronRight} class="size-4" />
+            </div>
+        {/if}
+    </div>
 
     <div class="flex items-center gap-2">
         <ConnectionIndicator />
