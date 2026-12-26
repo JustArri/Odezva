@@ -63,6 +63,13 @@ The run keeps the whole arrays and steps only the half below the planes.
   write above the plane is never read.
 - **Energy.** Each point counts its images: twice below a plane, once
   on it, never above.
+- **Sample points.** A monitor's or probe's point whose interpolation,
+  folded through the planes, reads the same values as another point's
+  with one sign per component, and the same materials, is not
+  interpolated: it is that point's value with those signs, so a monitor
+  across a plane costs its share. Each tap's images are found at its
+  first sample, per parity; runs with incident waves interpolate every
+  point.
 
 On a GPU the same holds, with three additions, since the kernels read
 the arrays directly rather than through a fold:
@@ -90,12 +97,14 @@ waveguide ports and plane waves. Each run that steps less notes it
 x = 20 mm (magnetic wall), y = 20 mm (magnetic wall)`).
 
 On a centered dipole in a 40 × 40 × 60 mm box (15 cells per wavelength
-at 10 GHz, 3 ns, the whole box monitored) the quarter run takes 4.95 s
-against 10.0 s on the CPU and 1.68 s against 2.55 s on the GPU, with
+at 10 GHz, 3 ns, the whole box monitored) the quarter run takes 3.7 s
+against 10.7 s on the CPU and 1.05 s against 2.46 s on the GPU, with
 S₁₁ and the monitor alike to 2·10⁻¹⁵ (CPU) and 5·10⁻⁷ (GPU)
 (`a_dipole_on_two_mirror_planes_steps_a_quarter_of_the_grid_alike`).
-Setup and the whole-box monitor take a share no plane halves; larger
-grids gain more.
+The quarter's H and E updates take 2.4 s against 8.9 s; before sample
+points copied their images, the monitor read every point through the
+fold and took 1.4 s of the quarter's 5 s, more than in the whole run.
+Setup takes a share no plane halves; larger grids gain more.
 
 ## Mirrored ports: runs of parts
 
@@ -140,12 +149,13 @@ GPU (`two_mirrored_ports_share_their_mirror_parts`). With only the
 S-matrix recorded, at 15 cells per wavelength, the parts take 30.2 s of
 stepping against 34.8 s for the two runs alone on 32 threads, and 1.45 s
 against 1.42 s on an RTX 3090; at 25 cells, 80.7 s against 86.3 s and
-1.83 s against 2.30 s. The grid's work halves, the time far less: at
-these sizes a quarter's update costs some 70 % of a half's on the CPU
-(the plane through x halves the rows, and its ghosts are strided), and
-the GPU's steps are bound by their dispatches. A whole-box monitor
-costs the parts more than the runs alone, every run of the group
-summing the parts over the box at each sample.
+1.83 s against 2.30 s. The grid's work halves, the time less: these
+grids are small, and the GPU's steps are bound by their dispatches.
+With the energy balance and monitors recorded too, the parts take as
+long as the runs alone: the balance's loss terms are read and
+transformed at every lossy point of the whole grid each step, a third
+of each run's time here, and every run of the group sums the parts'
+losses point by point, quadratic terms that do not fold.
 
 ## Still to come
 
@@ -157,5 +167,10 @@ summing the parts over the box at each sample.
   Conformal Non-uniform Mesh" (IVEC 2023); the group-theory bookkeeping
   for joining parts back, in "Symmetry-Induced Decoupling of
   Electromagnetic Integral Operators" (IEEE TAP 2026).
+- **The balance's losses.** Its loss terms are read one point at a
+  time and transformed per point on every lossy point of the whole
+  grid, half runs included; a half run alone could keep the points
+  below its planes, each counted with its images, and the reads could
+  run in parallel.
 - **Memory.** The half runs keep the whole arrays; arrays of the half
   would halve the memory too, at the cost of a Space built per part.

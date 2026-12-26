@@ -2113,3 +2113,13 @@ runs both ports the same way, a port's image is reflected from either
 side, and the test compares the parts with the ports' runs alone on
 the same mirrored grid (a test switch turns the grouping off;
 `two_mirrored_ports_share_their_mirror_parts`).
+
+## Timings on a shared machine
+
+The first timings of half runs said a quarter's update cost some 70 %
+of a half's, and blamed the rows cut by the plane through x. The build
+machine was running other jobs at a load of 35 on 32 threads; on the
+idle machine the same quarter's update took 31 % of the whole run's.
+What did not scale was the recording: a whole-box monitor read every
+point through the fold. Check the load (`uptime`) before and after
+timing, and time the pieces (update, recording) rather than the loop.
