@@ -7626,16 +7626,115 @@ fn a_dielectric_across_the_boxs_surface_scatters_as_on_the_fully_fine_grid() {
     }
 }
 
+/// A plane wave's and a far field's boxes inside the fine box: a
+/// conducting sphere in a wide domain backscatters as the Mie series and
+/// the fully fine run say, and the fed dipole radiates as on the fully fine
+/// grid.
+#[test]
+fn a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid() {
+    let mut project = project(("90", "90", "90"), Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "sphere",
+            PEC,
+            Shape::Sphere {
+                center: point("45", "45", "45"),
+                radius: "7".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    far_field(&mut project, "6", "10");
+    let sphere = |project: &mut Project, ratio: &str| {
+        run_setup(
+            project,
+            SolverSetup::new("fdtd_3d")
+                .with("cells_per_wavelength", "25")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60")
+                .with("subgrid_ratio", ratio),
+        )
+        .unwrap()
+    };
+    let back = |results: &Results<Array>| {
+        let far = far_of(results);
+        let rcs = real(&far.rcs.as_ref().expect("an RCS").data);
+        rcs[rcs.len() - far.phi.shape[0]]
+    };
+    let fine = sphere(&mut project, "0");
+    let sub = sphere(&mut project, "3");
+    assert!(
+        sub.warnings.iter().any(|w| w.starts_with("subgridded")),
+        "{:?}",
+        sub.warnings
+    );
+    let expected = mie_backscatter(2.0 * PI * 6e9 / C_0, 7e-3);
+    let (fine, sub_back) = (back(&fine), back(&sub));
+    eprintln!(
+        "backscatter fully fine {fine:.4e}, subgridded {sub_back:.4e}, the Mie series {expected:.4e} m²; {:?}",
+        sub.warnings
+    );
+    assert!(
+        (sub_back / expected - 1.0).abs() < 0.1,
+        "{sub_back} vs {expected}"
+    );
+    assert!((sub_back / fine - 1.0).abs() < 0.03, "{sub_back} vs {fine}");
+    if super::gpu::probe().is_ok() {
+        let gpu = run_on(
+            &mut project,
+            SolverSetup::new("fdtd_3d_gpu")
+                .with("cells_per_wavelength", "25")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60")
+                .with("subgrid_ratio", "3"),
+            &Fdtd3dGpu,
+        )
+        .unwrap();
+        assert!(gpu.warnings.iter().any(|w| w.starts_with("subgridded")));
+        let gpu = back(&gpu);
+        eprintln!("on the GPU {gpu:.4e} m²");
+        assert!(
+            (gpu / sub_back - 1.0).abs() < 1e-3,
+            "the GPU's {gpu} vs {sub_back}"
+        );
+    }
+
+    let mut project = fed_dipole();
+    far_field(&mut project, "1.6", "10");
+    let peak = |results: &Results<Array>| {
+        real(&far_of(results).directivity.data)
+            .iter()
+            .copied()
+            .fold(0.0, f64::max)
+    };
+    let fine = dipole_run(&mut project, "0", "shared");
+    for steps in ["shared", "local"] {
+        let sub = dipole_run(&mut project, "3", steps);
+        let (a, b) = (peak(&fine), peak(&sub));
+        eprintln!("directivity fully fine {a:.4}, subgridded ({steps}) {b:.4}");
+        assert!((b / a - 1.0).abs() < 0.01, "{b} vs {a}");
+    }
+}
+
 #[test]
 fn subgridding_refuses_what_the_coarse_grid_does_not_carry() {
     let mut project = fed_dipole();
-    plane_wave(&mut project, "90", "0", "0");
+    project
+        .create_output(OutputInput {
+            placing: Default::default(),
+            name: "balance".into(),
+            kind: OutputKind::EnergyBalance {},
+        })
+        .unwrap();
     let error = run_setup(
         &mut project,
         SolverSetup::new("fdtd_3d").with("subgrid_ratio", "3"),
     )
-    .expect_err("a plane wave is refused");
-    assert!(format!("{error:?}").contains("plane waves"), "{error:?}");
+    .expect_err("an energy balance is refused");
+    assert!(
+        format!("{error:?}").contains("energy balances"),
+        "{error:?}"
+    );
 }
 
 #[test]

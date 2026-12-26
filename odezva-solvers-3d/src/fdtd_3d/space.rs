@@ -216,6 +216,10 @@ pub(super) struct Space {
     /// energy balance.
     pub lossy: [Vec<LossSite>; 6],
     pub pool: Pool,
+    /// Whether this is a subgridded run's fine box, whose faces the coarse
+    /// grid carries on: a plane wave's and a far field's boxes lie inside
+    /// them, as inside a domain's open faces.
+    pub boxed: bool,
 }
 
 /// A point whose material can take energy from the field.
@@ -385,6 +389,7 @@ impl Space {
             sites: Default::default(),
             lossy: Default::default(),
             pool,
+            boxed: false,
         };
         space.average(
             input,
@@ -987,6 +992,12 @@ impl Space {
 
     pub fn points(&self) -> usize {
         self.lines.iter().map(Line::len).product()
+    }
+
+    /// Whether the waves leave through the face at `end` of `axis`: an
+    /// open face, or a fine box's.
+    pub fn open(&self, axis: usize, end: usize) -> bool {
+        self.boxed || self.lines[axis].ends[end] == End::Open
     }
 }
 

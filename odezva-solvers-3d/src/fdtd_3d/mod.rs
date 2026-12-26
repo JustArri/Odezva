@@ -1695,7 +1695,10 @@ impl<'a> Problem<'a> {
                 &lines,
                 reach,
                 margin,
-                local.map_or(0, |ratio| ratio + 3),
+                // A plane wave's box two cells in, a far field's one.
+                local
+                    .map_or(0, |ratio| ratio + 3)
+                    .max(if subgrid::surrounded(model) { 4 } else { 0 }),
                 (near / index, near * max_cell_far),
                 ratio,
                 &line_settings,
@@ -1758,6 +1761,7 @@ impl<'a> Problem<'a> {
                 .collect(),
         };
         let mut space = Space::new(input, lines, &materials, &space_settings, COURANT)?;
+        space.boxed = coarse_lines.is_some();
         let outer = match coarse_lines {
             Some((coarse, origin, extent)) => {
                 let (outer, local_note) = subgrid::outer(
@@ -2179,7 +2183,11 @@ impl<'a> Problem<'a> {
             if along.abs() <= 1e-9 {
                 continue;
             }
-            let line = &self.space.lines[axis];
+            // The domain's faces: with subgridding, the coarse grid's.
+            let line = &self
+                .outer
+                .as_ref()
+                .map_or(&self.space.lines, |outer| &outer.space.lines)[axis];
             // Across periodic faces the run is Bloch-periodic.
             if line.periodic() {
                 continue;

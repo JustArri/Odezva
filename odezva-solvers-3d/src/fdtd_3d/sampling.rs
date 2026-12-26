@@ -270,8 +270,8 @@ impl<'a> GridMesh<'a> {
                 let cells: Vec<(usize, f64)> = (0..=hi).map(|c| (c, line.h[c])).collect();
                 return (nodes, cells);
             }
-            let lo = line.first + usize::from(line.ends[0] == End::Open) * FLUX_CELLS;
-            let hi = line.last - usize::from(line.ends[1] == End::Open) * FLUX_CELLS;
+            let lo = line.first + usize::from(space.open(axis, 0)) * FLUX_CELLS;
+            let hi = line.last - usize::from(space.open(axis, 1)) * FLUX_CELLS;
             let nodes = (lo..=hi)
                 .map(|i| {
                     let left = if i > lo { line.h[i - 1] } else { 0.0 };
@@ -941,9 +941,8 @@ impl Mesh for GridMesh<'_> {
             Face::ZMin,
             Face::ZMax,
         ] {
-            let line = &space.lines[face.axis() as usize];
             let end = usize::from(matches!(face, Face::XMax | Face::YMax | Face::ZMax));
-            if line.ends[end] != End::Open {
+            if !space.open(face.axis() as usize, end) {
                 continue;
             }
             for (owner, weights, terms) in self.face_surface(face, FLUX_CELLS) {
@@ -984,7 +983,7 @@ impl Mesh for GridMesh<'_> {
                     names[axis]
                 ));
             }
-            let inner = |end: usize| usize::from(line.ends[end] == End::Open) * FLUX_CELLS;
+            let inner = |end: usize| usize::from(space.open(axis, end)) * FLUX_CELLS;
             let (lo, hi) = (line.first + inner(0), line.last - inner(1));
             let wanted = region.map(|region| {
                 let pick = |point: &crate::data::geometry::Point<f64>| {
@@ -1014,6 +1013,7 @@ impl Mesh for GridMesh<'_> {
             bounds[axis] = [first, last];
             for (end, node) in [(0, first), (1, last)] {
                 let wall = match line.ends[end] {
+                    _ if space.boxed => None,
                     End::Electric => Some(true),
                     End::Magnetic => Some(false),
                     End::Open | End::Periodic => None,

@@ -29,19 +29,17 @@ pub(in super::super) struct Boxed {
 }
 
 /// Refuses what the coarse grid would have to carry: it holds the
-/// background, the PML and the boundaries only.
+/// background, dielectrics, the PML and the boundaries only. A plane
+/// wave's and a far field's boxes lie inside the fine box.
 pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(), String> {
     let not = |what: &str| Err(format!("subgridding does not take {what} yet"));
     for excitation in &model.excitations {
-        match excitation.kind {
-            ExcitationKind::PlaneWave { .. } => return not("plane waves"),
-            ExcitationKind::WaveguidePort { .. } => return not("waveguide ports"),
-            _ => {}
+        if let ExcitationKind::WaveguidePort { .. } = excitation.kind {
+            return not("waveguide ports");
         }
     }
     for output in &model.outputs {
         match &output.kind {
-            OutputKind::FarField { .. } => return not("far fields"),
             OutputKind::EnergyBalance {} => return not("energy balances"),
             OutputKind::FieldMonitor { region: None, .. } => {
                 return not("monitors of the whole domain: give the monitor a region");
@@ -73,8 +71,9 @@ pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(
 
 /// Per axis, the span the fine box must hold: the model's conductors,
 /// its sheets, wires, elements and ports, and the outputs' points and
-/// regions. Dielectrics may cross the box's surface: the coarse grid
-/// holds them too.
+/// regions. Dielectrics may cross the box's surface, since the coarse grid
+/// holds them too, but where a plane wave or a far field asks for the
+/// background around the model.
 pub(in super::super) fn reach(
     model: &Model,
     materials: &Materials,
@@ -115,10 +114,13 @@ pub(in super::super) fn reach(
             }
         }
     }
+    let surrounded = surrounded(model);
     let boxes = materials
         .objects
         .iter()
-        .filter(|(_, _, material)| materials.media[*material].pec)
+        .filter(|(_, _, material)| {
+            *material != materials.background && (surrounded || materials.media[*material].pec)
+        })
         .map(|(_, bounds, _)| *bounds)
         .chain(materials.resistive.iter().map(|sheet| sheet.bounds));
     for bounds in boxes {
@@ -140,6 +142,19 @@ pub(in super::super) fn reach(
         }
     }
     reach
+}
+
+/// Whether the model has a plane wave or a far field, whose boxes lie in
+/// the background inside the fine box's faces.
+pub(in super::super) fn surrounded(model: &Model) -> bool {
+    model
+        .excitations
+        .iter()
+        .any(|excitation| matches!(excitation.kind, ExcitationKind::PlaneWave { .. }))
+        || model
+            .outputs
+            .iter()
+            .any(|output| matches!(output.kind, OutputKind::FarField { .. }))
 }
 
 /// The fine box over `reach` widened by `margin`, and by `cells` of its
