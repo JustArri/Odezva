@@ -10,7 +10,7 @@ use super::super::{
     fields::{Fields, Precision, Real, Shell, Visit},
     general::General,
     medium::Values,
-    space::{Component, NO_SIDE, Space},
+    space::{Component, Lattice, NO_SIDE, NONE, Space},
     walls::WallState,
 };
 use std::collections::HashMap;
@@ -46,6 +46,8 @@ struct Surface {
     conductance: f64,
     /// The coarse H outside around it, each times its sign and dual length.
     faces: Vec<(usize, f64)>,
+    /// In the PML, the faces of each derivative it stretches.
+    stretched: Vec<Group>,
 }
 
 /// A fine E of the box's surface, interpolated from coarse ones.
@@ -54,9 +56,93 @@ struct Hanging {
     /// The fine H inside around it, each times its sign and dual length
     /// (outside the box, its share of the coarse cell too).
     faces: Vec<(usize, f64)>,
+    stretched: Vec<Group>,
     /// Per coarse E it reads: its place in the surface list, its weight on
     /// E, and its weight on the voltage, which the transpose takes.
     sources: Vec<(usize, f64, f64)>,
+}
+
+/// The faces of one derivative of an E in the PML, stretched as the
+/// CPML stretches it there: the sum S of the faces as S/κ + ψ, with
+/// ψ ← b ψ + c S/κ.
+struct Group {
+    b: f64,
+    c: f64,
+    inverse: f64,
+    faces: Vec<(usize, f64)>,
+}
+
+/// The stretched groups of a list's rows: each its row, b, c, 1/κ and
+/// faces.
+#[derive(Default)]
+pub(in super::super) struct Stretch {
+    pub row: Vec<usize>,
+    pub b: Vec<f64>,
+    pub c: Vec<f64>,
+    pub inverse: Vec<f64>,
+    pub faces: Rows,
+}
+
+impl Stretch {
+    fn of(groups: impl Iterator<Item = (usize, Vec<Group>)>) -> Self {
+        let mut stretch = Self::default();
+        for (row, list) in groups {
+            for group in list {
+                stretch.row.push(row);
+                stretch.b.push(group.b);
+                stretch.c.push(group.c);
+                stretch.inverse.push(group.inverse);
+                stretch.faces.push(group.faces);
+            }
+        }
+        stretch
+    }
+
+    /// Each group's stretched sum of `values` added to `out` at its row,
+    /// its ψ in `psi` stepped.
+    fn add(&self, values: impl Fn(usize) -> f64, psi: &mut [f64], out: &mut [f64]) {
+        for g in 0..self.row.len() {
+            let sum = self.faces.row(g).map(|(i, d)| d * values(i)).sum::<f64>() * self.inverse[g];
+            psi[g] = self.b[g] * psi[g] + self.c[g] * sum;
+            out[self.row[g]] += sum + psi[g];
+        }
+    }
+}
+
+/// An E's faces split into those it takes as they are and, per axis of
+/// differentiation in `space`'s PML at node `p`, the stretched ones; each
+/// face (index, weight, axis of its difference).
+fn split(
+    space: &Space,
+    p: [usize; 3],
+    faces: Vec<(usize, f64, usize)>,
+) -> (Vec<(usize, f64)>, Vec<Group>) {
+    let mut plain = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut axes = Vec::new();
+    for (i, weight, d) in faces {
+        let pml = &space.pml[d];
+        let (l, at) = (Lattice::Node.index(), p[d] + 1);
+        if pml.slab[l][at] == NONE {
+            plain.push((i, weight));
+            continue;
+        }
+        let k = match axes.iter().position(|&a| a == d) {
+            Some(k) => k,
+            None => {
+                axes.push(d);
+                groups.push(Group {
+                    b: pml.b[l][at],
+                    c: pml.c[l][at],
+                    inverse: 1.0 / pml.kappa[l][at],
+                    faces: Vec::new(),
+                });
+                axes.len() - 1
+            }
+        };
+        groups[k].faces.push((i, weight));
+    }
+    (plain, groups)
 }
 
 /// What couples a fine box to the grid around it: the coarse points the
@@ -112,6 +198,7 @@ pub(in super::super) struct Flat {
     loss: Vec<f64>,
     pub faces: Rows,
     pub links: Rows,
+    pub stretch: Stretch,
 }
 
 #[derive(Default)]
@@ -160,6 +247,11 @@ pub(in super::super) struct OuterRun {
     star: Vec<f64>,
     next: Vec<f64>,
     previous: Vec<f64>,
+    /// In the PML, the stretched groups' ψ of the surface and of the
+    /// hanging edges, and the surface's stretched sums of a step.
+    psi_surface: Vec<f64>,
+    psi_hanging: Vec<f64>,
+    stretched: Vec<f64>,
 }
 
 /// A point's index in all six components' array: node p (as the lines
@@ -217,11 +309,14 @@ impl Coupling {
         let cn: [usize; 3] = std::array::from_fn(|a| cl[a].len());
         let fnodes: [usize; 3] = std::array::from_fn(|a| fl[a].len());
         let end: [usize; 3] = std::array::from_fn(|a| origin[a] + extent[a]);
+        // The faces of the domain the box reaches: no surface there.
+        let low: [bool; 3] = std::array::from_fn(|a| origin[a] == 0);
+        let high: [bool; 3] = std::array::from_fn(|a| end[a] + 1 == cn[a]);
         // Per axis and fine node: the coarse node it lies on, or the coarse
         // cell it lies in and where in it.
         let mut node_of: [Vec<Result<usize, (usize, f64)>>; 3] = Default::default();
         for a in 0..3 {
-            if origin[a] < 2 || end[a] + 2 >= cn[a] {
+            if (!low[a] && origin[a] < 2) || (!high[a] && end[a] + 2 >= cn[a]) {
                 return Err("the fine box keeps two coarse cells from the domain's faces".into());
             }
             let scale = cl[a].nodes[end[a]] - cl[a].nodes[origin[a]];
@@ -268,9 +363,16 @@ impl Coupling {
                             continue;
                         }
                         let e = index(coarse, Component::along(true, a), p);
-                        let inner = |t: usize| p[t] > origin[t] && p[t] < end[t];
+                        let inner =
+                            |t: usize| (p[t] > origin[t] || low[t]) && (p[t] < end[t] || high[t]);
                         if inner(u) && inner(v) {
                             covered_e.push(e);
+                            continue;
+                        }
+                        // On the domain's face the grids hold it, at a wall
+                        // or behind the PML.
+                        let edge = |t: usize| (low[t] && p[t] == 0) || (high[t] && p[t] == end[t]);
+                        if edge(u) || edge(v) {
                             continue;
                         }
                         let at = material(coarse, Component::along(true, a), e);
@@ -291,11 +393,14 @@ impl Coupling {
                             }
                         }
                         let mut faces = Vec::new();
+                        // A face normal to v differs along u, and the other
+                        // way round.
                         let mut face = |normal: usize, q: [usize; 3], sign: f64| {
                             if !face_covered(normal, q) {
                                 let dual = cl[normal].dual[q[normal]];
                                 let h = index(coarse, Component::along(false, normal), q);
-                                faces.push((h, sign * dual));
+                                let along = if normal == v { u } else { v };
+                                faces.push((h, sign * dual, along));
                             }
                         };
                         let mut q = p;
@@ -306,12 +411,14 @@ impl Coupling {
                         let mut q = p;
                         q[v] -= 1;
                         face(u, q, 1.0);
+                        let (faces, stretched) = split(coarse, p, faces);
                         slot_of.insert(e, surface.len());
                         surface.push(Surface {
                             index: e,
                             factor: mass,
                             conductance,
                             faces,
+                            stretched,
                         });
                     }
                 }
@@ -325,8 +432,16 @@ impl Coupling {
                 for y in 0..fnodes[1] {
                     for x in 0..fnodes[0] {
                         let p = [x, y, z];
-                        let on = |t: usize| p[t] == 0 || p[t] + 1 == fnodes[t];
+                        let on = |t: usize| {
+                            (p[t] == 0 && !low[t]) || (p[t] + 1 == fnodes[t] && !high[t])
+                        };
                         if p[a] + 1 >= fnodes[a] || !(on(u) || on(v)) {
+                            continue;
+                        }
+                        // On the domain's face the fine box holds it itself.
+                        let edge =
+                            |t: usize| (low[t] && p[t] == 0) || (high[t] && p[t] + 1 == fnodes[t]);
+                        if edge(u) || edge(v) {
                             continue;
                         }
                         let own = index(fine, Component::along(true, a), p);
@@ -338,33 +453,49 @@ impl Coupling {
                         // The fine faces around it, inside the box.
                         let dual = |t: usize, j: usize| {
                             let mut d = fl[t].dual[j];
-                            if j == 0 {
+                            if j == 0 && !low[t] {
                                 d += cl[t].h[origin[t] - 1] / 2.0;
                             }
-                            if j + 1 == fnodes[t] {
+                            if j + 1 == fnodes[t] && !high[t] {
                                 d += cl[t].h[end[t]] / 2.0;
                             }
                             d
                         };
+                        // Each with the axis its difference runs along.
                         let mut faces = Vec::new();
                         if p[u] + 1 < fnodes[u] {
-                            faces.push((index(fine, Component::along(false, v), p), dual(v, p[v])));
+                            faces.push((
+                                index(fine, Component::along(false, v), p),
+                                dual(v, p[v]),
+                                u,
+                            ));
                         }
                         if p[u] > 0 {
                             let mut q = p;
                             q[u] -= 1;
-                            faces
-                                .push((index(fine, Component::along(false, v), q), -dual(v, p[v])));
+                            faces.push((
+                                index(fine, Component::along(false, v), q),
+                                -dual(v, p[v]),
+                                u,
+                            ));
                         }
                         if p[v] + 1 < fnodes[v] {
-                            faces
-                                .push((index(fine, Component::along(false, u), p), -dual(u, p[u])));
+                            faces.push((
+                                index(fine, Component::along(false, u), p),
+                                -dual(u, p[u]),
+                                v,
+                            ));
                         }
                         if p[v] > 0 {
                             let mut q = p;
                             q[v] -= 1;
-                            faces.push((index(fine, Component::along(false, u), q), dual(u, p[u])));
+                            faces.push((
+                                index(fine, Component::along(false, u), q),
+                                dual(u, p[u]),
+                                v,
+                            ));
                         }
+                        let (faces, stretched) = split(fine, p, faces);
                         let length = fl[a].h[p[a]];
                         let (mut mass, mut conductance) = (0.0, 0.0);
                         for (du, dv) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -423,6 +554,7 @@ impl Coupling {
                         hanging.push(Hanging {
                             index: own,
                             faces,
+                            stretched,
                             sources,
                         });
                     }
@@ -489,6 +621,12 @@ impl Coupling {
             loss: Vec::new(),
             faces: Rows::default(),
             links: Rows::default(),
+            stretch: Stretch::of(
+                surface
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(k, s)| (k, std::mem::take(&mut s.stretched))),
+            ),
         };
         for ((s, takes), loss) in surface.into_iter().zip(takes).zip(losses) {
             flat_surface.index.push(s.index);
@@ -505,6 +643,12 @@ impl Coupling {
             loss: Vec::new(),
             faces: Rows::default(),
             links: Rows::default(),
+            stretch: Stretch::of(
+                hanging
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(k, h)| (k, std::mem::take(&mut h.stretched))),
+            ),
         };
         for h in hanging {
             flat_hanging.index.push(h.index);
@@ -540,6 +684,9 @@ impl Outer {
             star: vec![0.0; ns],
             next: vec![0.0; ns],
             previous: vec![0.0; ns],
+            psi_surface: vec![0.0; self.coupling.surface.stretch.row.len()],
+            psi_hanging: vec![0.0; self.coupling.hanging.stretch.row.len()],
+            stretched: vec![0.0; ns],
         }
     }
 
@@ -695,10 +842,18 @@ impl Outer {
         let pool = &self.space.pool;
         let tasks = pool.threads().max(1);
         self.coupling.pulls(&self.space.pool, fine, &mut run.pull);
+        self.coupling
+            .stretched_pulls(fine, &mut run.psi_hanging, &mut run.pull);
         let coarse = run.fields.doubles_mut();
         let surface = &self.coupling.surface;
+        for &row in &surface.stretch.row {
+            run.stretched[row] = 0.0;
+        }
+        surface
+            .stretch
+            .add(|i| coarse[i], &mut run.psi_surface, &mut run.stretched);
         {
-            let (pull, before) = (&run.pull, &run.before);
+            let (pull, before, stretched) = (&run.pull, &run.before, &run.stretched);
             let out = Shared(coarse.as_mut_ptr());
             let length = coarse.len();
             let n = surface.index.len();
@@ -707,7 +862,12 @@ impl Outer {
                 // one task, and the faces read are H, which no task writes.
                 let coarse = unsafe { std::slice::from_raw_parts(out.get(), length) };
                 for k in t * n / tasks..(t + 1) * n / tasks {
-                    let outside: f64 = surface.faces.row(k).map(|(i, d)| d * coarse[i]).sum();
+                    let outside: f64 = surface
+                        .faces
+                        .row(k)
+                        .map(|(i, d)| d * coarse[i])
+                        .sum::<f64>()
+                        + stretched[k];
                     let inside: f64 = surface.links.row(k).map(|(h, w)| w * pull[h]).sum();
                     let value =
                         surface.keep[k] * before[k] + surface.factor[k] * (outside + inside);
@@ -818,6 +978,29 @@ impl Outer {
             put(names[3], flat.links.start.clone(), &mut words);
             put(names[4], flat.links.at.clone(), &mut words);
         }
+        // Per row, its stretched groups; per group its faces, b, c and 1/κ.
+        // ψ lies in its own buffer, the surface's groups first.
+        for (prefix, flat) in [("S", &self.coupling.surface), ("H", &self.coupling.hanging)] {
+            let stretch = &flat.stretch;
+            let mut start = vec![0u32; flat.index.len() + 1];
+            for &row in &stretch.row {
+                start[row + 1] += 1;
+            }
+            for k in 0..flat.index.len() {
+                start[k + 1] += start[k];
+            }
+            let names: [&'static str; 3] = match prefix {
+                "S" => ["S_GROUP_START_AT", "S_GFACE_START_AT", "S_GFACE_AT"],
+                _ => ["H_GROUP_START_AT", "H_GFACE_START_AT", "H_GFACE_AT"],
+            };
+            put(names[0], start, &mut words);
+            let face_start = match stretch.faces.start.is_empty() {
+                true => vec![0],
+                false => stretch.faces.start.clone(),
+            };
+            put(names[1], face_start, &mut words);
+            put(names[2], stretch.faces.at.clone(), &mut words);
+        }
         let mut put_weights = |name: &'static str, list: &[f64]| {
             constants.push((name, weights.len()));
             weights.extend(list.iter().map(|&w| w as f32));
@@ -828,11 +1011,28 @@ impl Outer {
         put_weights("S_LINK_W_AT", &self.coupling.surface.links.weight);
         put_weights("H_FACE_W_AT", &self.coupling.hanging.faces.weight);
         put_weights("H_LINK_W_AT", &self.coupling.hanging.links.weight);
+        for (names, stretch) in [
+            (
+                ["S_GFACE_W_AT", "S_GB_AT", "S_GC_AT", "S_GI_AT"],
+                &self.coupling.surface.stretch,
+            ),
+            (
+                ["H_GFACE_W_AT", "H_GB_AT", "H_GC_AT", "H_GI_AT"],
+                &self.coupling.hanging.stretch,
+            ),
+        ] {
+            put_weights(names[0], &stretch.faces.weight);
+            put_weights(names[1], &stretch.b);
+            put_weights(names[2], &stretch.c);
+            put_weights(names[3], &stretch.inverse);
+        }
         constants.extend([
             ("CH", self.coupling.covered_h.len()),
             ("CE", self.coupling.covered_e.len()),
             ("NS", self.coupling.surface.index.len()),
             ("NH", self.coupling.hanging.index.len()),
+            ("NGS", self.coupling.surface.stretch.row.len()),
+            ("NGH", self.coupling.hanging.stretch.row.len()),
         ]);
         GpuLists {
             words,
@@ -867,6 +1067,28 @@ impl Coupling {
             }
         }
         fine.visit(Sums(&self.hanging, Shared(out.as_mut_ptr()), pool, tasks));
+    }
+
+    /// In the PML, the hanging edges' stretched sums added to `out`, their
+    /// ψ in `psi` stepped.
+    fn stretched_pulls(&self, fine: &mut Fields, psi: &mut [f64], out: &mut [f64]) {
+        if self.hanging.stretch.row.is_empty() {
+            return;
+        }
+        struct Add<'a>(&'a Stretch, &'a mut [f64], &'a mut [f64]);
+        impl Visit for Add<'_> {
+            type Out = ();
+            fn visit<T: Real>(self, values: &mut [T]) {
+                let Add(stretch, psi, out) = self;
+                stretch.add(|i| values[i].wide(), psi, out);
+            }
+        }
+        fine.visit(Add(&self.hanging.stretch, psi, out));
+    }
+
+    /// Whether the surface lies partly in the PML.
+    pub fn stretched(&self) -> bool {
+        !self.surface.stretch.row.is_empty() || !self.hanging.stretch.row.is_empty()
     }
 
     /// Holds the fine edges of the surface at `values`.
@@ -1078,6 +1300,9 @@ impl Coupling {
 impl Outer {
     /// Steps the coarse grid `steps` fine steps at once (`Coupling::localize`).
     pub fn localize(&mut self, fine_space: &Space, steps: usize) -> Result<String, String> {
+        if self.coupling.stretched() {
+            return Err("local time steps do not take a surface in the PML yet".into());
+        }
         let (local, note) = self.coupling.localize(&self.space, fine_space, steps)?;
         self.local = Some(local);
         Ok(note)

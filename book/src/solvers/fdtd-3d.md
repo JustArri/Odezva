@@ -519,9 +519,16 @@ where the box's points and the coarse grid's come to under 70 % of the
 full mesh's; `on` does so wherever the model allows it:
 
 1. The mesh is meshed as above. The box spans the conductors, the
-   sheets, wires, elements and discrete ports, and the outputs' points
-   and regions, widened by `subgrid_margin` cells of the background's
-   size. Inside it the fine lines stay. Dielectrics may reach outside
+   sheets, wires, elements and discrete ports, waveguide ports' regions,
+   and the outputs' points and regions, widened by `subgrid_margin`
+   cells of the background's size. Inside it the fine lines stay. It
+   runs on to each waveguide port's face, the PML and all, and across a
+   port without a region to that face's sides too; to an electric face
+   it would come closer to than two of its cells, as a board on its
+   ground does; and to an open face the model reaches, as a ground
+   plane that runs out through the PML does. A box that would reach
+   every face is refused (`not subgridded: the fine box would fill the
+   domain`). Dielectrics may reach outside
    it. With local steps the box keeps at least `subgrid_ratio` + 3 of
    its cells past the model, and around a plane wave's or far field's
    box 4. A face whose padding is automatic is padded at least the
@@ -545,6 +552,15 @@ full mesh's; `on` does so wherever the model allows it:
    the fine grid's time step, which the coupling keeps stable. A
    surface that would cut a conductor's wall, a thin wire or a
    dispersive or varying material is refused.
+4. Where the box reaches a face, its surface ends there: the face's
+   wall or PML is the fine box's own, its PML cells the coarse grid's,
+   as the coarse grid keeps the box's first cell there. Where the box's
+   sides cross a PML, each edge of the surface stretches the
+   differences along the PML's axis as the CPML does, with its own ψ
+   at its place on its grid. Local time steps do not take such a
+   surface yet: a box that reaches a face steps both grids at its time
+   step, with the note `no local time steps: the fine box reaches the
+   domain's faces`.
 
 The run notes `subgridded: a fine box of … points in a coarse grid of
 …`, or why it was not (`not subgridded: the model with its margin
@@ -558,10 +574,20 @@ spans the dielectrics too, so that the background surrounds the model.
 A plane wave's signal is its value where it reaches the domain's
 nearest corner, as without subgridding, so a far field's phase does not
 move with the box.
-Waveguide ports, energy balances, monitors of the whole domain,
-periodic faces and a conducting or varying background leave the model
-on the full mesh (`not subgridded: subgridding does not take … yet`):
-the coarse grid does not carry them yet.
+Energy balances, monitors of the whole domain, periodic faces, a
+waveguide port on a magnetic face and a conducting or varying
+background leave the model on the full mesh (`not subgridded:
+subgridding does not take … yet`): the coarse grid does not carry them
+yet. A microstrip with an open stub in open space, ported on its x
+faces over 40 × 20 mm, gives the full mesh's S-parameters within 0.001
+on the fine box and coarse grid, on an electric floor and on a ground
+sheet that runs out through the side faces' PML; the GPU gives the
+CPU's within 10⁻⁶. Draw a
+port's region generously: one that cuts the line's field reflects on
+any mesh, and more or less as a box's sides pass near its walls (a
+region 8 mm either side of a strip 1 mm up and 6 mm high reflected
+0.08 at 2 GHz on the full mesh and 0.02 subgridded; 20 mm either side
+and 20 mm high, 0.003 on both).
 The mesh answer gives the fine box's mesh with the coarse grid around it
 ([Mesh](#mesh)).
 

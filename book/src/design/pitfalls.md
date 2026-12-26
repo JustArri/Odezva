@@ -2235,3 +2235,24 @@ out of the objects: they would have vanished from the model.
 that finds a model object or wire again by id must allow several with
 the same id.
 
+
+## A tight port region that looked like a subgrid error
+
+**Symptom.** A microstrip ported through a subgridded box gave S 0.08
+apart from the full mesh, worst at the lowest frequency; the subgridded
+line matched better than the full mesh did (reflecting 0.020 at 2 GHz,
+against the full mesh's 0.084, on a plain straight line).
+
+**Cause.** The ports' regions, 8 mm either side of a strip 1 mm up and
+6 mm high, cut the line's field: their walls make a mode the open line
+does not carry, so both meshes reflected. The box's sides, two coarse
+cells past the regions, changed the field near those walls, so the
+reflection changed with them. Neither the domain's size nor the PML
+was it: a domain twice as large moved the full mesh's reflection by
+0.005, and a margin of 8 cells, whose sides lay where the full mesh's
+cells are coarse already, reproduced the full mesh exactly.
+
+**Fix.** The test draws the regions 20 mm either side and 20 mm high:
+both meshes then reflect 0.003 and agree within 0.001. Before blaming a
+coupling, check what the reference itself gets wrong: here a straight
+line's S11 would have shown it at once.

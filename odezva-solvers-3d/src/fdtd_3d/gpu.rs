@@ -1642,6 +1642,7 @@ impl Gpu {
         let weight = storage("subgrid weights", bytemuck::cast_slice(&lists.weights));
         let before = storage("subgrid before", &vec![0u8; 4 * ns]);
         let pull = storage("subgrid pull", &vec![0u8; 4 * nh]);
+        let psi = storage("subgrid psi", &vec![0u8; 4 * (count("NGS") + count("NGH"))]);
         let entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -1661,19 +1662,28 @@ impl Gpu {
                 entry(3, true),
                 entry(4, false),
                 entry(5, false),
+                entry(6, false),
             ],
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("subgrid"),
             layout: &layout,
-            entries: &[&self.fields, &coarse.fields, &list, &weight, &before, &pull]
-                .iter()
-                .enumerate()
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect::<Vec<_>>(),
+            entries: &[
+                &self.fields,
+                &coarse.fields,
+                &list,
+                &weight,
+                &before,
+                &pull,
+                &psi,
+            ]
+            .iter()
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect::<Vec<_>>(),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("subgrid"),

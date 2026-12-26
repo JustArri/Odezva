@@ -1205,6 +1205,17 @@ const SUBGRID_SAVES: f64 = 0.7;
 /// The fine box's cells kept past the model's margin, at least: room for
 /// local steps' response, and for a plane wave's box (two cells in) or a
 /// far field's (one).
+/// Per axis and end, whether the domain's face is a `kind` face.
+fn faces_of(model: &Model, kind: Boundary) -> [[bool; 2]; 3] {
+    let b = &model.domain.boundaries;
+    let is = |face: Option<Boundary>| face == Some(kind);
+    [
+        [is(b.x_min), is(b.x_max)],
+        [is(b.y_min), is(b.y_max)],
+        [is(Some(b.z_min)), is(Some(b.z_max))],
+    ]
+}
+
 fn box_cells(settings: &Settings, model: &Model, ratio: usize) -> usize {
     let local = settings.has("subgrid_steps") && settings.choice("subgrid_steps") == "local";
     (if local { ratio + 3 } else { 0 }).max(if subgrid::surrounded(model) { 4 } else { 0 })
@@ -2104,6 +2115,7 @@ impl<'a> Problem<'a> {
                 let boxed = if ratio > 1 {
                     // What the coarse grid does not carry leaves the model on
                     // the full mesh, with a note, as any other reason does.
+                    let faces = subgrid::faces(model);
                     let carried = subgrid::refuse(model, &materials);
                     let mut reach = subgrid::reach(model, &materials, &edges, &path_ends);
                     // The boxes keep two of the fine box's cells from its faces.
@@ -2129,6 +2141,9 @@ impl<'a> Problem<'a> {
                             subgrid::boxed(
                                 &lines,
                                 reach,
+                                faces,
+                                faces_of(model, Boundary::Electric),
+                                faces_of(model, Boundary::Open),
                                 margin,
                                 box_cells(settings, model, ratio),
                                 (near / index, near * max_cell_far),
@@ -2165,7 +2180,10 @@ impl<'a> Problem<'a> {
                     None
                 };
                 let (lines, coarse_lines) = match boxed {
-                    Some(boxed) => (boxed.fine, Some((boxed.coarse, boxed.origin, boxed.extent))),
+                    Some(boxed) => (
+                        boxed.fine,
+                        Some((boxed.coarse, boxed.origin, boxed.extent, boxed.reaches)),
+                    ),
                     None => (lines, None),
                 };
                 let threads = match settings.integer("threads") {
@@ -2286,7 +2304,9 @@ impl<'a> Problem<'a> {
                 }
                 space.boxed = coarse_lines.is_some();
                 let outer = match coarse_lines {
-                    Some((coarse, origin, extent)) => {
+                    Some((coarse, origin, extent, reaches)) => {
+                        // Local time steps do not take the PML's stretched
+                        // terms on the surface yet.
                         let (outer, local_note) = subgrid::outer(
                             input,
                             &space,
@@ -2294,8 +2314,15 @@ impl<'a> Problem<'a> {
                             (origin, extent),
                             &mut materials,
                             &space_settings,
-                            (local, COURANT),
+                            (local.filter(|_| !reaches), COURANT),
                         )?;
+                        let local_note = match local.is_some() && reaches {
+                            true => Some(
+                                "no local time steps: the fine box reaches the domain's faces"
+                                    .to_owned(),
+                            ),
+                            false => local_note,
+                        };
                         let note = format!(
                             "subgridded: a fine box of {} points in a coarse grid of {}",
                             space.points(),

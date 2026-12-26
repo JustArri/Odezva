@@ -13,7 +13,7 @@ use super::super::{
 use crate::{
     data::{
         domain::Boundary,
-        excitation::ExcitationKind,
+        excitation::{ExcitationKind, PortRegion},
         geometry::{Point, Region},
         model::Model,
         output::OutputKind,
@@ -30,6 +30,8 @@ pub(in super::super) struct Boxed {
     pub coarse: [Line; 3],
     pub origin: [usize; 3],
     pub extent: [usize; 3],
+    /// Whether the box reaches a face of the domain.
+    pub reaches: bool,
 }
 
 /// Refuses what the coarse grid would have to carry: it holds the
@@ -37,11 +39,6 @@ pub(in super::super) struct Boxed {
 /// wave's and a far field's boxes lie inside the fine box.
 pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(), String> {
     let not = |what: &str| Err(format!("subgridding does not take {what} yet"));
-    for excitation in &model.excitations {
-        if let ExcitationKind::WaveguidePort { .. } = excitation.kind {
-            return not("waveguide ports");
-        }
-    }
     for output in &model.outputs {
         match &output.kind {
             OutputKind::EnergyBalance {} => return not("energy balances"),
@@ -60,6 +57,22 @@ pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(
     {
         return not("periodic boundaries");
     }
+    let reached = faces(model);
+    for (a, sides) in reached.iter().enumerate() {
+        for (side, &reaches) in sides.iter().enumerate() {
+            let face = [
+                b.x_min,
+                b.x_max,
+                b.y_min,
+                b.y_max,
+                Some(b.z_min),
+                Some(b.z_max),
+            ][2 * a + side];
+            if reaches && face == Some(Boundary::Magnetic) {
+                return not("a waveguide port that takes the fine box to a magnetic face");
+            }
+        }
+    }
     let background = &materials.media[materials.background];
     let axis = &materials.axes[0].list[materials.background];
     if background.pec
@@ -73,9 +86,28 @@ pub(in super::super) fn refuse(model: &Model, materials: &Materials) -> Result<(
     Ok(())
 }
 
+/// Per axis and end, whether the fine box reaches the domain's face: a
+/// waveguide port's face, PML and all, and across a port without a region
+/// its face's tangents too, since the port takes the whole face.
+pub(in super::super) fn faces(model: &Model) -> [[bool; 2]; 3] {
+    let mut faces = [[false; 2]; 3];
+    for excitation in &model.excitations {
+        if let ExcitationKind::WaveguidePort { face, region, .. } = &excitation.kind {
+            let side = if face.is_min() { 0 } else { 1 };
+            faces[face.axis().index()][side] = true;
+            if region.is_none() {
+                for axis in face.tangents() {
+                    faces[axis.index()] = [true; 2];
+                }
+            }
+        }
+    }
+    faces
+}
+
 /// Per axis, the span the fine box must hold: the model's conductors,
-/// its sheets, wires, elements and ports, and the outputs' points and
-/// regions. Dielectrics may cross the box's surface, since the coarse grid
+/// its sheets, wires, elements and ports, the ports' regions, and the
+/// outputs' points and regions. Dielectrics may cross the box's surface, since the coarse grid
 /// holds them too, but where a plane wave or a far field asks for the
 /// background around the model.
 pub(in super::super) fn reach(
@@ -109,6 +141,16 @@ pub(in super::super) fn reach(
         };
         for p in &points {
             point(p, &mut take);
+        }
+    }
+    for excitation in &model.excitations {
+        if let ExcitationKind::WaveguidePort {
+            region: Some(PortRegion::Rectangle(r)),
+            ..
+        } = &excitation.kind
+        {
+            point(&r.min, &mut take);
+            point(&r.max, &mut take);
         }
     }
     for p in path_ends {
@@ -197,10 +239,20 @@ pub(in super::super) fn surrounded(model: &Model) -> bool {
 /// included). Inside it the coarse grid
 /// groups up to `ratio` fine cells, no larger than `near`; outside, it
 /// grades up from the box's cells as `settings` allow, to `near` beside
-/// the model's reach and `far` beyond.
+/// the model's reach and `far` beyond. Where `faces` says so, the box runs
+/// on to the domain's face, its PML and all: the coarse grid takes the
+/// same first cell there, so both grids' PML cells are the same. It runs
+/// on to an electric face of `walls` too where it would come closer to it
+/// than its two cells, as a board on its ground does, and to an open face
+/// of `open` that the model reaches, as a ground plane that runs out
+/// through the PML does.
+#[allow(clippy::too_many_arguments)]
 pub(in super::super) fn boxed(
     lines: &[Line; 3],
     reach: [(f64, f64); 3],
+    faces: [[bool; 2]; 3],
+    walls: [[bool; 2]; 3],
+    open: [[bool; 2]; 3],
     margin: f64,
     cells: usize,
     (near, far): (f64, f64),
@@ -212,6 +264,7 @@ pub(in super::super) fn boxed(
     let mut coarse = Vec::new();
     let mut origin = [0; 3];
     let mut extent = [0; 3];
+    let mut faces = faces;
     for a in 0..3 {
         let line = &lines[a];
         let (low, high) = reach[a];
@@ -226,42 +279,86 @@ pub(in super::super) fn boxed(
                 names[a]
             )
         };
-        let below = nodes
-            .iter()
-            .rposition(|&x| x <= low + tolerance)
-            .ok_or_else(reaches)?;
-        let above = nodes
-            .iter()
-            .position(|&x| x >= high - tolerance)
-            .ok_or_else(reaches)?;
-        let Some(first) = nodes.iter().rposition(|&x| x <= low - margin + tolerance) else {
-            return Err(reaches());
+        let low_side = || -> Result<usize, String> {
+            let below = nodes
+                .iter()
+                .rposition(|&x| x <= low + tolerance)
+                .ok_or_else(reaches)?;
+            let Some(first) = nodes.iter().rposition(|&x| x <= low - margin + tolerance) else {
+                return Err(reaches());
+            };
+            let first = first.min(below.checked_sub(cells).ok_or_else(reaches)?);
+            // Two cells of the extent outside, the coarse surface's and one more.
+            if first < 2 {
+                return Err(reaches());
+            }
+            Ok(first)
         };
-        let first = first.min(below.checked_sub(cells).ok_or_else(reaches)?);
-        let Some(last) = nodes.iter().position(|&x| x >= high + margin - tolerance) else {
-            return Err(reaches());
+        let high_side = || -> Result<usize, String> {
+            let above = nodes
+                .iter()
+                .position(|&x| x >= high - tolerance)
+                .ok_or_else(reaches)?;
+            let Some(last) = nodes.iter().position(|&x| x >= high + margin - tolerance) else {
+                return Err(reaches());
+            };
+            let last = last.max(above + cells);
+            if last + 2 >= nodes.len() {
+                return Err(reaches());
+            }
+            Ok(last)
         };
-        let last = last.max(above + cells);
-        // Two cells of the extent outside, the coarse surface's and one more.
-        if first < 2 || last + 2 >= nodes.len() {
-            return Err(format!(
-                "the model with its margin reaches the domain's faces along {}",
-                names[a]
-            ));
+        let first = match faces[a][0] {
+            true => 0,
+            false => match low_side() {
+                Err(_) if walls[a][0] || (open[a][0] && low <= nodes[0] + tolerance) => {
+                    faces[a][0] = true;
+                    0
+                }
+                side => side?,
+            },
+        };
+        let last = match faces[a][1] {
+            true => nodes.len() - 1,
+            false => match high_side() {
+                Err(_)
+                    if walls[a][1]
+                        || (open[a][1] && high >= nodes[nodes.len() - 1] - tolerance) =>
+                {
+                    faces[a][1] = true;
+                    nodes.len() - 1
+                }
+                side => side?,
+            },
+        };
+        let [to_low, to_high] = faces[a];
+        if first >= last {
+            return Err(reaches());
         }
         let inside = &nodes[first..=last];
+        // A face the box reaches keeps its first fine cell as a coarse one,
+        // so the PML that `Line` grows from it is the same on both grids.
         let mut grouped = vec![inside[0]];
         let mut j = 0;
-        while j + 1 < inside.len() {
+        if to_low && inside.len() > 1 {
+            grouped.push(inside[1]);
+            j = 1;
+        }
+        let stop = if to_high && inside.len() - 1 > j {
+            inside.len() - 2
+        } else {
+            inside.len() - 1
+        };
+        while j < stop {
             let mut k = j + 1;
-            while k + 1 < inside.len()
-                && k - j < ratio
-                && inside[k + 1] - inside[j] <= near * (1.0 + 1e-9)
-            {
+            while k < stop && k - j < ratio && inside[k + 1] - inside[j] <= near * (1.0 + 1e-9) {
                 k += 1;
             }
             grouped.push(inside[k]);
             j = k;
+        }
+        if stop < inside.len() - 1 {
+            grouped.push(inside[inside.len() - 1]);
         }
         let (start, end) = (nodes[0], nodes[nodes.len() - 1]);
         let (box_low, box_high) = (grouped[0], grouped[grouped.len() - 1]);
@@ -289,22 +386,38 @@ pub(in super::super) fn boxed(
             end: box_high,
             size: last_cell,
         });
-        let below = mesh_lines((start, box_low), &[], &[], &targets, settings)?;
-        let above = mesh_lines((box_high, end), &[], &[], &targets, settings)?;
+        let pml = line.first.max(line.len() - 1 - line.last);
+        let open = |side: usize| line.ends[side] == End::Open;
+        let below = match to_low {
+            true => vec![box_low],
+            false => mesh_lines((start, box_low), &[], &[], &targets, settings)?,
+        };
+        let above = match to_high {
+            true => vec![box_high],
+            false => mesh_lines((box_high, end), &[], &[], &targets, settings)?,
+        };
         let mut outer: Vec<f64> = below[..below.len() - 1].to_vec();
-        origin[a] = line.first + outer.len();
-        extent[a] = grouped.len() - 1;
+        origin[a] = match to_low {
+            true => 0,
+            false => line.first + outer.len(),
+        };
+        extent[a] = grouped.len() - 1
+            + if to_low && open(0) { pml } else { 0 }
+            + if to_high && open(1) { pml } else { 0 };
         outer.extend(&grouped);
         outer.extend(&above[1..]);
-        if origin[a] < line.first + 2 || above.len() < 3 {
-            return Err(format!(
-                "the model with its margin reaches the domain's faces along {}",
-                names[a]
-            ));
+        if (!to_low && origin[a] < line.first + 2) || (!to_high && above.len() < 3) {
+            return Err(reaches());
         }
-        let pml = line.first.max(line.len() - 1 - line.last);
         coarse.push(Line::new(&outer, line.ends, pml));
-        fine.push(Line::new(inside, [End::Electric; 2], 0));
+        let ends = [0, 1].map(|side| match faces[a][side] {
+            true => line.ends[side],
+            false => End::Electric,
+        });
+        fine.push(Line::new(inside, ends, pml));
+    }
+    if faces.iter().flatten().all(|&reaches| reaches) {
+        return Err("the fine box would fill the domain".into());
     }
     let coarse: [Line; 3] = coarse.try_into().expect("three axes");
     if (0..3).any(|a| coarse[a].first != lines[a].first) {
@@ -315,6 +428,7 @@ pub(in super::super) fn boxed(
         coarse,
         origin,
         extent,
+        reaches: faces.iter().flatten().any(|&reaches| reaches),
     })
 }
 

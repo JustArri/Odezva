@@ -114,9 +114,12 @@ the fine box's H its H and then a kernel that holds the H the box
 covers and keeps the surface's E; after the fine box's E its E, then
 three kernels: the fine faces' sums around each fine edge of the
 surface, the coarse surface's E from them, and the fine surface's E
-interpolated. The coarse grid's energy is summed where the stop checks
-it. Its results agree with the CPU's to 10⁻⁶ in S₁₁ (a subgridded
-dipole).
+interpolated. Where the box's sides cross a PML (a box that reaches a
+waveguide port's face) the sums and the surface's E stretch their
+differences there, with their ψ in a buffer of their own. The coarse
+grid's energy is summed where the stop checks it. Its results agree
+with the CPU's to 10⁻⁶ in S₁₁ (a subgridded dipole), and in S of a
+microstrip ported through the PML.
 
 The gain is smaller than on the CPU, since each dispatch has a cost of
 its own whatever it does. On the slow point of the RFID tag at ratio 4,
