@@ -509,6 +509,9 @@ with a color bar and the value under the mouse below it:
   plays the length of the vector at each instant. A 1D monitor has the
   same **Phase** button beside its component: the curve at each instant
   between ±|c|, on a fixed axis.
+- **Space** plays and pauses a player, unless the focus is in a field;
+  with several on screen, the one last used. A field map opens on |E|
+  (the magnitude) until another component is picked.
 - In the 3D view, the pointer reads the plane under it. The readout
   gives the value there, blended between nodes like the pixel when
   **Interpolate** is on, its point, and a swatch of the pixel's color. A
