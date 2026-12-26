@@ -2157,3 +2157,21 @@ notes `left on its parent grid: the box over …: why`. Only a model grid
 that cannot be built with boxes falls back to the fully fine mesh. Let
 the coupling decide what it can couple instead of guessing a distance
 that suits one level.
+
+## A subgridded far field whose phase moved with the box
+
+**Symptom.** On the Mie sphere project, the subgridded far field matched
+the fully fine one in magnitude within 1.3 %, its RCS within 1 %, but
+its E was turned by a phase that grew with frequency: 0.26 rad at
+ka = 0.5, 1.6 rad at ka = 3, the same in every direction.
+
+**Cause.** A plane wave's signal is its value where it reaches the
+extent's nearest corner, read from the grid the solver steps. With
+subgridding that grid is the fine box, so the wave was timed from the
+box's corner and arrived late by the distance between the corners.
+
+**Fix.** The corners are the coarse grid's, which spans the domain. The
+sphere test compares the backscattered E's phase with the fully fine
+run's (0.005 rad apart; −2.4 rad before). Wherever the solver reads the
+extent, with a fine box it means the coarse grid's lines, not the
+stepped space's.
