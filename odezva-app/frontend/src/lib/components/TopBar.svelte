@@ -78,7 +78,7 @@
         Odezva
     </a>
 
-    <div class="relative flex min-w-0 flex-1 overflow-hidden">
+    <div class="relative flex min-w-0 overflow-hidden">
         <nav
             bind:this={tabs}
             class="flex min-w-0 flex-1 [scrollbar-width:none] items-stretch overflow-x-auto [&::-webkit-scrollbar]:hidden"
@@ -89,7 +89,7 @@
                 <div
                     data-project={project.id}
                     class={[
-                        'group text-muted hover:text-fg flex max-w-60 items-center transition-colors',
+                        'group text-muted hover:text-fg flex max-w-60 scroll-mx-8 items-center transition-colors',
                         project.id === current && 'text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
                     ]}>
                     <a
@@ -120,12 +120,6 @@
                     </button>
                 </div>
             {/each}
-            <a
-                href="/"
-                class="text-muted hover:bg-hover hover:text-fg flex items-center px-2"
-                title="Open or create a project">
-                <Icon icon={plus} class="size-4" />
-            </a>
         </nav>
         {#if canScrollLeft}
             <div
@@ -142,8 +136,14 @@
             </div>
         {/if}
     </div>
+    <a
+        href="/"
+        class="text-muted hover:bg-hover hover:text-fg -ml-3 flex shrink-0 items-center px-2"
+        title="Open or create a project">
+        <Icon icon={plus} class="size-4" />
+    </a>
 
-    <div class="flex items-center gap-2">
+    <div class="ml-auto flex items-center gap-2">
         <ConnectionIndicator />
         <a
             href="/solvers"
