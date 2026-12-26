@@ -2089,3 +2089,27 @@ what they mean (`a_rectangular_guide_at_30_degrees_passes_te10_between_ports_alo
 `monitors_hold_no_field_in_a_perfect_conductor_and_the_surface_field_outside`,
 `conformal_walls_converge_at_second_order`,
 `global_mesh_settings_coarsen_the_padding_and_refine_metal_edges`).
+
+## Mirrored ports that did not find each other
+
+**Symptom.** Two dipoles mirrored through x = 20 mm over a lossy slab
+ran alone instead of as mirror parts: first no plane at x or y was
+found ("its materials do not"), then no plane at x near the ports, then
+the planes were found but the ports were not grouped, and once grouped
+their S-matrix differed from the ports' whole runs by 2·10⁻³.
+
+**Cause.** Four things. The check compared which material a point on a
+face belongs to, which breaks ties by direction, so the slab's face
+and its image disagreed while their coefficients matched. The test's
+second port ran back against the first, and a port's device edge sits
+at its start, so the reversed port was not the first's image: the
+model really was not symmetric. Finding a port's image used the fold
+that maps only points above the plane to below, so a port below had no
+image. And the whole runs to compare with were run with `symmetry:
+off`, which also meshes without mirrored lines: a different grid.
+
+**Fix.** Detection checks the update's coefficients only, the test
+runs both ports the same way, a port's image is reflected from either
+side, and the test compares the parts with the ports' runs alone on
+the same mirrored grid (a test switch turns the grouping off;
+`two_mirrored_ports_share_their_mirror_parts`).
