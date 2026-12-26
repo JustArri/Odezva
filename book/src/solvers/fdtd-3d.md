@@ -482,9 +482,14 @@ box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
 The run notes `subgridded: a fine box of … points in a coarse grid of
 …`, or why it was not (`not subgridded: the model with its margin
 reaches the domain's faces along x`: then it runs on the full mesh).
-Plane waves, waveguide ports, far fields, energy balances, monitors of
-the whole domain, periodic faces and a conducting or varying background
-are refused: the coarse grid does not carry them yet.
+A plane wave's total-field box and a far field's box (with no region of
+its own) lie inside the fine box, two cells and one cell inside its
+faces, as they lie inside a domain's open faces, so the coarse grid
+carries only the scattered field out to the PML; with either, the box
+spans the dielectrics too, so that the background surrounds the model.
+Waveguide ports, energy balances, monitors of the whole domain,
+periodic faces and a conducting or varying background are refused: the
+coarse grid does not carry them yet.
 The mesh answer gives the fine box's mesh.
 
 On the slow point of the RFID tag's study (442 k points, about 40 000

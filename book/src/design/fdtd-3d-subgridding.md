@@ -473,6 +473,16 @@ an εr 3 block beside the fed dipole, cut by the surface, lossless and
 with σ 0.05 S/m, keeps S₁₁ within 0.005 of the fully fine run, so
 Triverio et al.'s claim holds here too.
 
+**Built 2026-12-26: plane waves and far fields.** Rather than teach the
+coarse grid the total-field correction and the Huygens surface, both
+boxes move inside the fine box, two cells and one cell inside its faces,
+which the solver treats as open faces (`Space::boxed`); the coarse grid
+carries the scattered field alone. A conducting sphere 7 mm across in
+a 90 mm domain backscatters within 1 % of the Mie series and 0.5 % of
+the fully fine run, on the CPU and the GPU, and the fed dipole's
+directivity stays within 0.2 %
+(`a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid`).
+
 **Not adopted.**
 
 - *HIE-FDTD* (Wang et al., IEEE T-MTT, 2014; its CPML, Zhai et al.,
