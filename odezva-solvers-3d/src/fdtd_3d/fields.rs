@@ -244,6 +244,11 @@ impl Fields {
         self.mirror = mirror;
     }
 
+    /// The planes a half run steps below.
+    pub fn mirror(&self) -> Option<&Mirror> {
+        self.mirror.as_deref()
+    }
+
     /// The value at `index` in the array of all six components; above a
     /// half run's planes, its image's.
     #[inline]
