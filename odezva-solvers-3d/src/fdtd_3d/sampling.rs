@@ -127,6 +127,85 @@ pub(super) struct GridMesh<'a> {
     background: Option<(f64, f64)>,
     /// The materials' geometry, which sample points take their side from.
     materials: Option<&'a Materials>,
+
+    /// Each tap's images through a half run's planes, by tap and the
+    /// planes' parities, made at the first sample.
+    images: std::sync::Mutex<Vec<(usize, Vec<(usize, f64)>, std::sync::Arc<Images>)>>,
+}
+
+/// A tap's points that are another's image through a half run's planes:
+/// each with the point it copies and the sign of each component, E's
+/// then H's. The others are interpolated.
+struct Images {
+    copies: Vec<(usize, usize, [f64; 6])>,
+    own: Vec<bool>,
+}
+
+impl Images {
+    /// The points of `points` whose folded weights are another's, sign
+    /// for sign per component, reading the same materials, in a run
+    /// without incident waves; points with a mix are always interpolated.
+    fn new(space: &Space, mirror: &super::symmetry::Mirror, points: &[Point]) -> Self {
+        type Folded = Vec<(usize, f64, u32)>;
+        let size = space.layout.size();
+        let fold = |point: &Point| -> Option<[Folded; 6]> {
+            if point.mix.is_some() {
+                return None;
+            }
+            let mut out: [Folded; 6] = Default::default();
+            for component in Component::ALL {
+                let c = component.index();
+                for weight in &point.components[c] {
+                    let (source, sign) = mirror.fold(component, weight.index);
+                    let place = space.places[c * size + weight.index];
+                    out[c].push((source, sign * weight.weight, place));
+                }
+                out[c].sort_by_key(|(source, ..)| *source);
+            }
+            Some(out)
+        };
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
+        let mut seen: std::collections::HashMap<Vec<usize>, Vec<(usize, [Folded; 6])>> =
+            std::collections::HashMap::new();
+        let mut copies = Vec::new();
+        let mut own = vec![true; points.len()];
+        for (j, point) in points.iter().enumerate() {
+            let Some(folded) = fold(point) else { continue };
+            let key: Vec<usize> = folded
+                .iter()
+                .flat_map(|list| list.iter().map(|(source, ..)| *source).chain([usize::MAX]))
+                .collect();
+            let candidates = seen.entry(key).or_default();
+            let found = candidates.iter().find_map(|(i, other)| {
+                let mut signs = [1.0; 6];
+                for c in 0..6 {
+                    let (mine, theirs) = (&folded[c], &other[c]);
+                    let sign = match (mine.first(), theirs.first()) {
+                        (Some(a), Some(b)) if b.1 != 0.0 => (a.1 / b.1).signum(),
+                        _ => 1.0,
+                    };
+                    let alike = mine.len() == theirs.len()
+                        && mine
+                            .iter()
+                            .zip(theirs)
+                            .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && close(a.1, sign * b.1));
+                    if !alike {
+                        return None;
+                    }
+                    signs[c] = sign;
+                }
+                Some((*i, signs))
+            });
+            match found {
+                Some((i, signs)) => {
+                    own[j] = false;
+                    copies.push((j, i, signs));
+                }
+                None => candidates.push((j, folded)),
+            }
+        }
+        Self { copies, own }
+    }
 }
 
 impl<'a> GridMesh<'a> {
@@ -158,6 +237,7 @@ impl<'a> GridMesh<'a> {
             surfaces: Vec::new(),
             background: None,
             materials: None,
+            images: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1296,6 +1376,30 @@ impl RecordedFields<f64> for View<'_> {
         let points = &self.mesh.taps[tap];
         let wants = frame.wants;
         let space = self.mesh.space;
+        let waves = !self.incident.is_empty() || !self.bloch.is_empty();
+        // A view of several parts reads each through its own planes.
+        let alone = self.mix.is_none();
+        let images = self
+            .fields
+            .mirror()
+            .filter(|_| alone && !waves)
+            .map(|mirror| {
+                let key: Vec<(usize, f64)> = mirror
+                    .planes
+                    .iter()
+                    .map(|(plane, parity)| (plane.axis, *parity))
+                    .collect();
+                let mut cache = self.mesh.images.lock().expect("the images");
+                match cache.iter().find(|(t, k, _)| *t == tap && *k == key) {
+                    Some((.., images)) => images.clone(),
+                    None => {
+                        let images = std::sync::Arc::new(Images::new(space, mirror, points));
+                        cache.push((tap, key, images.clone()));
+                        images
+                    }
+                }
+            });
+        let own = images.as_ref().map(|images| &images.own[..]);
         let tasks = if points.len() < PARALLEL_POINTS {
             1
         } else {
@@ -1341,6 +1445,9 @@ impl RecordedFields<f64> for View<'_> {
                 .take()
                 .expect("a chunk per task");
             for (j, point) in points[bounds[k]..bounds[k + 1]].iter().enumerate() {
+                if own.is_some_and(|own| !own[bounds[k] + j]) {
+                    continue;
+                }
                 let mix = |side: usize, v: [f64; 3]| match &point.mix {
                     Some(mix) => {
                         std::array::from_fn(|i| (0..3).map(|k| mix[side][i][k] * v[k]).sum())
@@ -1367,6 +1474,24 @@ impl RecordedFields<f64> for View<'_> {
             task(0);
         } else {
             space.pool.run(tasks, &task);
+        }
+        drop(chunks);
+        if let Some(images) = images {
+            let times = |v: [f64; 3], signs: &[f64]| std::array::from_fn(|i| signs[i] * v[i]);
+            for &(j, i, signs) in &images.copies {
+                if wants.electric {
+                    frame.e[j] = times(frame.e[i], &signs[..3]);
+                    frame.d[j] = times(frame.d[i], &signs[..3]);
+                }
+                if wants.magnetic {
+                    frame.h[j] = times(frame.h[i], &signs[3..]);
+                    frame.b[j] = times(frame.b[i], &signs[3..]);
+                }
+                if wants.conductivity {
+                    frame.sigma[j] = frame.sigma[i];
+                    frame.sigma_m[j] = frame.sigma_m[i];
+                }
+            }
         }
     }
 
