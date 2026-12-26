@@ -51,6 +51,9 @@ const EXTRA_MODES: usize = 3;
 /// The largest share of a mode's power in the outer tenth of the plane
 /// beside a wall of the port's own.
 const EDGE_SHARE: f64 = 0.01;
+/// How far a mode may stray from its image, relative to its largest
+/// value, and still mirror: the mode solver's own accuracy.
+const MIRROR_TOLERANCE: f64 = 1e-6;
 /// Nodes a region's edge may move out to meet a conductor's wall.
 const SNAP_NODES: usize = 3;
 pub(super) const MU_0: f64 = 1.256_637_062_12e-6;
@@ -2017,6 +2020,48 @@ impl Measure {
 }
 
 impl PortMode {
+    /// Whether the mode, at the mode frequency and at every basis
+    /// frequency, mirrors itself through the grid plane normal to `axis`
+    /// at node `m` (ghosts counted): 1 if its tangential E is even there
+    /// (a magnetic wall), −1 if odd (an electric wall), `None` if neither,
+    /// if its plane is not cut by the grid plane or if its port is tilted.
+    pub fn parity(&self, plane: &PortPlane, axis: usize, m: usize) -> Option<f64> {
+        if plane.tilt.is_some() || plane.axes[0] == axis {
+            return None;
+        }
+        let unknowns = &plane.operator.unknowns;
+        let point =
+            |unknown: &super::modes::Unknown| plane.grid_p(unknown.a, unknown.b, plane.node_p());
+        let at: HashMap<(usize, [usize; 3]), usize> = unknowns
+            .iter()
+            .enumerate()
+            .map(|(k, unknown)| ((unknown.component, point(unknown)), k))
+            .collect();
+        // Each unknown's image through the plane, and the sign E takes
+        // there in the even part.
+        let mut images = Vec::with_capacity(unknowns.len());
+        for unknown in unknowns {
+            let component = plane.tangential(true, unknown.component);
+            let mut p = point(unknown);
+            p[axis] = match component.lattice()[axis] {
+                Lattice::Node => (2 * m).checked_sub(p[axis])?,
+                Lattice::Cell => (2 * m).checked_sub(p[axis] + 1)?,
+            };
+            let image = *at.get(&(unknown.component, p))?;
+            images.push((image, super::symmetry::Mirror::sign(component, axis, 1.0)));
+        }
+        let profiles = || self.basis.iter().chain([&self.launch]);
+        [1.0, -1.0].into_iter().find(|&parity| {
+            profiles().all(|profile| {
+                let largest = profile.u.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                images.iter().enumerate().all(|(k, &(image, sign))| {
+                    let image = profile.u[image] * sign * parity;
+                    (profile.u[k] - image).abs() <= MIRROR_TOLERANCE * largest
+                })
+            })
+        })
+    }
+
     /// Places the measurement on the grid: E's indices on the plane and
     /// H's on the cell planes either side.
     pub fn place(&mut self, plane: &PortPlane, space: &Space) {
@@ -2040,27 +2085,21 @@ impl PortMode {
         }
     }
 
-    /// The overlaps with the fields: (Σ on E, Σ on H) with the weights of
+    /// The values its overlaps read, E's then H's, each read once.
+    fn values(&self, fields: &Fields) -> (Vec<f64>, Vec<f64>) {
+        let read = |indices: &[usize]| indices.iter().map(|&i| fields.get(i)).collect();
+        (read(&self.measure.e), read(&self.measure.h))
+    }
+
+    /// The overlaps with `values`: (Σ on E, Σ on H) with the weights of
     /// part `part` of basis profile `k`, or the launch's for `k` past the
     /// basis.
-    fn overlaps(&self, fields: &Fields, k: usize, part: usize) -> (f64, f64) {
+    fn overlaps(&self, (e, h): &(Vec<f64>, Vec<f64>), k: usize, part: usize) -> (f64, f64) {
         let (electric, magnetic) = &self.measure.weights[k.min(self.basis.len())][part];
-
-        let e: f64 = self
-            .measure
-            .e
-            .iter()
-            .zip(electric)
-            .map(|(&i, w)| w * fields.get(i))
-            .sum();
-        let h: f64 = self
-            .measure
-            .h
-            .iter()
-            .zip(magnetic)
-            .map(|(&i, w)| w * fields.get(i))
-            .sum();
-        (e, h)
+        let dot = |values: &[f64], weights: &[f64]| -> f64 {
+            values.iter().zip(weights).map(|(v, w)| v * w).sum()
+        };
+        (dot(e, electric), dot(h, magnetic))
     }
 
     /// The array values its overlaps read.
@@ -2075,7 +2114,7 @@ impl PortMode {
     /// The outgoing wave now, with the profile at the mode frequency, √W;
     /// a tilted port's in step with the wave in the plane's middle.
     pub fn outgoing(&self, fields: &Fields) -> f64 {
-        let (e, h) = self.overlaps(fields, usize::MAX, 0);
+        let (e, h) = self.overlaps(&self.values(fields), usize::MAX, 0);
         if self.tilted {
             0.5 * (e + h)
         } else {
@@ -2090,7 +2129,7 @@ impl PortMode {
         if !self.tilted {
             return 0.0;
         }
-        let (e, h) = self.overlaps(fields, usize::MAX, 1);
+        let (e, h) = self.overlaps(&self.values(fields), usize::MAX, 1);
         0.5 * (e + h)
     }
 
@@ -2104,9 +2143,10 @@ impl PortMode {
     /// and `magnetic`.
     pub fn basis_overlaps(&self, fields: &Fields, electric: &mut [f64], magnetic: &mut [f64]) {
         let parts = self.parts();
+        let values = self.values(fields);
         for k in 0..self.basis.len() {
             for part in 0..parts {
-                let (e, h) = self.overlaps(fields, k, part);
+                let (e, h) = self.overlaps(&values, k, part);
                 electric[k * parts + part] = e;
                 magnetic[k * parts + part] = h;
             }
