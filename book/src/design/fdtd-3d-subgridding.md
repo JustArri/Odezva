@@ -628,8 +628,8 @@ corner, not the domain's, so the far field's phase moved with the box
 
 **Still open:**
 
-- **Waveguide ports.** Projects with waveguide ports run on the full
-  mesh; see [the proposal](#proposed-waveguide-ports).
+- **Waveguide ports on magnetic faces**, and local time steps with a
+  box that reaches a face; see [waveguide ports](#built-waveguide-ports).
 - **Energy balances, monitors of the whole domain, periodic faces**:
   not carried either; such a model runs on the full mesh with a note.
   (Until the merge with dev these failed the run: a test of mirrored
@@ -640,10 +640,11 @@ corner, not the domain's, so the far field's phase moved with the box
 - **Boxes on the GPU**: the GPU steps the one fine box; boxes in boxes
   run on the CPU.
 
-### Proposed: waveguide ports
+### Built: waveguide ports
 
 Status: proposed on 2026-12-26 at the user's request ("Build waveguide
-ports under subgridding"), not yet discussed.
+ports under subgridding") and built as proposed the same day, at their
+word ("Build as proposed"); see [as built](#as-built) below the plan.
 
 A waveguide port measures three cells inside the PML's inner edge, and
 its line runs on unchanged out through the PML to the domain's edge
@@ -697,6 +698,44 @@ those the box's sides cross the port face's PML.
    the box span that face.
 5. **GPU.** The GPU steps the fine box with the same lists; the
    stretched rows come to its kernels after the CPU's pass.
+
+#### As built
+
+- **Reaching a face.** `subgrid::faces` marks each port's face, and
+  across a port without a region its face's sides; `boxed` runs the box
+  to those faces, and to an electric face it would come within two of
+  its cells of (a board on its ground: 18 saved projects were refused
+  along z for it). On a face it reaches, the box's first fine cell is a
+  coarse cell too, so the PML that `Line` grows from it is the same on
+  both grids, cell for cell. The fine box's line there ends as the
+  domain does. A box that would reach every face is refused: it would
+  leave the coarse grid nothing.
+- **The coupling.** A face the box reaches has no surface; edges on the
+  domain's face are held by both grids, at a wall or behind the PML.
+  Each surface and hanging edge's faces are tagged with the axis their
+  difference runs along; those along an axis in whose PML the edge
+  lies form a group, summed, divided by κ there and given a ψ of its
+  own with the CPML's b and c at the edge's place on its grid. The
+  stretched variant was built and is what the tests measure; the
+  unstretched one was not needed.
+- **Local time steps** do not take the stretched rows: a box that
+  reaches a face steps both grids at its step, with a note. A port on a
+  magnetic face is refused: the magnetic wall's E is free on the face,
+  which the coupling's edges there would have to take.
+- **GPU.** The sums and the surface kernel loop over each row's groups,
+  ψ in a seventh buffer, the surface's groups first.
+
+**Measured** (`a_subgridded_line_ported_on_its_faces_matches_as_on_the_full_mesh`):
+an air microstrip 2 mm wide, 1 mm over its ground, with a 10 mm open
+stub, ported on both x faces over 40 × 20 mm: S within 0.001 of the full
+mesh's, the stub's dip at the same 7.13 GHz; the GPU within 10⁻⁶ of the
+CPU. A port region that cuts the line's field misled the first
+comparison. Over 16 × 6 mm, the full mesh's straight line reflected
+0.084 at 2 GHz and the subgridded one 0.020. A wider domain left the full
+mesh's 0.079, and an 8-cell margin, whose sides then lie where the full
+mesh's cells are coarse already, reproduced the full mesh exactly. With
+the generous region both reflect 0.003. So the walls of a tight region
+reflect on any mesh, and a box's sides near them change how much.
 
 **Tests:** a microstrip line and a branch-line coupler in open space,
 ported on the x faces, give the full mesh's S-parameters within 0.003;
