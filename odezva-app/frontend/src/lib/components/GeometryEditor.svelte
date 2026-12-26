@@ -24,6 +24,7 @@
     import gridIcon from '@iconify-icons/lucide/grid-3x3';
     import mirrorIcon from '@iconify-icons/lucide/flip-horizontal-2';
     import polarIcon from '@iconify-icons/lucide/rotate-cw';
+    import reimportIcon from '@iconify-icons/lucide/refresh-cw';
     import symmetricIcon from '@iconify-icons/lucide/snowflake';
     import sheetIcon from '@iconify-icons/lucide/square';
     import wireIcon from '@iconify-icons/lucide/spline';
@@ -2362,6 +2363,20 @@
                             {@render placeMarks(entry)}
                             {@render tagChips(entry.tags ?? [])}
                             {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
+                            {#if entry.kind === 'board' && entry.source}
+                                {@const board = entry}
+                                <button
+                                    type="button"
+                                    class="text-muted hover:text-fg shrink-0 rounded p-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                                    title="Re-import the board from its file, keeping its settings"
+                                    aria-label="Re-import {entry.name}"
+                                    onclick={(event) => {
+                                        event.stopPropagation();
+                                        reimportBoard(board);
+                                    }}>
+                                    <Icon icon={reimportIcon} class="size-3.5" />
+                                </button>
+                            {/if}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
                             {label(entry.kind).toLowerCase()} · {entry.kind === 'board'
