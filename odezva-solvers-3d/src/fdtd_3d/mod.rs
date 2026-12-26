@@ -426,8 +426,9 @@ impl Mesher for Rectilinear3d {
     }
 
     fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
-        // The mesh needs no port modes.
-        let problem = Problem::new(input, false, false).map_err(SolverError::Failed)?;
+        // The mesh needs no port modes; it shows boxes as a run on the CPU
+        // builds them.
+        let problem = Problem::new(input, false, true).map_err(SolverError::Failed)?;
         let mut diagnostic = problem.mesh_diagnostic();
         let mut mesh = GridMesh::new(
             &problem.space,
@@ -2304,17 +2305,89 @@ impl<'a> Problem<'a> {
                     &[&format!("cell_{name}")],
                 );
         }
-        diagnostic.array(
+        diagnostic = diagnostic.array(
             "cell_materials",
             Array::real("", self.cell_materials()),
             &[],
-        )
+        );
+        // With subgridding, the coarse grid around this one: its lines and
+        // the extent its PMLs sit outside of.
+        if let Some(outer) = &self.outer {
+            let lines = &outer.space.lines;
+            diagnostic = diagnostic.number(
+                "coarse_cells",
+                lines.iter().map(|line| line.h.len()).product::<usize>() as f64,
+                "",
+            );
+            for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+                let line = &lines[axis];
+                diagnostic = diagnostic
+                    .number(
+                        &format!("coarse_extent_{name}_start"),
+                        line.nodes[line.first],
+                        "m",
+                    )
+                    .number(
+                        &format!("coarse_extent_{name}_end"),
+                        line.nodes[line.last],
+                        "m",
+                    )
+                    .array(
+                        &format!("coarse_{name}"),
+                        Array::real("m", line.nodes.clone()),
+                        &[],
+                    );
+            }
+        }
+        // The boxes inside this grid, parents before their boxes: per box
+        // its level (1 inside this grid) and its line counts along x, y and
+        // z; its lines, and its cells' materials as in `cell_materials`,
+        // one box after another.
+        let mut levels = Vec::new();
+        let mut lines: [Vec<f64>; 3] = Default::default();
+        let mut cells = Vec::new();
+        let mut stack: Vec<(&subgrid::boxes::Child, usize)> =
+            self.boxes.iter().rev().map(|child| (child, 1)).collect();
+        while let Some((child, level)) = stack.pop() {
+            levels.push(level as f64);
+            for (axis, line) in child.space.lines.iter().enumerate() {
+                levels.push(line.nodes.len() as f64);
+                lines[axis].extend(&line.nodes);
+            }
+            cells.extend(self.cell_materials_on(&child.space.lines));
+            stack.extend(child.children.iter().rev().map(|c| (c, level + 1)));
+        }
+        if !levels.is_empty() {
+            diagnostic = diagnostic
+                .number(
+                    "box_points",
+                    self.boxes
+                        .iter()
+                        .map(subgrid::boxes::Child::points)
+                        .sum::<usize>() as f64,
+                    "",
+                )
+                .array("boxes", Array::real("", levels), &[])
+                .array("box_materials", Array::real("", cells), &[]);
+            for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+                diagnostic = diagnostic.array(
+                    &format!("box_{name}"),
+                    Array::real("m", std::mem::take(&mut lines[axis])),
+                    &[],
+                );
+            }
+        }
+        diagnostic
     }
 
     /// The material of each cell, at its center, by id: runs of cells,
     /// x fastest, then y, then z, as pairs of id and count.
     fn cell_materials(&self) -> Vec<f64> {
-        let lines = &self.space.lines;
+        self.cell_materials_on(&self.space.lines)
+    }
+
+    /// As `cell_materials`, on the cells of `lines`.
+    fn cell_materials_on(&self, lines: &[Line; 3]) -> Vec<f64> {
         let materials = &self.materials;
         let ids = self.material_ids();
         let [cx, cy, cz] = [0, 1, 2].map(|a| lines[a].h.len());

@@ -120,7 +120,9 @@
     const planeNames = { x: 'yz', y: 'xz', z: 'xy' } as const;
     let meshNormal = $state<'x' | 'y' | 'z'>('z');
     let meshIndex = $state<number | null>(null);
-    const meshLines = $derived(mesh ? mesh.lines[axisIndex[meshNormal]] : []);
+    /** Where the mesh plane may lie: every grid's lines, the coarse grid's
+     * and the boxes' with the solver's grid's. */
+    const meshLines = $derived(mesh ? mesh.planes[axisIndex[meshNormal]] : []);
     const planeIndex = $derived(
         Math.min(
             Math.max(meshIndex ?? Math.floor(meshLines.length / 2), 0),
@@ -210,7 +212,7 @@
         const camera = view?.camera;
         if (!mesh || !camera || !meshes.setting.show) return [];
         const n = axisIndex[meshNormal];
-        const at = mesh.lines[n][planeIndex];
+        const at = mesh.planes[n][planeIndex];
         if (at == null) return [];
         // Kept: the side away from the camera, and the plane itself.
         const side = camera.position.getComponent(n) >= at ? -1 : 1;
@@ -219,7 +221,7 @@
         // whole: float error at the cut would clip them in specks.
         const box = extent?.outer;
         const span = box ? Math.max(...[0, 1, 2].map((i) => box.max[i] - box.min[i])) : 1;
-        const near = mesh.lines[n]
+        const near = mesh.planes[n]
             .filter((line) => line !== at)
             .reduce((gap, line) => Math.min(gap, Math.abs(line - at)), Infinity);
         const slack = Math.min(1e-4 * Math.max(span, Math.abs(at)), 0.1 * near);
@@ -704,19 +706,36 @@
      * and along each axis, beside the domain's edge, the slabs of cells
      * too coarse to be fine (amber) or poor (red).
      */
-    /** The layer of cells beside the mesh plane on the kept side, filled with
-     * their materials' colors as the solver samples them; the background
-     * left clear. */
-    function addSection(n: number, u: number, v: number) {
-        const cells = mesh?.materials;
+    /** A grid's layer of cells beside the mesh plane on the kept side, filled
+     * with their materials' colors as the solver samples them; the
+     * background left clear, and so are the cells its boxes (`inner`)
+     * cover, where the boxes' own cells are drawn. */
+    function addSection(
+        n: number,
+        u: number,
+        v: number,
+        lines: number[][],
+        cells: Int32Array | null,
+        inner: number[][][]
+    ) {
         if (!mesh || !cells) return;
-        const lines = mesh.lines;
         const counts = [0, 1, 2].map((i) => lines[i].length - 1);
+        const at = mesh.planes[n][planeIndex];
+        // The boxes the plane cuts, by their spans across it.
+        const covered = inner
+            .filter((box) => box[n][0] <= at && at <= box[n][box[n].length - 1])
+            .map((box) => [box[u][0], box[u][box[u].length - 1], box[v][0], box[v].at(-1)!]);
+        // The grid's layer of cells beside the plane on the kept side; none
+        // where the plane lies outside it.
+        const along = lines[n];
+        const slack = 1e-9 * (along[along.length - 1] - along[0]);
+        if (at < along[0] - slack || at > along[along.length - 1] + slack) return;
+        const node = along.findIndex((line) => Math.abs(line - at) <= slack);
+        const below = node >= 0 ? node : along.findLastIndex((line) => line < at);
         const layerAt = Math.min(
-            Math.max(meshSide < 0 ? planeIndex - 1 : planeIndex, 0),
+            Math.max(node >= 0 && meshSide < 0 ? below - 1 : below, 0),
             counts[n] - 1
         );
-        const at = lines[n][planeIndex];
         const colors = new Map(
             details.materials.map((m) => [
                 m.id,
@@ -725,6 +744,12 @@
         );
         const cell: number[] = [0, 0, 0];
         const idAt = (a: number, b: number) => {
+            const [cu, cv] = [
+                (lines[u][a] + lines[u][a + 1]) / 2,
+                (lines[v][b] + lines[v][b + 1]) / 2
+            ];
+            if (covered.some(([u0, u1, v0, v1]) => u0 < cu && cu < u1 && v0 < cv && cv < v1))
+                return -1;
             cell[n] = layerAt;
             cell[u] = a;
             cell[v] = b;
@@ -798,10 +823,12 @@
         if (!mesh) return;
         const warn = themeColor('--color-warn');
         const danger = themeColor('--color-danger');
-        const lines = mesh.lines;
         const n = axisIndex[meshNormal];
         const [u, v] = [0, 1, 2].filter((i) => i !== n);
-        const at = lines[n][planeIndex];
+        const at = mesh.planes[n][planeIndex];
+        // The coarse grid around the solver's grid, with subgridding, else
+        // the solver's grid itself: the domain's whole mesh.
+        const lines = mesh.coarse?.lines ?? mesh.lines;
         const low = (i: number) => lines[i][0];
         const high = (i: number) => lines[i][lines[i].length - 1];
         const point = (a: number, b: number): Vec3 => {
@@ -811,26 +838,65 @@
             p[v] = b;
             return p;
         };
-        const positions: number[] = [];
-        for (const a of lines[u]) positions.push(...point(a, low(v)), ...point(a, high(v)));
-        for (const b of lines[v]) positions.push(...point(low(u), b), ...point(high(u), b));
-        const grid = new THREE.BufferGeometry();
-        grid.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        // Over everything, in a color that shows on bodies and background.
-        const gridLines = new THREE.LineSegments(
-            grid,
-            new THREE.LineBasicMaterial({
-                color: themeColor('--color-accent'),
-                transparent: true,
-                opacity: 0.75,
-                depthTest: false
-            })
+        const accent = themeColor('--color-accent');
+        /** A grid's lines on the plane, over its own span, if the plane cuts
+         * it: a parent's lines inside a box are the box's too, so each grid
+         * is drawn whole over its parent. */
+        const drawGrid = (grid: number[][], opacity: number) => {
+            const along = grid[n];
+            const slack = 1e-9 * (high(n) - low(n));
+            if (at < along[0] - slack || at > along[along.length - 1] + slack) return;
+            const [u0, u1] = [grid[u][0], grid[u][grid[u].length - 1]];
+            const [v0, v1] = [grid[v][0], grid[v][grid[v].length - 1]];
+            const positions: number[] = [];
+            for (const a of grid[u]) positions.push(...point(a, v0), ...point(a, v1));
+            for (const b of grid[v]) positions.push(...point(u0, b), ...point(u1, b));
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            // Over everything, in a color that shows on bodies and background.
+            const segments = new THREE.LineSegments(
+                geometry,
+                new THREE.LineBasicMaterial({
+                    color: accent,
+                    transparent: true,
+                    opacity,
+                    depthTest: false
+                })
+            );
+            segments.renderOrder = 10;
+            layer.add(segments);
+        };
+        // The coarse grid fainter than the solver's grid and its boxes.
+        if (mesh.coarse) drawGrid(mesh.coarse.lines, 0.45);
+        drawGrid(mesh.lines, 0.75);
+        for (const box of mesh.boxes) drawGrid(box.lines, 0.75);
+        // Each grid's section, inside its parent where no box of its own
+        // covers it: a box's children are the boxes a level deeper in it.
+        const within = (box: number[][], outer: number[][]) =>
+            [0, 1, 2].every((i) => outer[i][0] <= box[i][0] && box[i].at(-1)! <= outer[i].at(-1)!);
+        addSection(
+            n,
+            u,
+            v,
+            mesh.lines,
+            mesh.materials,
+            mesh.boxes.filter((box) => box.level === 1).map((box) => box.lines)
         );
-        gridLines.renderOrder = 10;
-        layer.add(gridLines);
-        addSection(n, u, v);
+        for (const box of mesh.boxes)
+            addSection(
+                n,
+                u,
+                v,
+                box.lines,
+                box.materials,
+                mesh.boxes
+                    .filter(
+                        (child) => child.level === box.level + 1 && within(child.lines, box.lines)
+                    )
+                    .map((child) => child.lines)
+            );
         // The plane's PML, around the extent, tinted as in 2D.
-        const inner = mesh.extent;
+        const inner = mesh.coarse?.extent ?? mesh.extent;
         const tint = (color: THREE.Color, opacity: number) =>
             new THREE.MeshBasicMaterial({
                 color,
@@ -852,7 +918,7 @@
             [strip.min[u], strip.max[u], strip.min[v], strip.max[v]] = [a0, a1, b0, b1];
             layer.add(faceQuad(strip, `${AXES[n]}_min` as Face, tint(warn, 0.1)));
         }
-        layer.add(boxLines({ min: mesh.extent.min, max: mesh.extent.max }, warn));
+        layer.add(boxLines({ min: inner.min, max: inner.max }, warn));
         const span = Math.max(...[0, 1, 2].map((i) => inner.max[i] - inner.min[i]));
         const thick = span * 0.012;
         for (const axis of [0, 1, 2]) {

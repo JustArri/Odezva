@@ -176,7 +176,69 @@ export type MeshView3d = {
     /** Each cell's material id, x fastest, then y, then z; null if the
      * mesher gives none. */
     materials: Int32Array | null;
+    /** With subgridding, the coarse grid around this one: its lines and the
+     * extent its PMLs sit outside of. */
+    coarse: { lines: Lines3; extent: { min: Vec3; max: Vec3 } } | null;
+    /** Finer boxes inside this grid, each before the boxes inside it. */
+    boxes: MeshBox[];
+    /** Every grid's lines along each axis, merged: where the mesh plane may
+     * lie. */
+    planes: Lines3;
 };
+
+type Vec3 = [number, number, number];
+type Lines3 = [number[], number[], number[]];
+
+/** A box of finer cells: 1 inside the solver's grid, 2 inside a box; its
+ * cells' materials as the solver's grid's. */
+export type MeshBox = { level: number; lines: Lines3; materials: Int32Array | null };
+
+/** The boxes from their levels and line counts and their lines. */
+function meshBoxes(mesh: DiagnosticResultArray, metersPerUnit: number): MeshBox[] {
+    const table = mesh.arrays['boxes'];
+    if (!table || table.dtype !== 'real') return [];
+    const counts = table.values as number[];
+    const lines = (['x', 'y', 'z'] as const).map((a) =>
+        reals(mesh, `box_${a}`).map((value) => value / metersPerUnit)
+    );
+    const runs = mesh.arrays['box_materials'];
+    const stream = runs && runs.dtype === 'real' ? (runs.values as number[]) : null;
+    let run = 0;
+    const at = [0, 0, 0];
+    const boxes: MeshBox[] = [];
+    for (let k = 0; k + 3 < counts.length; k += 4) {
+        const box = [0, 1, 2].map((a) => {
+            const taken = lines[a].slice(at[a], at[a] + counts[k + 1 + a]);
+            at[a] += counts[k + 1 + a];
+            return taken;
+        }) as Lines3;
+        // Each box's runs end with its cells.
+        let materials: Int32Array | null = null;
+        if (stream) {
+            const cells = box.reduce((product, nodes) => product * (nodes.length - 1), 1);
+            materials = new Int32Array(cells);
+            let filled = 0;
+            while (filled < cells && run + 1 < stream.length) {
+                const count = Math.min(stream[run + 1], cells - filled);
+                materials.fill(stream[run], filled, filled + count);
+                filled += count;
+                run += 2;
+            }
+            if (filled !== cells) materials = null;
+        }
+        boxes.push({ level: counts[k], lines: box, materials });
+    }
+    return boxes;
+}
+
+/** Lines merged in order, those within `tolerance` of one taken once. */
+export function mergedLines(sets: number[][], tolerance: number): number[] {
+    const all = sets.flat().sort((a, b) => a - b);
+    const merged: number[] = [];
+    for (const line of all)
+        if (!merged.length || line - merged[merged.length - 1] > tolerance) merged.push(line);
+    return merged;
+}
 
 /** Each cell's material from runs of `[id, count, …]`, or null without them. */
 function cellMaterials(mesh: DiagnosticResultArray, cells: number): Int32Array | null {
@@ -202,6 +264,25 @@ export function meshView3d(mesh: DiagnosticResultArray, metersPerUnit: number): 
     );
     const scaled = (name: string) => number(mesh, name) / metersPerUnit;
     const all = sizes.flat();
+    const coarse = mesh.arrays['coarse_x']
+        ? {
+              lines: axes.map((a) =>
+                  reals(mesh, `coarse_${a}`).map((value) => value / metersPerUnit)
+              ) as Lines3,
+              extent: {
+                  min: axes.map((a) => scaled(`coarse_extent_${a}_start`)) as Vec3,
+                  max: axes.map((a) => scaled(`coarse_extent_${a}_end`)) as Vec3
+              }
+          }
+        : null;
+    const boxes = meshBoxes(mesh, metersPerUnit);
+    const planes = [0, 1, 2].map((i) => {
+        const span = (coarse?.lines[i] ?? lines[i]).at(-1)! - (coarse?.lines[i] ?? lines[i])[0];
+        return mergedLines(
+            [coarse?.lines[i] ?? [], lines[i], ...boxes.map((box) => box.lines[i])],
+            1e-9 * span
+        );
+    }) as Lines3;
     return {
         lines: lines as MeshView3d['lines'],
         extent: {
@@ -212,6 +293,9 @@ export function meshView3d(mesh: DiagnosticResultArray, metersPerUnit: number): 
         sizes: [Math.min(...all), Math.max(...all)],
         fewest: number(mesh, 'fewest_cells_per_wavelength'),
         runs: runs as MeshView3d['runs'],
-        materials: cellMaterials(mesh, sizes[0].length * sizes[1].length * sizes[2].length)
+        materials: cellMaterials(mesh, sizes[0].length * sizes[1].length * sizes[2].length),
+        coarse,
+        boxes,
+        planes
     };
 }

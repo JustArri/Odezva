@@ -7742,6 +7742,55 @@ fn a_smaller_sphere_beside_it_goes_to_a_box_inside_its_box() {
     }
 }
 
+/// The mesh preview shows the coarse grid around the solver's grid and
+/// the boxes in it, each with its lines.
+#[test]
+fn the_mesh_shows_the_coarse_grid_and_the_boxes_in_boxes() {
+    let mut project = fed_dipole();
+    for (k, (z, radius)) in [("100", "8"), ("116", "1.5")].into_iter().enumerate() {
+        project
+            .create_object(ObjectInput::new(
+                &format!("sphere {k}"),
+                PEC,
+                Shape::Sphere {
+                    center: point("100", "80", z),
+                    radius: radius.into(),
+                },
+            ))
+            .unwrap();
+    }
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d")
+                .with("cells_per_wavelength", "20")
+                .with("subgrid_ratio", "3")
+                .with("subgrid_margin", "2")
+                .with("cells_per_radius", "4")
+                .with_choice("subgrid_steps", "shared"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let mesh = crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+    let reals = |name: &str| real(&mesh.arrays[name].array.data).to_vec();
+    let (x, coarse) = (reals("x"), reals("coarse_x"));
+    assert!(coarse[0] < x[0] && x[x.len() - 1] < coarse[coarse.len() - 1]);
+    // Level, then line counts along x, y and z, per box.
+    let boxes = reals("boxes");
+    assert_eq!(boxes.len(), 8, "{boxes:?}");
+    assert_eq!((boxes[0], boxes[4]), (1.0, 2.0));
+    let box_x = reals("box_x");
+    assert_eq!(box_x.len() as f64, boxes[1] + boxes[5]);
+    // The inner box lies in the outer one, the outer in the solver's grid.
+    let outer = (box_x[0], box_x[boxes[1] as usize - 1]);
+    let inner = (box_x[boxes[1] as usize], box_x[box_x.len() - 1]);
+    assert!(x[0] < outer.0 && outer.1 < x[x.len() - 1]);
+    assert!(
+        outer.0 <= inner.0 && inner.1 <= outer.1,
+        "{outer:?} {inner:?}"
+    );
+}
+
 #[test]
 fn a_subgridded_dipole_matches_as_on_the_fully_fine_grid() {
     let mut project = fed_dipole();
