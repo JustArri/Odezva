@@ -1205,14 +1205,14 @@ const SUBGRID_SAVES: f64 = 0.7;
 /// The fine box's cells kept past the model's margin, at least: room for
 /// local steps' response, and for a plane wave's box (two cells in) or a
 /// far field's (one).
-/// Per axis and end, whether the domain's face is an electric wall.
-fn electric_faces(model: &Model) -> [[bool; 2]; 3] {
+/// Per axis and end, whether the domain's face is a `kind` face.
+fn faces_of(model: &Model, kind: Boundary) -> [[bool; 2]; 3] {
     let b = &model.domain.boundaries;
-    let electric = |face: Option<Boundary>| face == Some(Boundary::Electric);
+    let is = |face: Option<Boundary>| face == Some(kind);
     [
-        [electric(b.x_min), electric(b.x_max)],
-        [electric(b.y_min), electric(b.y_max)],
-        [electric(Some(b.z_min)), electric(Some(b.z_max))],
+        [is(b.x_min), is(b.x_max)],
+        [is(b.y_min), is(b.y_max)],
+        [is(Some(b.z_min)), is(Some(b.z_max))],
     ]
 }
 
@@ -2142,7 +2142,8 @@ impl<'a> Problem<'a> {
                                 &lines,
                                 reach,
                                 faces,
-                                electric_faces(model),
+                                faces_of(model, Boundary::Electric),
+                                faces_of(model, Boundary::Open),
                                 margin,
                                 box_cells(settings, model, ratio),
                                 (near / index, near * max_cell_far),

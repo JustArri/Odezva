@@ -7597,8 +7597,10 @@ fn microstrip_port_warnings(half: f64) -> Vec<String> {
 /// The S-matrix and notes of an air microstrip 2 mm wide, 1 mm over an
 /// electric floor, with an open stub 10 mm long off its middle, ported on
 /// both x faces over 40 × 20 mm, its sheets meshed in 0.5 mm cells, run
-/// by `solver`; `subgrid` as `Subgrid::subgrid` takes it.
-fn stub_line(solver: &str, subgrid: &str) -> (Vec<f64>, Vec<Complex>, Vec<String>) {
+/// by `solver`; `subgrid` as `Subgrid::subgrid` takes it. With `ground`
+/// the floor is a sheet under an open face instead, running out through
+/// the PML of the x and y faces.
+fn stub_line(solver: &str, subgrid: &str, ground: bool) -> (Vec<f64>, Vec<Complex>, Vec<String>) {
     use crate::data::{
         geometry::Axis,
         node::{NodeInput, NodeKind},
@@ -7616,24 +7618,32 @@ fn stub_line(solver: &str, subgrid: &str) -> (Vec<f64>, Vec<Complex>, Vec<String
                 x_max: Some(Boundary::Open),
                 y_min: Some(Boundary::Open),
                 y_max: Some(Boundary::Open),
-                z_min: Boundary::Electric,
+                z_min: if ground {
+                    Boundary::Open
+                } else {
+                    Boundary::Electric
+                },
                 z_max: Boundary::Open,
             }),
             ..Default::default()
         })
         .unwrap();
     let mut sheets = Vec::new();
-    for (name, (x0, y0), (x1, y1)) in [
-        ("strip", ("0", "29"), ("30", "31")),
-        ("stub", ("14", "31"), ("16", "41")),
-    ] {
+    let floor = [("ground", ("0", "0"), ("30", "60"), "0")];
+    for (name, (x0, y0), (x1, y1), at) in [
+        ("strip", ("0", "29"), ("30", "31"), "1"),
+        ("stub", ("14", "31"), ("16", "41"), "1"),
+    ]
+    .into_iter()
+    .chain(floor.into_iter().filter(|_| ground))
+    {
         sheets.push(
             project
                 .create_node(NodeInput::new(
                     name,
                     NodeKind::Sheet {
                         axis: Axis::Z,
-                        at: "1".into(),
+                        at: at.into(),
                         material: Some(PEC),
                         profile: Shape::Box {
                             min: Point::new(Some(x0.into()), Some(y0.into()), None),
@@ -7705,43 +7715,47 @@ fn stub_line(solver: &str, subgrid: &str) -> (Vec<f64>, Vec<Complex>, Vec<String
 
 #[test]
 fn a_subgridded_line_ported_on_its_faces_matches_as_on_the_full_mesh() {
-    // The fine box reaches both ports' faces through the PML and the
-    // floor it stands on; its sides cross the x faces' PML.
-    let started = std::time::Instant::now();
-    let (frequencies, full, _) = stub_line("fdtd_3d", "0");
-    let full_time = started.elapsed();
-    let started = std::time::Instant::now();
-    let (_, sub, notes) = stub_line("fdtd_3d", "3");
-    let sub_time = started.elapsed();
-    eprintln!("notes: {notes:?}; {sub_time:.1?} against {full_time:.1?}");
-    assert!(
-        notes.iter().any(|n| n.starts_with("subgridded")),
-        "{notes:?}"
-    );
-    let worst = full
-        .iter()
-        .zip(&sub)
-        .map(|(a, b)| (*a - *b).abs())
-        .fold(0.0, f64::max);
-    // S21 at its dip, the stub's quarter wave.
-    let s21 = |s: &[Complex]| {
-        (0..frequencies.len())
-            .map(|k| s[4 * k + 2])
-            .collect::<Vec<_>>()
-    };
-    let dip = |s: &[Complex]| {
-        let s21 = s21(s);
-        let k = (0..s21.len())
-            .min_by(|&i, &j| s21[i].abs().total_cmp(&s21[j].abs()))
-            .unwrap();
-        (frequencies[k], s21[k].abs())
-    };
-    eprintln!(
-        "S apart by up to {worst:.4}; S21 dip full {:?}, subgridded {:?}",
-        dip(&full),
-        dip(&sub)
-    );
-    assert!(worst < 0.003, "S apart by {worst}");
+    // On an electric floor; then on a ground sheet that runs out through
+    // the x and y faces' PML, the box reaching those faces too.
+    for ground in [false, true] {
+        // The fine box reaches both ports' faces through the PML and the
+        // floor it stands on; its sides cross the x faces' PML.
+        let started = std::time::Instant::now();
+        let (frequencies, full, _) = stub_line("fdtd_3d", "0", ground);
+        let full_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let (_, sub, notes) = stub_line("fdtd_3d", "3", ground);
+        let sub_time = started.elapsed();
+        eprintln!("notes: {notes:?}; {sub_time:.1?} against {full_time:.1?}");
+        assert!(
+            notes.iter().any(|n| n.starts_with("subgridded")),
+            "{notes:?}"
+        );
+        let worst = full
+            .iter()
+            .zip(&sub)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0, f64::max);
+        // S21 at its dip, the stub's quarter wave.
+        let s21 = |s: &[Complex]| {
+            (0..frequencies.len())
+                .map(|k| s[4 * k + 2])
+                .collect::<Vec<_>>()
+        };
+        let dip = |s: &[Complex]| {
+            let s21 = s21(s);
+            let k = (0..s21.len())
+                .min_by(|&i, &j| s21[i].abs().total_cmp(&s21[j].abs()))
+                .unwrap();
+            (frequencies[k], s21[k].abs())
+        };
+        eprintln!(
+            "S apart by up to {worst:.4}; S21 dip full {:?}, subgridded {:?}",
+            dip(&full),
+            dip(&sub)
+        );
+        assert!(worst < 0.003, "S apart by {worst}");
+    }
 }
 
 #[test]
@@ -7750,8 +7764,8 @@ fn the_gpu_steps_a_box_through_the_pml_as_the_cpu_does() {
         eprintln!("skipped: {why}");
         return;
     }
-    let (_, cpu, _) = stub_line("fdtd_3d", "3");
-    let (_, gpu, notes) = stub_line("fdtd_3d_gpu", "3");
+    let (_, cpu, _) = stub_line("fdtd_3d", "3", false);
+    let (_, gpu, notes) = stub_line("fdtd_3d_gpu", "3", false);
     assert!(
         notes.iter().any(|n| n.starts_with("subgridded")),
         "{notes:?}"

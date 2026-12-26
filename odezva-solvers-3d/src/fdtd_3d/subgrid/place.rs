@@ -243,13 +243,16 @@ pub(in super::super) fn surrounded(model: &Model) -> bool {
 /// on to the domain's face, its PML and all: the coarse grid takes the
 /// same first cell there, so both grids' PML cells are the same. It runs
 /// on to an electric face of `walls` too where it would come closer to it
-/// than its two cells, as a board on its ground does.
+/// than its two cells, as a board on its ground does, and to an open face
+/// of `open` that the model reaches, as a ground plane that runs out
+/// through the PML does.
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn boxed(
     lines: &[Line; 3],
     reach: [(f64, f64); 3],
     faces: [[bool; 2]; 3],
     walls: [[bool; 2]; 3],
+    open: [[bool; 2]; 3],
     margin: f64,
     cells: usize,
     (near, far): (f64, f64),
@@ -308,7 +311,7 @@ pub(in super::super) fn boxed(
         let first = match faces[a][0] {
             true => 0,
             false => match low_side() {
-                Err(_) if walls[a][0] => {
+                Err(_) if walls[a][0] || (open[a][0] && low <= nodes[0] + tolerance) => {
                     faces[a][0] = true;
                     0
                 }
@@ -318,7 +321,10 @@ pub(in super::super) fn boxed(
         let last = match faces[a][1] {
             true => nodes.len() - 1,
             false => match high_side() {
-                Err(_) if walls[a][1] => {
+                Err(_)
+                    if walls[a][1]
+                        || (open[a][1] && high >= nodes[nodes.len() - 1] - tolerance) =>
+                {
                     faces[a][1] = true;
                     nodes.len() - 1
                 }
