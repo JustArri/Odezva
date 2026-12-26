@@ -368,9 +368,9 @@ Left from the [conversion results](conversion.md):
   ([2D FDTD](fdtd-2d.md#symmetries-later)). The 3D FDTD detects mirror
   planes on its grid and steps half, a quarter or an eighth of it for
   runs driven on them or by waveguide modes the planes cut, and steps
-  mirrored discrete ports' runs together as even and odd parts, on the
-  CPU and the GPU (built); mirrored waveguide port pairs, plane waves
-  and the energy balance in half runs are next
+  mirrored ports' runs, discrete or waveguide, together as even and odd
+  parts, on the CPU and the GPU (built); plane waves and the energy
+  balance in half runs are next
   ([Mirror planes in the 3D FDTD](fdtd-3d-symmetry.md)).
 - **Arrays**: lattices of a repeated group with index variables (`$i`,
   `$j`) in its expressions are built, as the geometry tree's array nodes,

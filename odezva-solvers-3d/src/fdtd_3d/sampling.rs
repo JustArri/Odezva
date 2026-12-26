@@ -142,6 +142,8 @@ pub(super) struct GridMesh<'a> {
 struct Folded {
     fluxes: Vec<[(usize, f64); 3]>,
     lossy: Vec<(usize, f64)>,
+    /// Per port mode, the reads of its overlaps: E's, then H's.
+    modes: Vec<[Vec<(usize, f64)>; 2]>,
 }
 
 /// A tap's points that are another's image through a half run's planes:
@@ -1306,6 +1308,17 @@ impl View<'_> {
         }
     }
 
+    /// The fields' array value at `index`, the parts' together.
+    fn get(&self, index: usize) -> f64 {
+        match self.mix {
+            None => self.fields.get(index),
+            Some(mix) => mix
+                .iter()
+                .map(|(weight, part)| weight * part.fields.get(index))
+                .sum(),
+        }
+    }
+
     /// `component` at array index `index`, the parts' together.
     #[inline]
     fn at(&self, component: Component, index: usize) -> f64 {
@@ -1315,6 +1328,49 @@ impl View<'_> {
                 .iter()
                 .map(|(weight, part)| weight * part.fields.at(component, index))
                 .sum(),
+        }
+    }
+
+    /// The values port mode `k`'s overlaps read, the parts' together.
+    fn mode_values(&self, k: usize) -> (Vec<f64>, Vec<f64>) {
+        if let Some(folded) = self.folded() {
+            let [e, h] = &folded.modes[k];
+            let read = |list: &[(usize, f64)]| {
+                list.iter()
+                    .map(|&(at, sign)| sign * self.fields.value(at))
+                    .collect()
+            };
+            return (read(e), read(h));
+        }
+        let (e, h) = self.mesh.ports.modes[k].measured();
+        let read = |list: &[usize]| list.iter().map(|&at| self.get(at)).collect();
+        (read(e), read(h))
+    }
+
+    /// The port modes' outgoing waves, the first of `outgoing`.
+    fn mode_waves(&self, outgoing: &mut [f64]) {
+        for (k, (wave, mode)) in outgoing.iter_mut().zip(&self.mesh.ports.modes).enumerate() {
+            *wave = mode.outgoing(&self.mode_values(k));
+        }
+    }
+
+    /// The discrete ports' waves, past the modes' in `outgoing`.
+    fn sheet_waves(&self, outgoing: &mut [f64]) {
+        // A discrete port's V − V_s/2 over √R, V_s while it drives.
+        let Some(sheets) = self.sheet_values() else {
+            return;
+        };
+        let rest = &mut outgoing[self.mesh.ports.modes.len()..];
+        for (wave, &(_, sheet, resistance)) in rest.iter_mut().zip(&self.mesh.discrete) {
+            let own: f64 = self
+                .sheets
+                .iter()
+                .flatten()
+                .filter(|(driven, _)| *driven == sheet)
+                .map(|(_, source)| source / 2.0)
+                .sum();
+            let scale = self.mesh.edges.scale(sheet);
+            *wave = scale * (sheets[sheet] - own) / resistance.sqrt();
         }
     }
 
@@ -1351,6 +1407,17 @@ impl View<'_> {
                 .map(|point| match *point {
                     LossPoint::Material(component, index) => mirror.fold(component, index),
                     _ => (0, 0.0),
+                })
+                .collect(),
+            modes: self
+                .mesh
+                .ports
+                .modes
+                .iter()
+                .map(|mode| {
+                    let (e, h) = mode.measured();
+                    let fold = |list: &[usize]| list.iter().map(|&i| self.fields.fold(i)).collect();
+                    [fold(e), fold(h)]
                 })
                 .collect(),
         });
@@ -1548,25 +1615,8 @@ impl RecordedFields<f64> for View<'_> {
     }
 
     fn waves(&self, outgoing: &mut [f64]) {
-        for (wave, mode) in outgoing.iter_mut().zip(&self.mesh.ports.modes) {
-            *wave = mode.outgoing(self.fields);
-        }
-        // A discrete port's V − V_s/2 over √R, V_s while it drives.
-        let Some(sheets) = self.sheet_values() else {
-            return;
-        };
-        let rest = &mut outgoing[self.mesh.ports.modes.len()..];
-        for (wave, &(_, sheet, resistance)) in rest.iter_mut().zip(&self.mesh.discrete) {
-            let own: f64 = self
-                .sheets
-                .iter()
-                .flatten()
-                .filter(|(driven, _)| *driven == sheet)
-                .map(|(_, source)| source / 2.0)
-                .sum();
-            let scale = self.mesh.edges.scale(sheet);
-            *wave = scale * (sheets[sheet] - own) / resistance.sqrt();
-        }
+        self.mode_waves(outgoing);
+        self.sheet_waves(outgoing);
     }
 
     fn source(&self, drive: usize) -> Option<(f64, f64)> {
@@ -1582,17 +1632,20 @@ impl RecordedFields<f64> for View<'_> {
     }
 
     fn quadrature_waves(&self, values: &mut [f64]) {
-        for (value, mode) in values.iter_mut().zip(&self.mesh.ports.modes) {
-            *value = mode.quadrature(self.fields);
+        for (k, (value, mode)) in values.iter_mut().zip(&self.mesh.ports.modes).enumerate() {
+            *value = match mode.tilted {
+                true => mode.quadrature(&self.mode_values(k)),
+                false => 0.0,
+            };
         }
     }
 
     fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
         let mut at = 0;
-        for mode in &self.mesh.ports.modes {
+        for (k, mode) in self.mesh.ports.modes.iter().enumerate() {
             let count = mode.basis.len() * mode.parts();
             mode.basis_overlaps(
-                self.fields,
+                &self.mode_values(k),
                 &mut electric[at..at + count],
                 &mut magnetic[at..at + count],
             );
@@ -1751,6 +1804,11 @@ pub(super) struct PartReads {
     losses: RefCell<(bool, Vec<Vec<Loss<f64>>>)>,
     huygens: RefCell<Vec<(usize, bool, Vec<(Vec<f64>, Vec<f64>)>)>>,
     fluxes: RefCell<(bool, Vec<[Vec<f64>; 4]>)>,
+    /// Per part, the port modes' outgoing waves, their quadratures, and
+    /// their basis overlaps on E then on H.
+    waves: RefCell<(bool, Vec<Vec<f64>>)>,
+    quadratures: RefCell<(bool, Vec<Vec<f64>>)>,
+    basis: RefCell<(bool, Vec<Vec<f64>>)>,
 }
 
 impl PartReads {
@@ -1760,6 +1818,9 @@ impl PartReads {
             entry.2 = false;
         }
         self.losses.get_mut().0 = false;
+        self.waves.get_mut().0 = false;
+        self.quadratures.get_mut().0 = false;
+        self.basis.get_mut().0 = false;
         for entry in self.huygens.get_mut() {
             entry.1 = false;
         }
@@ -1778,6 +1839,33 @@ pub(super) struct Mixed<'a> {
     pub parts: &'a [View<'a>],
     pub weights: &'a [f64],
     pub reads: &'a PartReads,
+}
+
+impl Mixed<'_> {
+    /// `out` from reads every run of the group shares: each part's read
+    /// once a step into `cache` by `read`, and summed with the run's
+    /// weights.
+    fn shared(
+        &self,
+        cache: &RefCell<(bool, Vec<Vec<f64>>)>,
+        out: &mut [f64],
+        read: impl Fn(&View<'_>, &mut [f64]),
+    ) {
+        let mut cache = cache.borrow_mut();
+        let (fresh, parts) = &mut *cache;
+        if !*fresh {
+            parts.resize_with(self.parts.len(), Vec::new);
+            for (part, one) in self.parts.iter().zip(parts.iter_mut()) {
+                one.resize(out.len(), 0.0);
+                read(part, one);
+            }
+            *fresh = true;
+        }
+        out.fill(0.0);
+        for (one, &weight) in parts.iter().zip(self.weights) {
+            add(out, one, weight);
+        }
+    }
 }
 
 /// `sum` += `weight` · `value`, element by element.
@@ -1837,7 +1925,11 @@ impl RecordedFields<f64> for Mixed<'_> {
     }
 
     fn waves(&self, outgoing: &mut [f64]) {
-        self.view.waves(outgoing);
+        let modes = self.view.mesh.ports.modes.len();
+        self.shared(&self.reads.waves, &mut outgoing[..modes], |part, out| {
+            part.mode_waves(out)
+        });
+        self.view.sheet_waves(outgoing);
     }
 
     fn losses(&self, losses: &mut [Loss<f64>]) {
@@ -1889,11 +1981,20 @@ impl RecordedFields<f64> for Mixed<'_> {
     }
 
     fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
-        self.view.basis_waves(electric, magnetic);
+        let split = electric.len();
+        let mut both = vec![0.0; split + magnetic.len()];
+        self.shared(&self.reads.basis, &mut both, |part, out| {
+            let (e, h) = out.split_at_mut(split);
+            part.basis_waves(e, h);
+        });
+        electric.copy_from_slice(&both[..split]);
+        magnetic.copy_from_slice(&both[split..]);
     }
 
     fn quadrature_waves(&self, values: &mut [f64]) {
-        self.view.quadrature_waves(values);
+        self.shared(&self.reads.quadratures, values, |part, out| {
+            part.quadrature_waves(out)
+        });
     }
 
     fn huygens(&self, surface: usize, e: &mut [f64], h: &mut [f64]) {
