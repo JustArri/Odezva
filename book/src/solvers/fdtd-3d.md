@@ -40,7 +40,8 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `thin_layers` | Mesh | a number ≥ 0: a dielectric box thinner along an axis than this share of the cells around it gets no lines along it and is averaged into them; 0 meshes every layer | 0.5 |
 | `subpixel` | Mesh | 1 to 16: samples per axis over a dual cell where materials meet; 1 staircases | 4 |
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
-| `subgrid_ratio` | Subgridding | 0 to 5: up to how many fine cells a coarse cell groups per axis around the model's fine box; 0 or 1 off | 0 |
+| `subgrid` | Subgridding | `auto`: a fine box in a coarse grid where its points and the grid's come to under 70 % of the full mesh's; `on`: wherever the model allows it; `off`: the full mesh ([Subgridding](#subgridding)) | `auto` |
+| `subgrid_ratio` | Subgridding | 2 to 5: up to how many fine cells a coarse cell groups per axis around the model's fine box | 3 |
 | `subgrid_margin` | Subgridding | 0 to 10: how far the fine box reaches past the model, in the background's cells | 2 |
 | `subgrid_steps` | Subgridding | `shared`: both grids at the fine box's step; `local`: the coarse grid at its own, with a solve on the box's surface each step that keeps the energy ([design](../design/fdtd-3d-subgridding.md#phase-4-in-the-cpu-solver)); about twice as fast in a large domain, a little slower in a small one | `local` |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
@@ -497,18 +498,23 @@ the results match the whole run's to rounding.
 
 A rectilinear mesh runs each line the model needs through the whole
 domain, so a small model fills whole slabs of it with fine cells. With
-`subgrid_ratio` above 1 the solver, and
+`subgrid` `auto`, the default, the solver, and
 [`fdtd_3d_gpu`](fdtd-3d-gpu.md#subgridding), steps the model in a fine
-box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
+box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)),
+where the box's points and the coarse grid's come to under 70 % of the
+full mesh's; `on` does so wherever the model allows it:
 
 1. The mesh is meshed as above. The box spans the conductors, the
    sheets, wires, elements and discrete ports, and the outputs' points
    and regions, widened by `subgrid_margin` cells of the background's
    size. Inside it the fine lines stay. Dielectrics may reach outside
-   it. A face whose padding is automatic is padded at least
-   `subgrid_margin` + 2 · `subgrid_ratio` + 2 background cells, room for
-   the margin, two coarse cells and one more; padding set by hand stays
-   as set, and where it leaves no room the run notes `not subgridded: …`.
+   it. With local steps the box keeps at least `subgrid_ratio` + 3 of
+   its cells past the model, and around a plane wave's or far field's
+   box 4. A face whose padding is automatic is padded at least the
+   larger of `subgrid_margin` and those cells, plus 2 · `subgrid_ratio`
+   + 2 background cells, room for two coarse cells and one more; padding
+   set by hand stays as set, and where it leaves no room the run notes
+   `not subgridded: …`.
 2. The coarse grid groups the box's lines, up to `subgrid_ratio` fine
    cells per coarse cell and no larger than the background's cell, so
    each coarse line inside the box is a fine line too; outside it, it
@@ -528,7 +534,8 @@ box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
 
 The run notes `subgridded: a fine box of … points in a coarse grid of
 …`, or why it was not (`not subgridded: the model with its margin
-reaches the domain's faces along x`: then it runs on the full mesh).
+reaches the domain's faces along x`, or `… would save too little
+against the full mesh's …`: then it runs on the full mesh).
 A plane wave's total-field box and a far field's box (with no region of
 its own) lie inside the fine box, two cells and one cell inside its
 faces, as they lie inside a domain's open faces, so the coarse grid

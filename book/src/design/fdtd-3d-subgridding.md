@@ -412,7 +412,8 @@ on the RFID tags, nothing on the rest).
 6. **On the GPU.**
 7. **On by default**: a setting `subgrid`, `auto` or `off`, once the
    validation suite runs to its tolerances with it; the run notes the
-   boxes it made.
+   boxes it made. Built 2026-12-26 with an `on` as well
+   ([below](#built-on-by-default)).
 
 Each phase is measured on these projects: cells, time step, run time,
 and the change of their S-parameters against the full mesh.
@@ -591,6 +592,53 @@ radius 8 mm above it goes to a box in the first box: with local steps
 (3, then 9 steps per parent step) the run is off the fully fine one by
 0.0097, shared steps by 0.0098 in seven times the time; the second
 level's surface adds its own interpolation.
+
+### Built: on by default
+
+`subgrid` is `auto` by default, with `on` and `off`; `subgrid_ratio`
+runs from 2 to 5, 3 by default. Auto subgrids where the fine box's and
+the coarse grid's points come to under 70 % of the full mesh's: on a
+model whose mesh is nearly uniform (a sphere in a box) the coarse grid
+is the full mesh again and the coupling only costs time, so the CPU ran
+the Mie sphere in 18 s subgridded against 9 s. On subgrids wherever the
+model allows it, and the tests of the coupling, whose models are small,
+use it. Tests that do not test subgridding hold it off.
+
+Automatic padding grows to the larger of `subgrid_margin` and the cells
+the box keeps (`subgrid_ratio` + 3 for local steps, 4 around a wave's or
+far field's box), plus 2 · `subgrid_ratio` + 2 background cells.
+
+Validation on the 11 projects (their own setups, on the GPU solver: one
+fine box, and the small ones again on the CPU, boxes and local steps):
+
+| Project | Subgridding | Largest change against the full mesh | Run time |
+|---|---|---|---|
+| KiCad match, imported | fine box 297 k, coarse 576 k | \|ΔS\| 0.0003 | 577 → 339 s |
+| Drawn match, exported | fine box 307 k, coarse 594 k | \|ΔS\| 0.0002 | 583 → 348 s |
+| RFID tag, flex PCB | fine box 76 k, coarse 165 k | \|ΔS\| 0.0002 (CPU too) | CPU 63 → 42 s |
+| RFID tag, coupled loop | fine box 85 k, coarse 177 k | \|ΔS\| 0.0003 (CPU too) | CPU 135 → 87 s |
+| c26 dipole | 95 % of the points: full mesh under auto; on: | \|ΔS\| 0.0003, directivity 0.6 % | – |
+| c32 Mie sphere | 118 %: full mesh under auto; on: | RCS 1 %, directivity 1.1 %, E's phase after the fix below | slower |
+| c28 patch, c30 helix | padding set by hand leaves no room | – | – |
+| c15 magic tee, c50 Wilkinson, circulator | waveguide ports: not yet | – | – |
+
+The Mie sphere found a bug: a plane wave was timed from the fine box's
+corner, not the domain's, so the far field's phase moved with the box
+(1.6 rad at ka = 3; [pitfall](pitfalls.md#a-subgridded-far-field-whose-phase-moved-with-the-box)).
+
+**Still open:**
+
+- **Waveguide ports.** The fine box would have to reach the port's
+  face, through the coarse grid's PML, with a PML of its own on that
+  face; the coupling's surface edges inside the PML would need its
+  stretched terms. Projects with waveguide ports run on the full mesh.
+- **Energy balances, monitors of the whole domain, periodic faces**:
+  refused as before.
+- **Plane waves' and far fields' boxes on the coarse grid**: they lie
+  in the fine box, which then spans the dielectrics; moving them out
+  would shrink the box on scattering models.
+- **Boxes on the GPU**: the GPU steps the one fine box; boxes in boxes
+  run on the CPU.
 
 ## Choices
 

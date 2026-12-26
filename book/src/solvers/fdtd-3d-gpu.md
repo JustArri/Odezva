@@ -106,7 +106,7 @@ end a check later or sooner than on the CPU.
 
 ## Subgridding
 
-With `subgrid_ratio` above 1 the GPU steps the fine box and the coarse
+With `subgrid` `auto` or `on` the GPU steps the fine box and the coarse
 grid as the [CPU does](fdtd-3d.md#subgridding), refusing the same, and
 a dispersive background too. The coarse grid is a second set of the
 solver's buffers and kernels, stepped in the fine box's batches: after
