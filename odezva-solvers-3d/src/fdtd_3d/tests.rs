@@ -7997,6 +7997,14 @@ fn a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid(
         let rcs = real(&far.rcs.as_ref().expect("an RCS").data);
         rcs[rcs.len() - far.phi.shape[0]]
     };
+    // The backscattered E's phase: the wave's timing is the domain's, not
+    // the fine box's.
+    let phase = |results: &Results<Array>| {
+        let far = far_of(results);
+        let e = complex(&far.e_theta.data);
+        let e = e[e.len() - far.phi.shape[0]];
+        e.im.atan2(e.re)
+    };
     let fine = sphere(&mut project, "0");
     let sub = sphere(&mut project, "3");
     assert!(
@@ -8004,6 +8012,9 @@ fn a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid(
         "{:?}",
         sub.warnings
     );
+    let turn = (phase(&sub) - phase(&fine) + PI).rem_euclid(2.0 * PI) - PI;
+    eprintln!("backscattered E's phase subgridded against fully fine: {turn:.4} rad");
+    assert!(turn.abs() < 0.03, "{turn} rad");
     let expected = mie_backscatter(2.0 * PI * 6e9 / C_0, 7e-3);
     let (fine, sub_back) = (back(&fine), back(&sub));
     eprintln!(

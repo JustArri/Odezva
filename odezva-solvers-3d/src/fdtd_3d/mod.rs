@@ -2981,10 +2981,16 @@ impl<'a> Problem<'a> {
             let line = &lines[axis];
             (line.nodes[line.last] - line.nodes[line.first]) / (line.last - line.first) as f64
         });
+        // The extent's corners, the coarse grid's around a fine box, so that
+        // a wave's timing does not hang on the box.
+        let extent = self
+            .outer
+            .as_ref()
+            .map_or(lines, |outer| &outer.space.lines);
         let corners: Vec<[f64; 3]> = (0..8)
             .map(|corner| {
                 std::array::from_fn(|axis| {
-                    let line = &lines[axis];
+                    let line = &extent[axis];
                     if corner >> axis & 1 == 0 {
                         line.nodes[line.first]
                     } else {
