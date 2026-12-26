@@ -131,6 +131,17 @@ pub(super) struct GridMesh<'a> {
     /// Each tap's images through a half run's planes, by tap and the
     /// planes' parities, made at the first sample.
     images: std::sync::Mutex<Vec<(usize, Vec<(usize, f64)>, std::sync::Arc<Images>)>>,
+
+    /// The flux terms' and lossy points' reads folded through a half
+    /// run's planes, by the planes' parities: per flux term its E's and
+    /// two H's, per lossy point its value's (none if not a material's).
+    folded: std::sync::Mutex<Vec<(Vec<(usize, f64)>, std::sync::Arc<Folded>)>>,
+}
+
+/// [`GridMesh::folded`]'s reads: each an index and its sign.
+struct Folded {
+    fluxes: Vec<[(usize, f64); 3]>,
+    lossy: Vec<(usize, f64)>,
 }
 
 /// A tap's points that are another's image through a half run's planes:
@@ -238,6 +249,7 @@ impl<'a> GridMesh<'a> {
             background: None,
             materials: None,
             images: std::sync::Mutex::new(Vec::new()),
+            folded: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1306,6 +1318,46 @@ impl View<'_> {
         }
     }
 
+    /// The flux terms' and lossy points' reads folded through this
+    /// view's planes, when it reads one half run alone.
+    fn folded(&self) -> Option<std::sync::Arc<Folded>> {
+        let mirror = self.fields.mirror().filter(|_| self.mix.is_none())?;
+        let key: Vec<(usize, f64)> = mirror
+            .planes
+            .iter()
+            .map(|(plane, parity)| (plane.axis, *parity))
+            .collect();
+        let mut cache = self.mesh.folded.lock().expect("the folded reads");
+        if let Some((_, folded)) = cache.iter().find(|(k, _)| *k == key) {
+            return Some(folded.clone());
+        }
+        let folded = std::sync::Arc::new(Folded {
+            fluxes: self
+                .mesh
+                .fluxes
+                .iter()
+                .map(|term| {
+                    [
+                        mirror.fold(term.e, term.e_index),
+                        mirror.fold(term.h, term.h_index[0]),
+                        mirror.fold(term.h, term.h_index[1]),
+                    ]
+                })
+                .collect(),
+            lossy: self
+                .mesh
+                .lossy
+                .iter()
+                .map(|point| match *point {
+                    LossPoint::Material(component, index) => mirror.fold(component, index),
+                    _ => (0, 0.0),
+                })
+                .collect(),
+        });
+        cache.push((key, folded.clone()));
+        Some(folded)
+    }
+
     /// Each sheet's E, the parts' together.
     fn sheet_values(&self) -> Option<Vec<f64>> {
         let mut sum: Option<Vec<f64>> = None;
@@ -1554,11 +1606,14 @@ impl RecordedFields<f64> for View<'_> {
         let points = &self.mesh.lossy;
         let bounds = bounds(&space.pool, points.len());
         let chunks = split(losses, &bounds);
+        let folded = self.folded();
         let task = |task: usize| {
             let losses = take(&chunks[task]);
-            for (loss, point) in losses
+            let first = bounds[task];
+            for (j, (loss, point)) in losses
                 .iter_mut()
-                .zip(&points[bounds[task]..bounds[task + 1]])
+                .zip(&points[first..bounds[task + 1]])
+                .enumerate()
             {
                 let mut sum = Loss {
                     field: 0.0,
@@ -1587,7 +1642,13 @@ impl RecordedFields<f64> for View<'_> {
                             polarization: 0.0,
                         },
                         LossPoint::Material(component, index) => {
-                            let field = part.fields.at(component, index);
+                            let field = match &folded {
+                                Some(folded) => {
+                                    let (at, sign) = folded.lossy[first + j];
+                                    sign * part.fields.raw(component, at)
+                                }
+                                None => part.fields.at(component, index),
+                            };
                             match part.general.at(component, index) {
                                 Some(point) => Loss {
                                     field,
@@ -1635,6 +1696,7 @@ impl RecordedFields<f64> for View<'_> {
             at.map_or(0.0, |at| self.incident(component, at))
         };
         let waves = !(self.incident.is_empty() && self.bloch.is_empty());
+        let folded = self.folded();
         let terms = &self.mesh.fluxes;
         let bounds = bounds(&self.mesh.space.pool, terms.len());
         let chunks: Vec<_> = [e, h, incident_e, incident_h]
@@ -1645,13 +1707,24 @@ impl RecordedFields<f64> for View<'_> {
             let [e, h, incident_e, incident_h] = std::array::from_fn(|i| take(&chunks[i][task]));
             let first = bounds[task];
             for (j, term) in terms[first..bounds[task + 1]].iter().enumerate() {
-                e[j] = term.e_share * self.at(term.e, term.e_index);
-                h[j] = term
-                    .h_index
-                    .iter()
-                    .map(|&index| self.at(term.h, index))
-                    .sum::<f64>()
-                    / 2.0;
+                match &folded {
+                    Some(folded) => {
+                        let [(e_at, e_sign), (h0, s0), (h1, s1)] = folded.fluxes[first + j];
+                        e[j] = term.e_share * e_sign * self.fields.raw(term.e, e_at);
+                        h[j] = (s0 * self.fields.raw(term.h, h0)
+                            + s1 * self.fields.raw(term.h, h1))
+                            / 2.0;
+                    }
+                    None => {
+                        e[j] = term.e_share * self.at(term.e, term.e_index);
+                        h[j] = term
+                            .h_index
+                            .iter()
+                            .map(|&index| self.at(term.h, index))
+                            .sum::<f64>()
+                            / 2.0;
+                    }
+                }
                 if !waves {
                     continue;
                 }
