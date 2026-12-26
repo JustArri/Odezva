@@ -7742,6 +7742,99 @@ fn a_smaller_sphere_beside_it_goes_to_a_box_inside_its_box() {
     }
 }
 
+/// Automatic padding (an eighth of the wavelength, 18.7 mm here) leaves
+/// no room for the fine box's margin and two coarse cells: with
+/// subgridding the solver pads automatic faces further, and only those.
+#[test]
+fn subgridding_grows_automatic_padding_to_fit_the_fine_box() {
+    let mesh_of = |ratio: &str, padding: &str| {
+        let mut project = Project::new(
+            "padded".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces::all(Dimension::Three, padding.to_owned())),
+                ..Default::default()
+            })
+            .unwrap();
+        // A short fed dipole, x from −1 to 1 mm, and a sphere beside it.
+        for (name, low, high) in [("lower", "-10", "-1"), ("upper", "1", "10")] {
+            project
+                .create_object(ObjectInput::new(
+                    name,
+                    PEC,
+                    cuboid(("-1", "-1", low), ("1", "1", high)),
+                ))
+                .unwrap();
+        }
+        project
+            .create_object(ObjectInput::new(
+                "sphere",
+                PEC,
+                Shape::Sphere {
+                    center: point("20", "0", "0"),
+                    radius: "8".into(),
+                },
+            ))
+            .unwrap();
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: "feed".into(),
+                signal: None,
+                kind: ExcitationKind::DiscretePort {
+                    position: point("0", "0", "-1"),
+                    end: Some(point("0", "0", "1")),
+                    modes: vec![Mode::Tem {
+                        voltage: None,
+                        current: None,
+                        polarization: Polarization { angle: "0".into() },
+                    }],
+                    impedance: Some("50".into()),
+                    load: None,
+                },
+            })
+            .unwrap();
+        let setup = project
+            .create_setup(SetupInput {
+                name: "td".into(),
+                setup: SolverSetup::new("fdtd_3d")
+                    .with("cells_per_wavelength", "20")
+                    .with("subgrid_ratio", ratio)
+                    .with("subgrid_margin", "2"),
+            })
+            .unwrap();
+        let spec = JobSpec::new(&project, setup, None).unwrap();
+        crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap()
+    };
+    let start = |mesh: &crate::jobs::results::DiagnosticResult<Array>, name: &str| match &mesh
+        .values[name]
+    {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        other => panic!("{other:?}"),
+    };
+    // Without subgridding, the eighth of the wavelength at 2 GHz.
+    let plain = mesh_of("0", "auto");
+    assert!((start(&plain, "extent_x_start") + 1e-3 + 18.737e-3).abs() < 1e-5);
+    // With it, the margin, two coarse cells and one more of the
+    // background's cell at the highest frequency: (2 + 2·3 + 2) cells.
+    let grown = mesh_of("3", "auto");
+    assert!(grown.arrays.contains_key("coarse_x"));
+    let cell = 299_792_458.0 / start(&grown, "max_frequency") / 20.0;
+    let at = start(&grown, "coarse_extent_x_start");
+    assert!(
+        (at + 1e-3 + 10.0 * cell).abs() < 1e-6,
+        "{at} with cells of {cell}"
+    );
+    // Padding set by hand stays as set, so the model is not subgridded.
+    let set = mesh_of("3", "18.737");
+    assert!(!set.arrays.contains_key("coarse_x"));
+}
+
 /// The mesh preview shows the coarse grid around the solver's grid and
 /// the boxes in it, each with its lines.
 #[test]

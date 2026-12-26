@@ -36,7 +36,7 @@ use crate::{
             Capabilities, CellShape, DiagnosticSpec, ExcitationType, MesherCapabilities,
             MesherInfo, OutputType, SignalType, SolverInfo,
         },
-        domain::{Boundary, Dimension},
+        domain::{Boundary, Dimension, Face},
         excitation::{ExcitationKind, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
@@ -1384,7 +1384,7 @@ impl<'a> Problem<'a> {
             .extent
             .clone()
             .ok_or("the domain has no extent")?;
-        let ranges: [(f64, f64); 3] = {
+        let mut ranges: [(f64, f64); 3] = {
             let along = |axis: Axis| {
                 extent
                     .along(axis)
@@ -1479,6 +1479,52 @@ impl<'a> Problem<'a> {
         } else {
             size_for(background.max_index)
         };
+        // With subgridding, an automatic face is padded at least as far as
+        // the fine box's margin and two coarse cells reach, and a cell more.
+        let subgrid_ratio = settings.integer("subgrid_ratio").max(0) as usize;
+        if subgrid_ratio > 1 && near.is_finite() {
+            let wanted =
+                (settings.number("subgrid_margin").max(0.0) + 2.0 * subgrid_ratio as f64 + 2.0)
+                    * near;
+            let mut grown = false;
+            // What an automatic face comes to, as the model padded it.
+            let pad =
+                crate::data::domain::auto_padding(crate::data::units::Interval { start, end });
+            for &face in &model.domain.auto_padding {
+                if pad >= wanted {
+                    continue;
+                }
+                let (axis, high) = match face {
+                    Face::XMin => (0, false),
+                    Face::XMax => (0, true),
+                    Face::YMin => (1, false),
+                    Face::YMax => (1, true),
+                    Face::ZMin => (2, false),
+                    Face::ZMax => (2, true),
+                };
+                match high {
+                    true => ranges[axis].1 += wanted - pad,
+                    false => ranges[axis].0 -= wanted - pad,
+                }
+                grown = true;
+            }
+            if grown {
+                materials = Materials::new(
+                    input,
+                    model,
+                    [
+                        ranges[0].0,
+                        ranges[1].0,
+                        ranges[2].0,
+                        ranges[0].1,
+                        ranges[1].1,
+                        ranges[2].1,
+                    ],
+                    duration,
+                    max_frequency,
+                )?;
+            }
+        }
         let mut thin =
             materials.thin_cylinders(model, settings.number("thin_cylinders").max(0.0), |index| {
                 size_for(index).min(near)
