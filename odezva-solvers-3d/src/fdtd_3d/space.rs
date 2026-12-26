@@ -314,6 +314,21 @@ const PROBES: [f64; 3] = [0.0, 0.5, 1.0];
 /// walls take them.
 const EDGE_SAMPLES: usize = 32;
 
+/// The time step on `lines` at `courant` of the 3D Courant limit on the
+/// smallest cells, for the fastest material.
+pub(super) fn time_step(lines: &[Line; 3], materials: &Materials, courant: f64) -> f64 {
+    let fastest = materials
+        .media
+        .iter()
+        .filter(|medium| !medium.pec)
+        .map(|medium| 1.0 / (medium.eps * medium.mu).sqrt())
+        .fold(0.0, f64::max)
+        .max(f64::MIN_POSITIVE);
+    let smallest = |line: &Line| line.h.iter().copied().fold(f64::INFINITY, f64::min);
+    let sum: f64 = lines.iter().map(|line| smallest(line).powi(-2)).sum();
+    courant / (fastest * sum.sqrt())
+}
+
 impl Space {
     pub fn new(
         input: &SolverInput,
@@ -341,18 +356,7 @@ impl Space {
             [Lattice::Node, Lattice::Cell].map(|lattice| lengths(&lines[axis], lattice))
         });
 
-        // The time step: the 3D Courant limit on the smallest cells, for
-        // the fastest material.
-        let fastest = materials
-            .media
-            .iter()
-            .filter(|medium| !medium.pec)
-            .map(|medium| 1.0 / (medium.eps * medium.mu).sqrt())
-            .fold(0.0, f64::max)
-            .max(f64::MIN_POSITIVE);
-        let smallest = |line: &Line| line.h.iter().copied().fold(f64::INFINITY, f64::min);
-        let sum: f64 = lines.iter().map(|line| smallest(line).powi(-2)).sum();
-        let dt = courant / (fastest * sum.sqrt());
+        let dt = time_step(&lines, materials, courant);
         if !(dt.is_finite() && dt > 0.0) {
             return Err("the grid gives no stable time step".into());
         }

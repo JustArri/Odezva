@@ -7625,10 +7625,72 @@ fn dipole_run(project: &mut Project, ratio: &str, steps: &str) -> Results<Array>
             .with_choice("stop", "energy_decay")
             .with("level_db", "-50")
             .with("subgrid_ratio", ratio)
+            .with("subgrid_margin", "2")
             .with_choice("subgrid_steps", steps)
             .with_diagnostic("mesh"),
     )
     .unwrap()
+}
+
+/// A small conducting sphere beside the fed dipole's feed asks for cells
+/// finer than the grid's over the ratio: it goes to a box of its own, the
+/// grid meshed without its lines, and the dipole matches as with the
+/// sphere on the fully fine grid, well within the sphere's own effect. The
+/// fully fine grid's lines through the sphere change the dipole's cells
+/// too, so that effect is the sphere's against an invisible one (ε 1.0001)
+/// with the same lines.
+#[test]
+fn a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine() {
+    let with = |kind: Option<&str>| {
+        let mut project = fed_dipole();
+        if let Some(epsilon_r) = kind {
+            let id = match epsilon_r {
+                "pec" => PEC,
+                _ => material(&mut project, epsilon_r, "0"),
+            };
+            project
+                .create_object(ObjectInput::new(
+                    "sphere",
+                    id,
+                    Shape::Sphere {
+                        center: point("100", "80", "100"),
+                        radius: "8".into(),
+                    },
+                ))
+                .unwrap();
+        }
+        project
+    };
+    let s = |results: &Results<Array>| s_matrix(results).2;
+    let gap = |a: &[Complex], b: &[Complex]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0, f64::max)
+    };
+    let fine = s(&dipole_run(&mut with(Some("pec")), "0", "shared"));
+    let ghost = s(&dipole_run(&mut with(Some("1.0001")), "0", "shared"));
+    let bare = s(&dipole_run(&mut with(None), "3", "shared"));
+    let sub = dipole_run(&mut with(Some("pec")), "3", "shared");
+    eprintln!("notes: {:?}", sub.warnings);
+    assert!(
+        sub.warnings.iter().any(|w| w.starts_with("boxed: 1 box ")),
+        "{:?}",
+        sub.warnings
+    );
+    let sub = s(&sub);
+    // The sphere's own effect, apart from its lines'.
+    let size = gap(&fine, &ghost);
+    let worst = gap(&sub, &fine);
+    let ignored = gap(&bare, &fine);
+    eprintln!(
+        "the sphere moves S11 by up to {size:.4}; boxed off the fully fine grid by {worst:.4}, \
+         left out by {ignored:.4}"
+    );
+    assert!(
+        worst < size / 3.0 && worst < ignored / 3.0,
+        "{worst} against {size}, {ignored}"
+    );
 }
 
 #[test]

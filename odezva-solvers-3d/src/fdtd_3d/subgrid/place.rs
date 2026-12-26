@@ -3,8 +3,8 @@
 use super::super::{
     edges::Edges,
     medium::Materials,
-    space::{Space, SpaceSettings},
-    subgrid::coupling::Outer,
+    space::{Space, SpaceSettings, time_step},
+    subgrid::{boxes::Child, cluster::Planned, coupling::Outer},
 };
 use crate::{
     data::{
@@ -142,6 +142,37 @@ pub(in super::super) fn reach(
         }
     }
     reach
+}
+
+/// The outputs' points: probes, and the corners and middles of monitors'
+/// and current loops' regions, which no box may hold.
+pub(in super::super) fn output_points(model: &Model) -> Vec<[f64; 3]> {
+    let constant = |value: &Option<ExpressionValue>| value.as_ref().and_then(|v| v.constant());
+    let point =
+        |p: &Point<ExpressionValue>| Some([constant(&p.x)?, constant(&p.y)?, constant(&p.z)?]);
+    let mut points = Vec::new();
+    for output in &model.outputs {
+        match &output.kind {
+            OutputKind::FieldProbe { position, .. } => points.extend(point(position)),
+            OutputKind::FieldMonitor {
+                region: Some(r), ..
+            }
+            | OutputKind::Current { region: r, .. } => {
+                if let (Some(low), Some(high)) = (point(&r.min), point(&r.max)) {
+                    for k in 0..27 {
+                        let pick = |a: usize, j: usize| match j {
+                            0 => low[a],
+                            1 => (low[a] + high[a]) / 2.0,
+                            _ => high[a],
+                        };
+                        points.push([pick(0, k % 3), pick(1, k / 3 % 3), pick(2, k / 9)]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    points
 }
 
 /// Whether the model has a plane wave or a far field, whose boxes lie in
@@ -339,4 +370,109 @@ pub(in super::super) fn outer(
         Some(_) => Some(outer.localize(fine, steps)?),
     };
     Ok((outer, note))
+}
+
+/// Removes the items of `list` that `keep` refuses, with their places.
+fn set_aside<T>(list: &mut Vec<T>, keep: impl Fn(usize) -> bool) -> Vec<(usize, T)> {
+    let mut aside = Vec::new();
+    let mut kept = Vec::new();
+    for (k, item) in std::mem::take(list).into_iter().enumerate() {
+        if keep(k) {
+            kept.push(item);
+        } else {
+            aside.push((k, item));
+        }
+    }
+    *list = kept;
+    aside
+}
+
+/// Puts back what `set_aside` removed, in its places.
+fn put_back<T>(list: &mut Vec<T>, aside: Vec<(usize, T)>) {
+    for (k, item) in aside {
+        list.insert(k, item);
+    }
+}
+
+/// The solver's grid on `lines` and its boxes, each on its lines: every
+/// grid steps at the finest one's time step (`courant` of its limit), the
+/// grid holds none of the boxes' features, and a box holds its own wires
+/// and the sheets that reach it.
+pub(in super::super) fn grids(
+    input: &SolverInput,
+    lines: [Line; 3],
+    planned: Vec<(Planned, [Line; 3])>,
+    materials: &mut Materials,
+    settings: &SpaceSettings,
+    courant: f64,
+) -> Result<(Space, Vec<Child>), String> {
+    let dt = planned
+        .iter()
+        .map(|(_, lines)| time_step(lines, materials, courant))
+        .fold(time_step(&lines, materials, courant), f64::min);
+    let scaled = |lines: &[Line; 3], materials: &Materials| {
+        courant * dt / time_step(lines, materials, courant)
+    };
+    let mut spaces = Vec::with_capacity(planned.len());
+    for (box_planned, box_lines) in &planned {
+        let reaches = |b: &[f64; 6]| {
+            (0..3).all(|a| b[a] <= box_planned.span[a].1 && box_planned.span[a].0 <= b[a + 3])
+        };
+        let sheets_aside = {
+            let bounds: Vec<[f64; 6]> = materials.resistive.iter().map(|s| s.bounds).collect();
+            set_aside(&mut materials.resistive, |k| reaches(&bounds[k]))
+        };
+        let wires_aside = set_aside(&mut materials.wires, |k| box_planned.wires.contains(&k));
+        let courant = scaled(box_lines, materials);
+        let space = Space::new(input, box_lines.clone(), materials, settings, courant);
+        put_back(&mut materials.resistive, sheets_aside);
+        put_back(&mut materials.wires, wires_aside);
+        spaces.push(space?);
+    }
+    let boxed = |list: fn(&Planned) -> &Vec<usize>, k: usize| {
+        planned
+            .iter()
+            .any(|(planned, _)| list(planned).contains(&k))
+    };
+    let objects_aside = set_aside(&mut materials.objects, |k| !boxed(|p| &p.objects, k));
+    let nodes_aside = set_aside(&mut materials.object_nodes, |k| !boxed(|p| &p.objects, k));
+    let sheets_aside = set_aside(&mut materials.resistive, |k| !boxed(|p| &p.sheets, k));
+    let wires_aside = set_aside(&mut materials.wires, |k| !boxed(|p| &p.wires, k));
+    let courant = scaled(&lines, materials);
+    let grid = Space::new(input, lines, materials, settings, courant);
+    put_back(&mut materials.objects, objects_aside);
+    put_back(&mut materials.object_nodes, nodes_aside);
+    put_back(&mut materials.resistive, sheets_aside);
+    put_back(&mut materials.wires, wires_aside);
+    let grid = grid?;
+    let mut children = Vec::with_capacity(spaces.len());
+    for space in spaces {
+        if (space.dt / grid.dt - 1.0).abs() > 1e-9 {
+            return Err("a box steps at another time step than the grid".into());
+        }
+        let mut origin = [0; 3];
+        let mut extent = [0; 3];
+        for a in 0..3 {
+            let line = &grid.lines[a];
+            let tolerance = 1e-9 * (line.nodes[line.last] - line.nodes[line.first]);
+            let at = |x: f64| {
+                line.nodes
+                    .iter()
+                    .position(|&node| (node - x).abs() <= tolerance)
+                    .ok_or_else(|| "a box's face lies off the grid's lines".to_owned())
+            };
+            let nodes = &space.lines[a].nodes;
+            let (first, last) = (at(nodes[0])?, at(nodes[nodes.len() - 1])?);
+            origin[a] = first;
+            extent[a] = last - first;
+        }
+        children.push(Child::new(
+            space,
+            &grid,
+            (origin, extent),
+            (&materials.values, materials.background),
+            Vec::new(),
+        )?);
+    }
+    Ok((grid, children))
 }

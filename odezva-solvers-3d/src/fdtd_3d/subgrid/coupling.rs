@@ -59,6 +59,15 @@ struct Hanging {
     sources: Vec<(usize, f64, f64)>,
 }
 
+/// What couples a fine box to the grid around it: the coarse points the
+/// box covers, the coarse E of its surface and the fine E that hang there.
+pub(in super::super) struct Coupling {
+    pub covered_h: Vec<usize>,
+    pub covered_e: Vec<usize>,
+    pub surface: Flat,
+    pub hanging: Flat,
+}
+
 /// The coarse grid around the solver's fine box.
 pub(in super::super) struct Outer {
     pub space: Space,
@@ -95,21 +104,21 @@ struct Local {
 /// surface's coarse faces and the fine edges it takes (index into the
 /// hanging list, voltage weight); a hanging edge's fine faces and the
 /// coarse edges it reads (index into the surface list, E weight).
-struct Flat {
-    index: Vec<usize>,
+pub(in super::super) struct Flat {
+    pub index: Vec<usize>,
     /// A surface edge's step per unit of its faces' sum at the fine time
     /// step, Δt / ((M + G Δt/2) l), and what its E keeps of itself,
     /// (M − G Δt/2) / (M + G Δt/2).
-    factor: Vec<f64>,
-    keep: Vec<f64>,
+    pub factor: Vec<f64>,
+    pub keep: Vec<f64>,
     /// A surface edge's G Δt / 2M at the fine time step.
     loss: Vec<f64>,
-    faces: Rows,
-    links: Rows,
+    pub faces: Rows,
+    pub links: Rows,
 }
 
 #[derive(Default)]
-struct Rows {
+pub(in super::super) struct Rows {
     start: Vec<u32>,
     at: Vec<u32>,
     weight: Vec<f64>,
@@ -128,7 +137,7 @@ impl Rows {
     }
 
     #[inline]
-    fn row(&self, k: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+    pub fn row(&self, k: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
         let range = self.start[k] as usize..self.start[k + 1] as usize;
         self.at[range.clone()]
             .iter()
@@ -167,13 +176,39 @@ fn others(axis: usize) -> (usize, usize) {
 }
 
 impl Outer {
+    /// The coupling of `coarse` to `fine`, as `Coupling::new` makes it.
+    pub fn new(
+        coarse: Space,
+        fine: &Space,
+        origin: [usize; 3],
+        extent: [usize; 3],
+        materials: (&[[Values; 3]], usize),
+    ) -> Result<Self, String> {
+        let Coupling {
+            covered_h,
+            covered_e,
+            surface,
+            hanging,
+        } = Coupling::new(&coarse, fine, origin, extent, materials)?;
+        Ok(Self {
+            space: coarse,
+            covered_h,
+            covered_e,
+            surface,
+            hanging,
+            local: None,
+        })
+    }
+}
+
+impl Coupling {
     /// Couples `coarse` to `fine`, whose lines run from coarse node
     /// `origin` over `extent` coarse cells per axis, each coarse line
     /// there a fine line too. Each E of the surface takes the ε and σ of
     /// the material at it, from `values` by the grids' sides, `background`
     /// where they name none; one held in a conductor is held on both grids.
     pub fn new(
-        coarse: Space,
+        coarse: &Space,
         fine: &Space,
         origin: [usize; 3],
         extent: [usize; 3],
@@ -238,18 +273,18 @@ impl Outer {
                     for x in origin[0].saturating_sub(1)..=end[0] {
                         let p = [x, y, z];
                         if face_covered(a, p) {
-                            covered_h.push(index(&coarse, Component::along(false, a), p));
+                            covered_h.push(index(coarse, Component::along(false, a), p));
                         }
                         if !(cell_in(a, p[a]) && node_in(u, p[u]) && node_in(v, p[v])) {
                             continue;
                         }
-                        let e = index(&coarse, Component::along(true, a), p);
+                        let e = index(coarse, Component::along(true, a), p);
                         let inner = |t: usize| p[t] > origin[t] && p[t] < end[t];
                         if inner(u) && inner(v) {
                             covered_e.push(e);
                             continue;
                         }
-                        let at = material(&coarse, Component::along(true, a), e);
+                        let at = material(coarse, Component::along(true, a), e);
                         if at.pec {
                             // Held at 0 on both grids: no unknown.
                             continue;
@@ -270,7 +305,7 @@ impl Outer {
                         let mut face = |normal: usize, q: [usize; 3], sign: f64| {
                             if !face_covered(normal, q) {
                                 let dual = cl[normal].dual[q[normal]];
-                                let h = index(&coarse, Component::along(false, normal), q);
+                                let h = index(coarse, Component::along(false, normal), q);
                                 faces.push((h, sign * dual));
                             }
                         };
@@ -377,10 +412,10 @@ impl Outer {
                                 at[a] = along;
                                 at[u] = n1;
                                 at[v] = n2;
-                                let e = index(&coarse, Component::along(true, a), at);
+                                let e = index(coarse, Component::along(true, a), at);
                                 // A coarse edge held in a conductor reads 0.
                                 let Some(&slot) = slot_of.get(&e) else {
-                                    if material(&coarse, Component::along(true, a), e).pec {
+                                    if material(coarse, Component::along(true, a), e).pec {
                                         continue;
                                     }
                                     return Err(
@@ -419,7 +454,7 @@ impl Outer {
                 .chain(space.walls.changed())
                 .collect()
         };
-        let (coarse_sites, fine_sites) = (general(&coarse), general(fine));
+        let (coarse_sites, fine_sites) = (general(coarse), general(fine));
         let plain = |space: &Space, i: usize| {
             let sites = if std::ptr::eq(space, fine) {
                 &fine_sites
@@ -432,7 +467,7 @@ impl Outer {
             |space: &Space, faces: &[(usize, f64)]| faces.iter().all(|&(i, _)| plain(space, i));
         if !surface
             .iter()
-            .all(|s| plain(&coarse, s.index) && lent(&coarse, &s.faces))
+            .all(|s| plain(coarse, s.index) && lent(coarse, &s.faces))
             || !hanging
                 .iter()
                 .all(|h| plain(fine, h.index) && lent(fine, &h.faces))
@@ -490,15 +525,15 @@ impl Outer {
                 .push(h.sources.iter().map(|&(slot, w, _)| (slot, w)));
         }
         Ok(Self {
-            space: coarse,
             covered_h,
             covered_e,
             surface: flat_surface,
             hanging: flat_hanging,
-            local: None,
         })
     }
+}
 
+impl Outer {
     pub fn run(&self, general: General, fine: &Space, precision: Precision) -> OuterRun {
         let (ns, nh) = (self.surface.index.len(), self.hanging.index.len());
         OuterRun {
