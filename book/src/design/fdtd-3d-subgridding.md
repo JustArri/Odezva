@@ -642,6 +642,48 @@ corner, not the domain's, so the far field's phase moved with the box
 - **Boxes on the GPU**: the GPU steps the one fine box; boxes in boxes
   run on the CPU.
 
+### Vias on boards
+
+Step 1 of the plan is built: a straight metal cylinder whose radius is
+below `thin_cylinders` (0.3) of the cell its surroundings ask for runs
+as a thin wire, and goes back to a solid where the mesh around it comes
+out finer than a wire of its radius takes. Checked on 2026-12-26 on the
+boards, none of their barrels thins: the KiCad match's ground pins,
+0.15 mm in radius, sit among cells the traces and pads ask for, a
+fraction of a millimeter, and their pads' circles refine the mesh
+around them whatever the barrel does. With `thin_cylinders` 0 or 0.3
+the mesh is the same, 1 641 144 cells.
+
+**Signal or ground.** The question was whether ground (stitching) vias
+should run as wires and signal vias stay meshed, since a signal via's
+antipad and pads set its impedance. The net is not what decides it:
+a thin wire takes the field around it as a line's, out to its own cell,
+so it fails where another conductor comes within that cell across a
+gap, which an antipad's edge does. The mesher refines such a gap, the
+cells beside the barrel come out finer than the wire takes, and the
+barrel is meshed as a solid already. A stitching via's planes touch its
+barrel, which a wire's ends take well. So the rule stays the cell, as
+built, with no tags.
+
+**Papers.** The thin-wire model's accuracy against its cell (Railton
+et al., "Accurate modeling of thin wires in the FDTD method",
+ieeexplore 702178) and wires of imperfect conductors (1633189) back the
+radius limit; via stitching of reference planes has been studied in
+FDTD for EMI (974633), with the vias meshed. No paper found treats a
+signal via's barrel as a thin wire.
+
+**Found:** copies of one node share its id, as a board's holes or a via
+fence's do, and a cylinder taken back to a solid dropped every wire of
+that id, so the others vanished from the model
+([pitfall](pitfalls.md#thin-cylinders-that-shared-an-id)). Fixed; no
+project has hit it, since no board's barrels thin.
+
+**Next, not built:** a pad wholly inside copper of its own net (a ground
+via's pad in a plane) asks for no lines of its own; then a stitching
+via's barrel can thin where the planes allow coarse cells. And copies
+of an array reach the solver as one object, which `thin_cylinders` does
+not take apart, so an array of thin posts stays meshed.
+
 ## Choices
 
 - **Structured blocks over a sparse system**: the experiment's sparse

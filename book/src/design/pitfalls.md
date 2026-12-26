@@ -2209,3 +2209,19 @@ idle machine the same quarter's update took 31 % of the whole run's.
 What did not scale was the recording: a whole-box monitor read every
 point through the fold. Check the load (`uptime`) before and after
 timing, and time the pieces (update, recording) rather than the loop.
+
+## Thin cylinders that shared an id
+
+**Symptom.** None seen in a run; found reading the code while checking
+why no board via ran as a thin wire.
+
+**Cause.** A thinned cylinder's wire was found again, when the mesh
+sent it back to a solid, by its node's id. A board's holes and a via
+fence's vias are separate objects with one node's id, so taking one
+back removed every wire of that id, while the other cylinders stayed
+out of the objects: they would have vanished from the model.
+
+**Fix.** The wire is the cylinder's by its id and its points. Anything
+that finds a model object or wire again by id must allow several with
+the same id.
+
