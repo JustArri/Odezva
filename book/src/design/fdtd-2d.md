@@ -136,7 +136,8 @@ cells, up to a quarter in 2D and an eighth in 3D. But the structure *and
 its excitation* must be symmetric, and the user picks the plane's kind by
 hand, knowing which fields the run will have. We can go further. Nothing
 here is for phase 1; it is noted so the grid, the boundaries and the
-results do not rule it out.
+results do not rule it out. The 3D FDTD has begun:
+[Mirror planes in the 3D FDTD](fdtd-3d-symmetry.md).
 
 ### Mirror planes, with any excitation
 

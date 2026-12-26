@@ -2094,3 +2094,27 @@ more than 3:1, where Taniguchi et al. (2008) find that weight drifting,
 is meshed as a solid instead. Guarded by
 `a_thin_wire_post_reflects_as_its_radius_says` and
 `a_thin_post_runs_as_a_wire_and_scatters_as_the_meshed_post`.
+
+## Mirrored meshes that moved tests' answers
+
+**Symptom.** Meshing symmetric models with lines that mirror failed
+eight 3D tests: discrete ports across strip lines off by 3 %, a sphere's
+pole field 2.57 instead of 3, the conformal walls' order 1.66 instead of
+2, a tilted guide's phase and a smallest cell just past their limits.
+
+**Cause.** Three things. A mirror forced a line in the middle of paths
+that cross it, so a strip line's port lost its device edge's place; a
+path crossing the middle now keeps the axis as it was. The sphere's pole
+landed on a node on its surface, which counts as outside but averages an
+edge in the metal; the test now takes the nearest node off the surface
+and compares it with the static field there, E₀(1 + 2a³/r³). The rest
+hung on one mesh: the conformal order is measured over a fourfold range
+rather than one doubling, the tilted guide's phase moves between 0.13
+and 0.18 with the count of cells across it, and the middle span's even
+count can put a cell under the relative minimum.
+
+**Fix.** The mesher skips axes crossed by a path, and the tests measure
+what they mean (`a_rectangular_guide_at_30_degrees_passes_te10_between_ports_along_it`,
+`monitors_hold_no_field_in_a_perfect_conductor_and_the_surface_field_outside`,
+`conformal_walls_converge_at_second_order`,
+`global_mesh_settings_coarsen_the_padding_and_refine_metal_edges`).

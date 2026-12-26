@@ -115,6 +115,7 @@
 - [3D FDTD ports](design/fdtd-3d-ports.md)
 - [FIT with subgridding (an experiment)](design/fit-subgridding.md)
 - [Subgridding in the 3D FDTD](design/fdtd-3d-subgridding.md)
+- [Mirror planes in the 3D FDTD](design/fdtd-3d-symmetry.md)
 - [Arrays](design/arrays.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)

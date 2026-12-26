@@ -558,9 +558,11 @@ fn correct_e(@builtin(global_invocation_id) id: vec3<u32>) {
     f[place.x] += incident(place);
 }
 
+// A source with NEGATE set gives its value negated: a half run's image.
 fn copy(o: u32) {
     let pair = copies[o];
-    f[pair.x] = f[pair.y];
+    let value = f[pair.y & ~NEGATE];
+    f[pair.x] = select(value, -value, (pair.y & NEGATE) != 0u);
 }
 
 // A Bloch-periodic run's wrap: `f` (the real part) and `other` take

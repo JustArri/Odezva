@@ -90,11 +90,23 @@ fn merged_breakpoints(
 /// no larger than the targets allow, growing by at most the grading from
 /// one cell to the next.
 pub fn mesh_lines(
+    range: (f64, f64),
+    breakpoints: &[f64],
+    required: &[f64],
+    targets: &[Target],
+    settings: &LineSettings,
+) -> Result<Vec<f64>, String> {
+    lines_over(range, breakpoints, required, targets, settings, None)
+}
+
+/// [`mesh_lines`], the span holding `even_at` in an even count of cells.
+fn lines_over(
     (start, end): (f64, f64),
     breakpoints: &[f64],
     required: &[f64],
     targets: &[Target],
     settings: &LineSettings,
+    even_at: Option<f64>,
 ) -> Result<Vec<f64>, String> {
     if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
         return Err("the domain has no length along an axis".into());
@@ -138,7 +150,11 @@ pub fn mesh_lines(
             previous = here;
         }
         let total = *cumulative.last().expect("not empty");
-        let count = ((total - 1e-9).ceil() as usize).max(1);
+        let mut count = ((total - 1e-9).ceil() as usize).max(1);
+        // One cell more rather than cells over their size.
+        if even_at.is_some_and(|x| a < x && x < b) {
+            count += count % 2;
+        }
         let mut k = 0;
         for n in 1..count {
             let wanted = total * n as f64 / count as f64;
@@ -150,6 +166,80 @@ pub fn mesh_lines(
         }
         lines.push(b);
     }
+    Ok(lines)
+}
+
+/// Whether the breakpoints, the required points and the targets inside
+/// `[start, end]` mirror about its middle, each to 10⁻⁹ of its length.
+pub fn mirrored(
+    (start, end): (f64, f64),
+    breakpoints: &[f64],
+    required: &[f64],
+    targets: &[Target],
+) -> bool {
+    let middle = (start + end) / 2.0;
+    let tolerance = 1e-9 * (end - start);
+    let inside = |points: &[f64]| -> Vec<f64> {
+        let mut inside: Vec<f64> = points
+            .iter()
+            .copied()
+            .filter(|&x| x > start + tolerance && x < end - tolerance)
+            .collect();
+        inside.sort_by(f64::total_cmp);
+        inside
+    };
+    let mirror = |points: &[f64]| {
+        let points = inside(points);
+        points
+            .iter()
+            .zip(points.iter().rev())
+            .all(|(a, b)| (a + b - 2.0 * middle).abs() <= tolerance)
+    };
+    let clipped: Vec<[f64; 3]> = targets
+        .iter()
+        .filter(|t| t.end > start && t.start < end)
+        .map(|t| [t.start.max(start), t.end.min(end), t.size])
+        .collect();
+    let mirrors_target = |t: &[f64; 3]| {
+        clipped.iter().any(|u| {
+            (u[0] + t[1] - 2.0 * middle).abs() <= tolerance
+                && (u[1] + t[0] - 2.0 * middle).abs() <= tolerance
+                && (u[2] - t[2]).abs() <= 1e-9 * t[2]
+        })
+    };
+    mirror(breakpoints) && mirror(required) && clipped.iter().all(mirrors_target)
+}
+
+/// [`mesh_lines`] with a line in the middle, for a model that mirrors
+/// about it ([`mirrored`]): the span across the middle takes an even count
+/// of cells, which its symmetric sizes put evenly about the middle, and the
+/// upper half's lines are mirrored onto the lower half, so that they
+/// mirror exactly.
+pub fn mirrored_mesh_lines(
+    (start, end): (f64, f64),
+    breakpoints: &[f64],
+    required: &[f64],
+    targets: &[Target],
+    settings: &LineSettings,
+) -> Result<Vec<f64>, String> {
+    let middle = (start + end) / 2.0;
+    let tolerance = 1e-9 * (end - start);
+    let full = lines_over(
+        (start, end),
+        breakpoints,
+        required,
+        targets,
+        settings,
+        Some(middle),
+    )?;
+    let upper: Vec<f64> = full
+        .into_iter()
+        .filter(|&x| x > middle + tolerance)
+        .collect();
+    let mut lines: Vec<f64> = upper.iter().rev().map(|x| 2.0 * middle - x).collect();
+    lines[0] = start;
+    lines.push(middle);
+    lines.extend_from_slice(&upper);
     Ok(lines)
 }
 
@@ -404,6 +494,43 @@ mod tests {
                 size: 0.02,
             },
         ]
+    }
+
+    #[test]
+    fn a_mirrored_model_meshes_to_lines_that_mirror_exactly() {
+        // Two blocks, 1.3–2.37 and its image 7.63–8.7, about 5.
+        let breakpoints = [1.3, 2.37, 7.63, 8.7];
+        let mut targets = block_targets(1.3, 2.37);
+        targets.push(Target {
+            start: 7.63,
+            end: 8.7,
+            size: 0.02,
+        });
+        assert!(mirrored((0.0, 10.0), &breakpoints, &[], &targets));
+        let lines =
+            mirrored_mesh_lines((0.0, 10.0), &breakpoints, &[], &targets, &settings()).unwrap();
+        assert_eq!((lines[0], lines[lines.len() - 1]), (0.0, 10.0));
+        assert_eq!(lines.len() % 2, 1, "a line in the middle");
+        assert_eq!(lines[lines.len() / 2], 5.0);
+        for (a, b) in lines.iter().zip(lines.iter().rev()) {
+            assert_eq!(a + b, 10.0, "{a} and {b}");
+        }
+        for x in breakpoints {
+            assert!(lines.iter().any(|&line| (line - x).abs() < 1e-12), "{x}");
+        }
+        assert!(
+            lines
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] <= 0.1 + 1e-12)
+        );
+        // Without the image, it does not mirror.
+        assert!(!mirrored(
+            (0.0, 10.0),
+            &breakpoints[..2],
+            &[],
+            &block_targets(1.3, 2.37)
+        ));
+        assert!(!mirrored((0.0, 10.0), &breakpoints, &[3.0], &targets));
     }
 
     #[test]
