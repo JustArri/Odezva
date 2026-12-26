@@ -5346,7 +5346,13 @@ fn extrapolation_stops_a_ringing_guide_early_with_the_same_spectra() {
     let long = signal(&full, 0).2.len();
     for solver in ["fdtd_3d_gpu", "fdtd_3d"] {
         let short = ringing_guide_run(true, solver);
-        assert!(short.warnings.is_empty(), "{solver}: {:?}", short.warnings);
+        // The guide mirrors, so its runs step a quarter and say so.
+        let warnings: Vec<_> = short
+            .warnings
+            .iter()
+            .filter(|warning| !warning.contains("stepped half the grid"))
+            .collect();
+        assert!(warnings.is_empty(), "{solver}: {warnings:?}");
         let brief = signal(&short, 0).2.len();
         let moved = s_moved(&full, &short);
         eprintln!("{solver}: stopped after {brief} of {long} samples, S moved by {moved:.2e}");
@@ -9004,9 +9010,139 @@ fn quarter_alike(solver: &dyn Solver, tolerance: f64) {
     );
 }
 
+/// A rectangular waveguide 24 × 8 mm, 30 mm long, 12–16 GHz, with a
+/// dielectric block in its middle and ports on both ends listing modes 1
+/// and 2 (TE10 and TE20). Run with `symmetry` set as given, over a fixed
+/// time.
+fn mirrored_guide(symmetry: &str, solver: &dyn Solver) -> Results<Array> {
+    let mut project = project_in(
+        ("24", "8", "30"),
+        Boundary::Electric,
+        Boundary::Open,
+        ("12", "16"),
+    );
+    let block = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            block,
+            cuboid(("8", "2", "12"), ("16", "6", "18")),
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1, 2]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1, 2]);
+    s_parameters(&mut project);
+    region_monitor(&mut project, "14", ("0", "0", "0"), ("24", "8", "30"));
+    run_on(
+        &mut project,
+        full_mesh(&solver.info().id)
+            .with("cells_per_wavelength", "15")
+            .with("frequency_points", "11")
+            .with("pml_cells", "12")
+            .with_choice("symmetry", symmetry)
+            .with_choice("stop", "duration")
+            .with_choice("time_limit", "set")
+            .with("max_time", "3"),
+        solver,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_mode_cut_by_mirror_planes_steps_the_part_its_shape_has() {
+    guide_alike(&Fdtd3d, 1e-9);
+    match super::gpu::probe() {
+        Ok(_) => guide_alike(&Fdtd3dGpu, 1e-5),
+        Err(error) => eprintln!("GPU part skipped: {error}"),
+    }
+}
+
+/// The guide's S-matrix and monitors stepping a quarter of the grid per
+/// mode on `solver` against the whole, within `tolerance` of their
+/// largest, the whole on the same mirrored mesh: TE10 mirrors evenly through x = 12 mm and oddly through
+/// y = 4 mm, TE20 oddly through both.
+fn guide_alike(solver: &dyn Solver, tolerance: f64) {
+    let started = std::time::Instant::now();
+    WHOLE.set(true);
+    let whole = mirrored_guide("auto", solver);
+    WHOLE.set(false);
+    let between = std::time::Instant::now();
+    let quarter = mirrored_guide("auto", solver);
+    eprintln!(
+        "whole {:.2} s, quarters {:.2} s",
+        (between - started).as_secs_f64(),
+        between.elapsed().as_secs_f64()
+    );
+    let notes: Vec<_> = quarter
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains("stepped half the grid"))
+        .collect();
+    eprintln!("{notes:#?}");
+    assert_eq!(notes.len(), 4, "{:?}", quarter.warnings);
+    let (even, odd) = (
+        "x = 12 mm (magnetic wall), y = 4 mm (electric wall)",
+        "x = 12 mm (electric wall), y = 4 mm (electric wall)",
+    );
+    assert_eq!(notes.iter().filter(|note| note.ends_with(even)).count(), 2);
+    assert_eq!(notes.iter().filter(|note| note.ends_with(odd)).count(), 2);
+    let (_, terminals, s_whole) = s_matrix(&whole);
+    let (_, _, s_quarter) = s_matrix(&quarter);
+    assert_eq!(terminals, 4);
+    let largest = s_whole.iter().map(|s| s.abs()).fold(0.0, f64::max);
+    let worst = s_whole
+        .iter()
+        .zip(&s_quarter)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "the S-matrix differs by up to {:.2e} of its largest",
+        worst / largest
+    );
+    assert!(
+        worst < tolerance * largest,
+        "the S-matrix differs by up to {worst}"
+    );
+    let monitors = |results: &Results<Array>| -> Vec<usize> {
+        results
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, output)| matches!(output.data, OutputData::FieldSnapshot(_)))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let (ma, mb) = (monitors(&whole), monitors(&quarter));
+    assert_eq!(ma.len(), 4);
+    assert_eq!(ma.len(), mb.len());
+    for (&i, &j) in ma.iter().zip(&mb) {
+        let (a, b) = (nodes(&whole, i), nodes(&quarter, j));
+        assert_eq!(a.len(), b.len());
+        let scale = a
+            .iter()
+            .flat_map(|(_, _, v)| v.iter().map(|v| v.abs()))
+            .fold(0.0, f64::max);
+        let worst = a
+            .iter()
+            .zip(&b)
+            .flat_map(|(p, q)| (0..3).map(move |k| (p.2[k] - q.2[k]).abs()))
+            .fold(0.0, f64::max);
+        eprintln!(
+            "a monitor differs by up to {:.2e} of its largest",
+            worst / scale
+        );
+        assert!(
+            worst < tolerance * scale,
+            "a monitor differs by up to {worst} of {scale}"
+        );
+    }
+}
+
 thread_local! {
     /// Whether this thread's runs step mirrored ports alone, not as parts.
     pub(super) static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether this thread's runs step the whole grid of a mirrored mesh.
+    pub(super) static WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Two dipoles at x = 12 and 28 mm, mirror images through x = 20 mm, over

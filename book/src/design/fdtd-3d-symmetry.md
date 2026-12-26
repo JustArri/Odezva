@@ -93,14 +93,41 @@ copied, so a GPU run with them steps the whole grid.
 
 ## Which runs
 
-A run steps below each plane that every drive lies on, each a discrete
-port's or a source's path wholly in the plane: such a drive is
-tangential there, so its field is even. A dipole fed at its center steps
-a quarter of the grid. Runs whose drives lie off a plane step the whole
-grid, as do Bloch-periodic runs, runs with ferrites, models with
-waveguide ports and plane waves. Each run that steps less notes it
-(`excitation 'feed' stepped half the grid or less: it mirrors through
-x = 20 mm (magnetic wall), y = 20 mm (magnetic wall)`).
+A run steps below each plane that every drive mirrors through, in the
+part the drive's own field has:
+
+- **Discrete ports and sources** whose path lies wholly in the plane are
+  tangential there, so their field is even. A dipole fed at its center
+  steps a quarter of the grid.
+- **A waveguide port's mode** whose port the plane cuts mirrors as its
+  shape does. Its tangential E on the port's plane, at the mode
+  frequency and at every basis frequency, is matched against its image
+  through the plane (to 10⁻⁶ of its largest value): mirrored with E's
+  signs it is even, a magnetic wall; reversed it is odd, an electric
+  wall. A rectangular guide's TE10 is even about its middle across the
+  broad wall and odd about the middle of the narrow one; TE20 is odd
+  about both. A mode that is neither steps the whole grid: one the mode
+  solver mixed from a degenerate pair, one picked at an angle that is
+  not along a plane, and every tilted port's. The mode solver is not
+  changed: the half run launches the whole face's mode, and what it
+  writes above the plane is never read; the port's reads fold like any
+  other.
+
+Runs whose drives lie off a plane, or disagree on a plane's parity,
+step the whole grid, as do Bloch-periodic runs, runs with ferrites and
+plane waves. Each run that steps less notes it (`excitation 'feed'
+stepped half the grid or less: it mirrors through x = 20 mm (magnetic
+wall), y = 20 mm (magnetic wall)`).
+
+A port reads its whole measuring plane once per step and forms every
+basis frequency's overlaps from those values: read once per set of
+weights, as before, the folds took more time than the quarter saved. On
+a 24 × 8 mm guide with a dielectric block, modes 1 and 2 on both ends
+(12–16 GHz, 15 cells per wavelength, 3 ns, four runs), the quarters take
+13.8 s against 18.6 s on the CPU, setup and the mode solver included,
+with S and the monitors alike to 3·10⁻¹³; on the GPU, where the
+quarter's time goes to setup and the per-step reads, both take 13 s
+(`a_mode_cut_by_mirror_planes_steps_the_part_its_shape_has`).
 
 On a centered dipole in a 40 × 40 × 60 mm box (15 cells per wavelength
 at 10 GHz, 3 ns, the whole box monitored) the quarter run takes 3.7 s
@@ -170,14 +197,16 @@ wake, so more threads gain nothing.
 
 ## Still to come
 
-- **Waveguide ports and plane waves.** Their modes and incident fields
-  have parities of their own; a port cut by the plane launches and reads
-  half its face. A port on a symmetry plane in a conformal non-uniform mesh,
-  with its half mode's power and impedance by wall type, is treated in
+- **Mirrored waveguide port pairs.** Two ports that are each other's
+  image, as on a symmetric filter or coupler, step together as even and
+  odd parts, as discrete port pairs do, when each mode is its partner's
+  image up to a sign. A port on a symmetry plane solving only half its
+  mode, with its power and impedance by wall type, is treated in
   "Efficient Waveguide Port Excitation for Symmetric Structures based on
-  Conformal Non-uniform Mesh" (IVEC 2023); the group-theory bookkeeping
-  for joining parts back, in "Symmetry-Induced Decoupling of
-  Electromagnetic Integral Operators" (IEEE TAP 2026).
+  Conformal Non-uniform Mesh" (IVEC 2023); here the whole face's mode is
+  solved and checked instead.
+- **Plane waves.** Their incident fields have parities of their own: a
+  wave along a plane, E along or across it, is even or odd about it.
 - **The balance in half runs.** Its face and loss terms are read and
   transformed at every point of the whole grid, half runs included; a
   half run alone could keep the terms below its planes, each counted
