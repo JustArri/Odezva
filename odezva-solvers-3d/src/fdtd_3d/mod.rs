@@ -989,16 +989,31 @@ fn mesh_settings() -> Vec<SettingSpec> {
 fn settings() -> Vec<SettingSpec> {
     let mut settings = mesh_settings();
     settings.extend([
-        SettingSpec::integer("subgrid_ratio", "Subgrid ratio", 0)
-            .min(0.0, true)
+        SettingSpec::choice(
+            "subgrid",
+            "Subgridding",
+            &[
+                ("auto", "Auto: a fine box where it saves enough"),
+                ("on", "On: a fine box wherever the model allows it"),
+                ("off", "Off: the fully fine mesh"),
+            ],
+        )
+        .grouped("Subgridding")
+        .described(
+            "Auto steps the model's cells in a fine box inside a coarse grid, so that the lines \
+             the model needs no longer run through the whole domain, and compact conductors in \
+             finer boxes of their own, where that leaves under 70 % of the full mesh's points. \
+             On does so wherever the model allows it. Where it does not (waveguide ports, \
+             periodic faces, no room in the padding), or saves too little, the run notes why \
+             and runs on the fully fine mesh.",
+        ),
+        SettingSpec::integer("subgrid_ratio", "Subgrid ratio", 3)
+            .min(2.0, true)
             .max(5.0, true)
             .grouped("Subgridding")
             .described(
-                "Off at 0 or 1. Otherwise the model's cells form a fine box in a coarse grid, whose \
-                 cells group up to this many fine ones per axis, no larger than the background \
-                 asks: the lines the model needs no longer run through the whole domain. With \
-                 discrete ports, elements, probes, voltages, currents and monitors with regions, \
-                 all inside the box.",
+                "How many fine cells, at most, a coarse cell groups per axis, no larger than the \
+                 background asks.",
             ),
         SettingSpec::number(
             "subgrid_margin",
@@ -1171,6 +1186,27 @@ fn settings() -> Vec<SettingSpec> {
 }
 
 /// Every how many steps of `dt` the running transforms take a sample.
+/// Subgridding goes ahead only where the fine box's and the coarse grid's
+/// points come to less than this share of the full mesh's.
+const SUBGRID_SAVES: f64 = 0.7;
+
+/// The fine box's cells kept past the model's margin, at least: room for
+/// local steps' response, and for a plane wave's box (two cells in) or a
+/// far field's (one).
+fn box_cells(settings: &Settings, model: &Model, ratio: usize) -> usize {
+    let local = settings.has("subgrid_steps") && settings.choice("subgrid_steps") == "local";
+    (if local { ratio + 3 } else { 0 }).max(if subgrid::surrounded(model) { 4 } else { 0 })
+}
+
+/// The subgrid ratio, 0 with subgridding off.
+fn subgrid_ratio(settings: &Settings) -> usize {
+    if settings.choice("subgrid") == "off" {
+        0
+    } else {
+        settings.integer("subgrid_ratio").max(2) as usize
+    }
+}
+
 fn fourier_every(settings: &Settings, dt: f64, top: f64, highest: f64) -> Result<usize, String> {
     match settings.choice("fourier_sampling") {
         "every_step" => Ok(1),
@@ -1480,12 +1516,16 @@ impl<'a> Problem<'a> {
             size_for(background.max_index)
         };
         // With subgridding, an automatic face is padded at least as far as
-        // the fine box's margin and two coarse cells reach, and a cell more.
-        let subgrid_ratio = settings.integer("subgrid_ratio").max(0) as usize;
-        if subgrid_ratio > 1 && near.is_finite() {
-            let wanted =
-                (settings.number("subgrid_margin").max(0.0) + 2.0 * subgrid_ratio as f64 + 2.0)
-                    * near;
+        // the fine box's margin (or the cells it keeps for local steps and
+        // a wave's or far field's box) and two coarse cells reach, and a
+        // cell more.
+        let ratio = subgrid_ratio(settings);
+        if ratio > 1 && near.is_finite() {
+            let kept = box_cells(settings, model, ratio);
+            let wanted = (settings.number("subgrid_margin").max(0.0).max(kept as f64)
+                + 2.0 * ratio as f64
+                + 2.0)
+                * near;
             let mut grown = false;
             // What an automatic face comes to, as the model padded it.
             let pad =
@@ -1573,7 +1613,7 @@ impl<'a> Problem<'a> {
             }
             b
         };
-        let ratio = settings.integer("subgrid_ratio").max(0) as usize;
+        let ratio = subgrid_ratio(settings);
         // What boxes must leave on the solver's grid: the parts' ends and
         // the outputs' points.
         let avoid: Vec<[f64; 3]> = edges
@@ -2074,14 +2114,30 @@ impl<'a> Problem<'a> {
                         &lines,
                         reach,
                         margin,
-                        // A plane wave's box two cells in, a far field's one.
-                        local
-                            .map_or(0, |ratio| ratio + 3)
-                            .max(if subgrid::surrounded(model) { 4 } else { 0 }),
+                        box_cells(settings, model, ratio),
                         (near / index, near * max_cell_far),
                         ratio,
                         &line_settings,
-                    ) {
+                    )
+                    .and_then(|boxed| {
+                        // Subgridding pays only where it saves points: the
+                        // coupling and the coarse grid cost steps too.
+                        let points = |lines: &[Line; 3]| -> usize {
+                            lines.iter().map(|line| line.nodes.len()).product()
+                        };
+                        let (full, sub) =
+                            (points(&lines), points(&boxed.fine) + points(&boxed.coarse));
+                        if settings.choice("subgrid") == "on"
+                            || (sub as f64) < SUBGRID_SAVES * full as f64
+                        {
+                            Ok(boxed)
+                        } else {
+                            Err(format!(
+                                "a fine box and coarse grid of {sub} points would save too \
+                                 little against the full mesh's {full}"
+                            ))
+                        }
+                    }) {
                         Ok(boxed) => Some(boxed),
                         Err(why) => {
                             notes.push(format!("not subgridded: {why}"));

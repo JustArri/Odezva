@@ -179,6 +179,30 @@ fn material(project: &mut Project, epsilon_r: &str, sigma: &str) -> MaterialId {
         .unwrap()
 }
 
+/// A setup of `solver` on the fully fine mesh: a test that does not test
+/// subgridding holds it off, whatever its default. One that does turns it
+/// on after, with `Subgrid::subgrid`.
+fn full_mesh(solver: &str) -> SolverSetup<String> {
+    SolverSetup::new(solver).with_choice("subgrid", "off")
+}
+
+trait Subgrid {
+    /// Subgridding at `ratio` wherever the model allows it, saving much or
+    /// not, so that the coupling is tested on small models; off at "0".
+    fn subgrid(self, ratio: &str) -> Self;
+}
+
+impl Subgrid for SolverSetup<String> {
+    fn subgrid(self, ratio: &str) -> Self {
+        if ratio == "0" {
+            self.with_choice("subgrid", "off")
+        } else {
+            self.with_choice("subgrid", "on")
+                .with("subgrid_ratio", ratio)
+        }
+    }
+}
+
 fn run_setup(
     project: &mut Project,
     setup: SolverSetup<String>,
@@ -206,7 +230,7 @@ fn run_on(
 fn run(project: &mut Project, cells: &str) -> Results<Array> {
     run_setup(
         project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", cells)
             .with("min_cell_size", "0.01")
             .with_choice("stop", "energy_decay")
@@ -326,7 +350,7 @@ fn oblique_plane_waves_cross_an_open_box_unchanged_and_leave_nothing_behind() {
         probe(&mut project, Component::Y, ("20", "39.5", "20"));
         let results = run_setup(
             &mut project,
-            SolverSetup::new("fdtd_3d")
+            full_mesh("fdtd_3d")
                 .with("cells_per_wavelength", "25")
                 .with("min_cell_size", "0.01")
                 .with_choice("stop", "duration")
@@ -441,7 +465,7 @@ fn a_slab_where_the_cells_grade_reflects_as_the_analytic_slab() {
     }
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "20")
             .with("min_cell_size", "0.01")
             .with("max_grading", "1.5")
@@ -502,7 +526,7 @@ fn lossy_layers_across_e_take_the_harmonic_mean_of_their_complex_permittivity() 
     }
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "30")
             .with("min_cell_size", "0.01")
             .with("thin_layers", "0.5")
@@ -550,7 +574,7 @@ fn a_thin_slab_between_mesh_lines_reflects_as_the_analytic_slab() {
         for thin in ["0", "0.5"] {
             let results = run_setup(
                 &mut project,
-                SolverSetup::new("fdtd_3d")
+                full_mesh("fdtd_3d")
                     .with("cells_per_wavelength", "30")
                     .with("min_cell_size", "0.01")
                     .with("thin_layers", thin)
@@ -625,7 +649,7 @@ fn cells_beside_a_strip_follow_its_width() {
         let setup = project
             .create_setup(SetupInput {
                 name: "td".into(),
-                setup: SolverSetup::new("fdtd_3d").with("sheet_cells", sheet_cells),
+                setup: full_mesh("fdtd_3d").with("sheet_cells", sheet_cells),
             })
             .unwrap();
         let spec = JobSpec::new(&project, setup, None).unwrap();
@@ -772,7 +796,7 @@ fn a_sphere_scatters_symmetrically_about_its_planes_of_symmetry() {
         }
         let results = run_setup(
             &mut project,
-            SolverSetup::new("fdtd_3d")
+            full_mesh("fdtd_3d")
                 .with("cells_per_wavelength", "15")
                 .with("min_cell_size", "0.01")
                 .with_choice("stop", "duration")
@@ -837,7 +861,7 @@ fn speed_of(solver: &dyn Solver, id: &str) {
     }
     let cells = std::env::var("CELLS").unwrap_or_else(|_| "20".into());
     let duration = std::env::var("DURATION").unwrap_or_else(|_| "2".into());
-    let setup = SolverSetup::new(id)
+    let setup = full_mesh(id)
         .with("cells_per_wavelength", &cells)
         .with(
             "threads",
@@ -1034,7 +1058,7 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
             })
             .unwrap();
         let setup = |id: &str| {
-            SolverSetup::new(id)
+            full_mesh(id)
                 .with("cells_per_wavelength", "12")
                 .with("min_cell_size", "0.01")
                 .with_choice("stop", "energy_decay")
@@ -1116,7 +1140,7 @@ fn block_in_a_cell(periodic: bool, solver: &dyn Solver) -> Vec<Vec<f64>> {
     }
     let results = run_on(
         &mut project,
-        SolverSetup::new(&solver.info().id)
+        full_mesh(&solver.info().id)
             .with("cells_per_wavelength", "29.5")
             .with_choice("stop", "duration")
             .with("duration", "2"),
@@ -1196,7 +1220,7 @@ fn metal_walls_with_a_scatterer_stay_stable() {
     probe(&mut project, Component::X, ("12", "12", "8"));
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "12")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
@@ -1406,7 +1430,7 @@ fn behind_a_nonlinear_slab(
     probe(&mut project, component, ("1", "1", "90"));
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "40")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
@@ -1476,7 +1500,7 @@ fn a_sudden_permittivity_switch_splits_a_pulse_as_d_and_b_continuity_say() {
     probe(&mut project, Component::X, ("1", "1", "800"));
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "30")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
@@ -1672,7 +1696,7 @@ fn pec_rod_error(along: bool, cells: &str, subpixel: &str) -> f64 {
     }
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", cells)
             .with("min_cell_size", "0.01")
             .with("subpixel", subpixel)
@@ -1846,7 +1870,7 @@ fn a_lossy_metal_face_another_object_cuts_keeps_its_loss() {
             energy_balance(&mut project);
             let results = run_setup(
                 &mut project,
-                SolverSetup::new("fdtd_3d")
+                full_mesh("fdtd_3d")
                     .with("cells_per_wavelength", "60")
                     .with("min_cell_size", "0.01")
                     .with("subpixel", subpixel)
@@ -1932,7 +1956,7 @@ fn curved_walls_stay_stable_over_a_long_run() {
     probe(&mut project, Component::X, ("2", "3", "20"));
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "30")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
@@ -1991,7 +2015,7 @@ fn a_conductor_in_a_dispersive_medium_runs_and_stays_stable() {
     probe(&mut project, Component::X, ("2", "3", "30"));
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "30")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
@@ -2090,7 +2114,7 @@ fn general_materials_step_on_the_gpu_as_on_the_cpu() {
     probe(&mut project, Component::Y, ("8", "15", "13"));
     line_monitor(&mut project, "6", "11", "30");
     let setup = |id: &str| {
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "12")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
@@ -2240,7 +2264,7 @@ fn port_run(project: &mut Project, cells: &str) -> Results<Array> {
 fn port_run_with(project: &mut Project, cells: &str, subpixel: &str) -> Results<Array> {
     let results = run_setup(
         project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", cells)
             .with("pml_cells", "24")
             .with("subpixel", subpixel)
@@ -2326,7 +2350,7 @@ fn post_in_a_guide_at(
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", cells)
             .with("thin_cylinders", thin_cylinders)
             .with("pml_cells", "24")
@@ -2402,7 +2426,7 @@ fn a_thin_post_among_fine_cells_is_meshed_as_a_solid() {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "15")
             .with("pml_cells", "12")
             .with("frequency_points", "5")
@@ -2456,7 +2480,7 @@ fn port_modes_are_surveyed_without_a_run() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "12"),
+            setup: full_mesh("fdtd_3d").with("cells_per_wavelength", "12"),
         })
         .unwrap();
     let spec = JobSpec::new(&project, setup, None).unwrap();
@@ -2838,7 +2862,7 @@ fn tilted_coaxial_line(straight: bool) -> Result<Results<Array>, JobError> {
     s_parameters(&mut project);
     run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "40")
             .with("pml_cells", "24")
             .with("subpixel", "4")
@@ -2944,7 +2968,7 @@ fn a_port_leaning_past_60_degrees_is_refused() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d"),
+            setup: full_mesh("fdtd_3d"),
         })
         .unwrap();
     let error = JobSpec::new(&project, setup, None)
@@ -2987,7 +3011,7 @@ fn a_coaxial_line_meshes_with_cut_cells_against_its_outer_walls() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d"),
+            setup: full_mesh("fdtd_3d"),
         })
         .unwrap();
     let spec = JobSpec::new(&project, setup, None).unwrap();
@@ -3050,7 +3074,7 @@ fn ports_run_on_the_gpu_as_on_the_cpu() {
     s_parameters(&mut project);
     energy_balance(&mut project);
     let setup = |id: &str| {
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "16")
             .with("pml_cells", "24")
             .with("min_cell_size", "0.01")
@@ -3190,7 +3214,7 @@ fn a_plane_wave_through_an_empty_open_box_leaves_as_it_came() {
     energy_balance(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "12")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "energy_decay")
@@ -3238,7 +3262,7 @@ fn a_conformal_sphere_scatters_what_it_meets_and_keeps_the_energy() {
     energy_balance(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "12")
             .with("min_cell_size", "0.01")
             .with("subpixel", "4")
@@ -3319,7 +3343,7 @@ fn port_signals_follow_the_mode_through_a_straight_guide() {
     eigen_port(&mut project, "out", Face::ZMax, &[1]);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "12")
             .with("pml_cells", "24")
             .with("min_cell_size", "0.01")
@@ -3422,7 +3446,7 @@ fn across(project: &mut Project, name: &str, circuit: crate::data::element::Circ
 fn strip_run(project: &mut Project) -> Results<Array> {
     let results = run_setup(
         project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "30")
             .with("pml_cells", "24")
             .with("frequency_points", "11")
@@ -3496,7 +3520,7 @@ fn a_part_from_pad_center_to_pad_center_feeds_across_the_gap() {
         .unwrap();
     run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "30")
             .with_choice("time_limit", "set")
             .with("max_time", "0.1"),
@@ -3872,7 +3896,7 @@ fn wire_dipole(radius: &str, cells: &str) -> f64 {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", cells)
             .with("frequency_points", "401")
             .with_choice("stop", "energy_decay")
@@ -3967,7 +3991,7 @@ fn backscatter_resonance(paths: &[Vec<[f64; 3]>], straight: bool, tilt: f64, gro
     }
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "40")
             .with_choice("stop", "energy_decay")
             .with("level_db", "-60"),
@@ -4105,7 +4129,7 @@ fn straight_dipole(paths: &[Vec<[f64; 3]>], cells: &str) -> f64 {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", cells)
             .with("frequency_points", "401")
             .with_choice("stop", "energy_decay")
@@ -4253,7 +4277,7 @@ fn straight_wires_step_on_the_gpu_as_on_the_cpu() {
     s_parameters(&mut project);
     energy_balance(&mut project);
     let setup = |solver: &str| {
-        SolverSetup::new(solver)
+        full_mesh(solver)
             .with("cells_per_wavelength", "20")
             .with("frequency_points", "41")
             .with_choice("stop", "energy_decay")
@@ -4311,7 +4335,7 @@ fn joined_dipole(pieces: &[(bool, Vec<[f64; 3]>)]) -> f64 {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "40")
             .with("frequency_points", "401")
             .with_choice("stop", "energy_decay")
@@ -4430,7 +4454,7 @@ fn lossy_wire_line(sigma: &str, solver: &str) -> (Results<Array>, f64) {
         .unwrap();
     s_parameters(&mut project);
     energy_balance(&mut project);
-    let setup = SolverSetup::new(solver)
+    let setup = full_mesh(solver)
         .with("cells_per_wavelength", "200")
         .with("frequency_points", "101")
         .with_choice("stop", "energy_decay")
@@ -4540,7 +4564,7 @@ fn a_wire_monopole_on_an_electric_face_resonates_as_its_dipole() {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "40")
             .with("frequency_points", "401")
             .with_choice("stop", "energy_decay")
@@ -4599,7 +4623,7 @@ fn fed_monopole(through: bool) -> f64 {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "40")
             .with("frequency_points", "401")
             .with_choice("stop", "energy_decay")
@@ -4675,7 +4699,7 @@ fn closed_staircase(max_time: &str) -> f64 {
     probe(&mut project, Component::Z, ("11", "6", "9"));
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "20")
             .with("frequency_points", "11")
             .with_choice("stop", "energy_decay")
@@ -4713,7 +4737,7 @@ fn two_dipoles_couple_reciprocally_and_keep_the_balance() {
     energy_balance(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "15")
             .with("frequency_points", "10")
             .with_choice("stop", "energy_decay")
@@ -4824,7 +4848,7 @@ fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_a
         // much. At −50 dB it is off as at −60, in half the time.
         let results = run_setup(
             &mut project,
-            SolverSetup::new("fdtd_3d")
+            full_mesh("fdtd_3d")
                 .with("cells_per_wavelength", "45")
                 .with("min_cell_size", "0.01")
                 .with_choice("stop", "energy_decay")
@@ -4890,7 +4914,7 @@ fn a_bloch_cell_split_by_band_holds_its_angle_in_each_slice() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d")
+            setup: full_mesh("fdtd_3d")
                 .with("cells_per_wavelength", "45")
                 .with("min_cell_size", "0.01")
                 .with_choice("stop", "energy_decay")
@@ -5057,7 +5081,7 @@ fn a_conducting_sphere_scatters_back_as_the_mie_series_says() {
     if super::gpu::probe().is_ok() {
         let results = run_on(
             &mut project,
-            SolverSetup::new("fdtd_3d_gpu")
+            full_mesh("fdtd_3d_gpu")
                 .with("cells_per_wavelength", "25")
                 .with("min_cell_size", "0.01")
                 .with_choice("stop", "energy_decay")
@@ -5080,7 +5104,7 @@ fn a_dipole_radiates_with_its_gain_as_directivity_and_its_realized_gain_mismatch
     far_field(&mut project, "3", "5");
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "15")
             .with("frequency_points", "10")
             .with_choice("stop", "energy_decay")
@@ -5135,7 +5159,7 @@ fn a_monopole_on_a_ground_plane_has_twice_the_dipoles_directivity_above_it() {
     far_field(&mut project, "3", "5");
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "15")
             .with("frequency_points", "10")
             .with_choice("stop", "energy_decay")
@@ -5228,7 +5252,7 @@ fn a_port_inside_a_metal_guide_launches_its_mode_whole() {
         let mut project = walled_guide();
         let results = run_setup(
             &mut project,
-            SolverSetup::new("fdtd_3d")
+            full_mesh("fdtd_3d")
                 .with("cells_per_wavelength", "15")
                 .with("subpixel", subpixel)
                 .with_choice("stop", "energy_decay")
@@ -5280,7 +5304,7 @@ fn ringing_guide_run(extrapolate: bool, solver: &str) -> Results<Array> {
     eigen_port(&mut project, "out", Face::ZMax, &[1]);
     probe(&mut project, Component::Y, ("10", "5", "25"));
     s_parameters(&mut project);
-    let setup = SolverSetup::new(solver)
+    let setup = full_mesh(solver)
         .with("cells_per_wavelength", "10")
         .with("min_cell_size", "0.01")
         .with("frequency_points", "31")
@@ -5693,7 +5717,7 @@ fn coax_surface(solver: &dyn crate::jobs::solver::Solver, id: &str) -> [Complex;
     );
     let results = run_on(
         &mut project,
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "40")
             .with("pml_cells", "24")
             .with("subpixel", "4")
@@ -5935,7 +5959,7 @@ fn coax_voltage_current(solver: &dyn Solver, id: &str) -> (Vec<f64>, [Vec<Comple
         .unwrap();
     let results = run_on(
         &mut project,
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "40")
             .with("pml_cells", "24")
             .with("subpixel", "4")
@@ -6088,7 +6112,7 @@ fn coax_with_lines(
 }
 
 fn coax_setup() -> SolverSetup<String> {
-    SolverSetup::new("fdtd_3d")
+    full_mesh("fdtd_3d")
         .with("cells_per_wavelength", "40")
         .with("pml_cells", "24")
         .with("subpixel", "4")
@@ -6500,7 +6524,7 @@ fn a_port_in_a_dielectric_with_a_loss_tangent_takes_its_band_values() {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "15")
             .with("frequency_points", "10")
             .with_choice("stop", "energy_decay")
@@ -6536,7 +6560,7 @@ fn dipole_beside(block: impl FnOnce(&mut Project)) -> Vec<Complex> {
     s_parameters(&mut project);
     let results = run_setup(
         &mut project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "15")
             .with("frequency_points", "10")
             .with_choice("stop", "energy_decay")
@@ -6643,7 +6667,7 @@ fn strip_both(project: &mut Project) -> (Results<Array>, Results<Array>) {
 /// As `strip_both`, to `max_time` ns at most.
 fn strip_both_until(project: &mut Project, max_time: &str) -> (Results<Array>, Results<Array>) {
     let setup = |id: &str| {
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "30")
             .with("pml_cells", "24")
             .with("frequency_points", "11")
@@ -6847,7 +6871,7 @@ fn lossy_metal_runs_on_the_gpu_as_on_the_cpu() {
     probe(&mut project, Component::X, ("2", "3", "15"));
     energy_balance(&mut project);
     let setup = |id: &str| {
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "30")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "energy_decay")
@@ -7012,7 +7036,7 @@ fn bloch_periodic_runs_on_the_gpu_as_on_the_cpu() {
         probe(&mut project, Component::Z, ("6", "2", "48"));
         energy_balance(&mut project);
         let setup = |id: &str| {
-            SolverSetup::new(id)
+            full_mesh(id)
                 .with("cells_per_wavelength", "30")
                 .with("min_cell_size", "0.01")
                 .with_choice("stop", "energy_decay")
@@ -7079,7 +7103,7 @@ fn speed_bloch_of(solver: &dyn Solver, id: &str) {
     plane_wave(&mut project, "30", "0", "90");
     probe(&mut project, Component::Y, ("10", "10", "60"));
     let cells = std::env::var("CELLS").unwrap_or_else(|_| "20".into());
-    let setup = SolverSetup::new(id)
+    let setup = full_mesh(id)
         .with("cells_per_wavelength", &cells)
         .with("min_cell_size", "0.01")
         .with_choice("stop", "duration")
@@ -7130,7 +7154,7 @@ fn kept_mesh_lines_change_only_around_what_moved() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10"),
+            setup: full_mesh("fdtd_3d").with("cells_per_wavelength", "10"),
         })
         .unwrap();
     let mesh = |a: &str, kept: Option<&crate::jobs::MeshLines>| {
@@ -7191,7 +7215,7 @@ fn a_curved_solid_is_meshed_finer_across_its_axis() {
         let setup = project
             .create_setup(SetupInput {
                 name: "td".into(),
-                setup: SolverSetup::new("fdtd_3d")
+                setup: full_mesh("fdtd_3d")
                     .with("cells_per_wavelength", "10")
                     .with("cells_per_radius", cells_per_radius),
             })
@@ -7246,7 +7270,7 @@ fn global_mesh_settings_coarsen_the_padding_and_refine_metal_edges() {
             ))
             .unwrap();
         plane_wave(&mut project, "0", "0", "0");
-        let mut setup = SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10");
+        let mut setup = full_mesh("fdtd_3d").with("cells_per_wavelength", "10");
         for (name, value) in settings {
             setup = setup.with(name, value);
         }
@@ -7322,7 +7346,7 @@ fn a_mesh_rule_refines_its_selection_and_can_ignore_it() {
             ))
             .unwrap();
         plane_wave(&mut project, "0", "0", "0");
-        let mut setup = SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10");
+        let mut setup = full_mesh("fdtd_3d").with("cells_per_wavelength", "10");
         if let Some(mut rule) = rule {
             rule.nodes = vec![first];
             setup.mesh_rules.push(rule);
@@ -7413,7 +7437,7 @@ fn a_beveled_booleans_operand_faces_lie_on_mesh_lines() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10"),
+            setup: full_mesh("fdtd_3d").with("cells_per_wavelength", "10"),
         })
         .unwrap();
     let spec = JobSpec::new(&project, setup, None).unwrap();
@@ -7463,7 +7487,7 @@ fn a_polygons_sides_along_the_axes_lie_on_mesh_lines() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10"),
+            setup: full_mesh("fdtd_3d").with("cells_per_wavelength", "10"),
         })
         .unwrap();
     let spec = JobSpec::new(&project, setup, None).unwrap();
@@ -7554,7 +7578,7 @@ fn microstrip_port_warnings(half: f64) -> Vec<String> {
             },
         })
         .unwrap();
-    let mut setup = SolverSetup::new("fdtd_3d")
+    let mut setup = full_mesh("fdtd_3d")
         .with("cells_per_wavelength", "20")
         .with_choice("stop", "duration")
         .with("duration", "0.01");
@@ -7620,17 +7644,45 @@ fn fed_dipole() -> Project {
 fn dipole_run(project: &mut Project, ratio: &str, steps: &str) -> Results<Array> {
     run_setup(
         project,
-        SolverSetup::new("fdtd_3d")
+        full_mesh("fdtd_3d")
             .with("cells_per_wavelength", "20")
             .with_choice("stop", "energy_decay")
             .with("level_db", "-50")
-            .with("subgrid_ratio", ratio)
+            .subgrid(ratio)
             .with("subgrid_margin", "2")
             .with("cells_per_radius", "4")
             .with_choice("subgrid_steps", steps)
             .with_diagnostic("mesh"),
     )
     .unwrap()
+}
+
+/// Auto subgridding leaves a model on the full mesh where the fine box and
+/// coarse grid would keep most of its points: the fed dipole's box and
+/// grid come to 89 % of them.
+#[test]
+fn auto_subgridding_runs_on_the_full_mesh_where_it_saves_little() {
+    let mut project = fed_dipole();
+    let results = run_setup(
+        &mut project,
+        full_mesh("fdtd_3d")
+            .with("cells_per_wavelength", "20")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-30")
+            .with_choice("subgrid", "auto")
+            .with("subgrid_ratio", "3")
+            .with("subgrid_margin", "2")
+            .with("cells_per_radius", "4")
+            .with_choice("subgrid_steps", "shared"),
+    )
+    .unwrap();
+    assert!(
+        results.warnings.iter().any(|w| w
+            .starts_with("not subgridded: a fine box and coarse grid of")
+            && w.contains("would save too little")),
+        "{:?}",
+        results.warnings
+    );
 }
 
 /// Conducting spheres (center in mm, radius) beside the fed dipole's feed,
@@ -7747,7 +7799,7 @@ fn a_smaller_sphere_beside_it_goes_to_a_box_inside_its_box() {
 /// subgridding the solver pads automatic faces further, and only those.
 #[test]
 fn subgridding_grows_automatic_padding_to_fit_the_fine_box() {
-    let mesh_of = |ratio: &str, padding: &str| {
+    let mesh_of = |ratio: &str, padding: &str, steps: &str| {
         let mut project = Project::new(
             "padded".into(),
             Dimension::Three,
@@ -7802,10 +7854,11 @@ fn subgridding_grows_automatic_padding_to_fit_the_fine_box() {
         let setup = project
             .create_setup(SetupInput {
                 name: "td".into(),
-                setup: SolverSetup::new("fdtd_3d")
+                setup: full_mesh("fdtd_3d")
                     .with("cells_per_wavelength", "20")
-                    .with("subgrid_ratio", ratio)
-                    .with("subgrid_margin", "2"),
+                    .subgrid(ratio)
+                    .with("subgrid_margin", "2")
+                    .with_choice("subgrid_steps", steps),
             })
             .unwrap();
         let spec = JobSpec::new(&project, setup, None).unwrap();
@@ -7818,20 +7871,24 @@ fn subgridding_grows_automatic_padding_to_fit_the_fine_box() {
         other => panic!("{other:?}"),
     };
     // Without subgridding, the eighth of the wavelength at 2 GHz.
-    let plain = mesh_of("0", "auto");
+    let plain = mesh_of("0", "auto", "shared");
     assert!((start(&plain, "extent_x_start") + 1e-3 + 18.737e-3).abs() < 1e-5);
     // With it, the margin, two coarse cells and one more of the
-    // background's cell at the highest frequency: (2 + 2·3 + 2) cells.
-    let grown = mesh_of("3", "auto");
-    assert!(grown.arrays.contains_key("coarse_x"));
-    let cell = 299_792_458.0 / start(&grown, "max_frequency") / 20.0;
-    let at = start(&grown, "coarse_extent_x_start");
-    assert!(
-        (at + 1e-3 + 10.0 * cell).abs() < 1e-6,
-        "{at} with cells of {cell}"
-    );
+    // background's cell at the highest frequency: (2 + 2·3 + 2) cells; with
+    // local steps the box keeps 3 + 3 cells past the model, more than the
+    // margin: (6 + 2·3 + 2).
+    for (steps, cells) in [("shared", 10.0), ("local", 14.0)] {
+        let grown = mesh_of("3", "auto", steps);
+        assert!(grown.arrays.contains_key("coarse_x"));
+        let cell = 299_792_458.0 / start(&grown, "max_frequency") / 20.0;
+        let at = start(&grown, "coarse_extent_x_start");
+        assert!(
+            (at + 1e-3 + cells * cell).abs() < 1e-6,
+            "{steps}: {at} with cells of {cell}"
+        );
+    }
     // Padding set by hand stays as set, so the model is not subgridded.
-    let set = mesh_of("3", "18.737");
+    let set = mesh_of("3", "18.737", "shared");
     assert!(!set.arrays.contains_key("coarse_x"));
 }
 
@@ -7855,9 +7912,9 @@ fn the_mesh_shows_the_coarse_grid_and_the_boxes_in_boxes() {
     let setup = project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("fdtd_3d")
+            setup: full_mesh("fdtd_3d")
                 .with("cells_per_wavelength", "20")
-                .with("subgrid_ratio", "3")
+                .subgrid("3")
                 .with("subgrid_margin", "2")
                 .with("cells_per_radius", "4")
                 .with_choice("subgrid_steps", "shared"),
@@ -7984,11 +8041,11 @@ fn a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid(
     let sphere = |project: &mut Project, ratio: &str| {
         run_setup(
             project,
-            SolverSetup::new("fdtd_3d")
+            full_mesh("fdtd_3d")
                 .with("cells_per_wavelength", "25")
                 .with_choice("stop", "energy_decay")
                 .with("level_db", "-60")
-                .with("subgrid_ratio", ratio),
+                .subgrid(ratio),
         )
         .unwrap()
     };
@@ -8029,11 +8086,11 @@ fn a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid(
     if super::gpu::probe().is_ok() {
         let gpu = run_on(
             &mut project,
-            SolverSetup::new("fdtd_3d_gpu")
+            full_mesh("fdtd_3d_gpu")
                 .with("cells_per_wavelength", "25")
                 .with_choice("stop", "energy_decay")
                 .with("level_db", "-60")
-                .with("subgrid_ratio", "3"),
+                .subgrid("3"),
             &Fdtd3dGpu,
         )
         .unwrap();
@@ -8074,11 +8131,8 @@ fn subgridding_refuses_what_the_coarse_grid_does_not_carry() {
             kind: OutputKind::EnergyBalance {},
         })
         .unwrap();
-    let error = run_setup(
-        &mut project,
-        SolverSetup::new("fdtd_3d").with("subgrid_ratio", "3"),
-    )
-    .expect_err("an energy balance is refused");
+    let error = run_setup(&mut project, full_mesh("fdtd_3d").subgrid("3"))
+        .expect_err("an energy balance is refused");
     assert!(
         format!("{error:?}").contains("energy balances"),
         "{error:?}"
@@ -8093,11 +8147,11 @@ fn a_subgridded_dipole_runs_on_the_gpu_as_on_the_cpu() {
     }
     let mut project = fed_dipole();
     let setup = |id: &str| {
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "20")
             .with_choice("stop", "energy_decay")
             .with("level_db", "-50")
-            .with("subgrid_ratio", "3")
+            .subgrid("3")
     };
     let cpu = run_on(
         &mut project,
@@ -8154,11 +8208,11 @@ fn a_subgridded_dipole_of_straight_wires_runs_on_the_gpu_as_on_the_cpu() {
     dipole(&mut project, "feed", ("80", "80"), ("98", "102"));
     s_parameters(&mut project);
     let setup = |id: &str| {
-        SolverSetup::new(id)
+        full_mesh(id)
             .with("cells_per_wavelength", "20")
             .with_choice("stop", "energy_decay")
             .with("level_db", "-50")
-            .with("subgrid_ratio", "3")
+            .subgrid("3")
     };
     let cpu = run_on(
         &mut project,
@@ -8698,7 +8752,7 @@ fn open_coax(solver: &dyn Solver, id: &str) -> f64 {
         })
         .unwrap();
     probe(&mut project, Component::X, ("17", "12", "20"));
-    let setup = SolverSetup::new(id)
+    let setup = full_mesh(id)
         .with("cells_per_wavelength", "20")
         .with("pml_cells", "12")
         .with("frequency_points", "11")
@@ -8767,7 +8821,7 @@ fn conformal_walls_converge_at_second_order() {
             let setup = project
                 .create_setup(SetupInput {
                     name: format!("td {cells}"),
-                    setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", cells),
+                    setup: full_mesh("fdtd_3d").with("cells_per_wavelength", cells),
                 })
                 .unwrap();
             let spec = JobSpec::new(&project, setup, None).unwrap();
@@ -8839,7 +8893,7 @@ fn mirrored_dipole(symmetry: &str, solver: &dyn Solver) -> Results<Array> {
     region_monitor(&mut project, "2.5", ("0", "0", "0"), ("40", "40", "60"));
     run_on(
         &mut project,
-        SolverSetup::new(&solver.info().id)
+        full_mesh(&solver.info().id)
             .with("cells_per_wavelength", "15")
             .with("frequency_points", "11")
             .with_choice("symmetry", symmetry)
