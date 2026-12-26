@@ -8297,3 +8297,192 @@ fn quarter_alike(solver: &dyn Solver, tolerance: f64) {
         "the monitor differs by up to {worst} of {scale}"
     );
 }
+
+thread_local! {
+    /// Whether this thread's runs step mirrored ports alone, not as parts.
+    pub(super) static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Two dipoles at x = 12 and 28 mm, mirror images through x = 20 mm, over
+/// a lossy slab, each driven alone.
+fn mirrored_pair(symmetry: &str, solver: &dyn Solver) -> Results<Array> {
+    let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
+    let slab = material(&mut project, "4", "0.2");
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            cuboid(("4", "4", "2"), ("36", "36", "6")),
+        ))
+        .unwrap();
+    for (x, side) in [("12", "left"), ("28", "right")] {
+        let (low, high) = (
+            format!("{}", x.parse::<f64>().unwrap() - 1.0),
+            format!("{}", x.parse::<f64>().unwrap() + 1.0),
+        );
+        for (arm, from, to) in [("lower", "10", "29"), ("upper", "31", "50")] {
+            project
+                .create_object(ObjectInput::new(
+                    &format!("{side} {arm}"),
+                    PEC,
+                    cuboid((&low, "19", from), (&high, "21", to)),
+                ))
+                .unwrap();
+        }
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: side.into(),
+                signal: None,
+                kind: ExcitationKind::DiscretePort {
+                    position: point(x, "20", "29"),
+                    end: Some(point(x, "20", "31")),
+                    modes: vec![Mode::Tem {
+                        voltage: None,
+                        current: None,
+                        polarization: Polarization { angle: "0".into() },
+                    }],
+                    impedance: Some("50".into()),
+                    load: None,
+                },
+            })
+            .unwrap();
+    }
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    region_monitor(&mut project, "2.5", ("0", "0", "25"), ("40", "40", "35"));
+    run_on(
+        &mut project,
+        SolverSetup::new(&solver.info().id)
+            .with("cells_per_wavelength", "12")
+            .with("frequency_points", "11")
+            .with_choice("symmetry", symmetry)
+            .with_choice("stop", "duration")
+            .with_choice("time_limit", "set")
+            .with("max_time", "3"),
+        solver,
+    )
+    .unwrap()
+}
+
+#[test]
+fn two_mirrored_ports_share_their_mirror_parts() {
+    pair_alike(&Fdtd3d, 1e-9);
+    match super::gpu::probe() {
+        Ok(_) => pair_alike(&Fdtd3dGpu, 1e-5),
+        Err(error) => eprintln!("GPU part skipped: {error}"),
+    }
+}
+
+/// The pair's S-matrix, balances and monitors from two mirror parts on
+/// `solver` against the two ports' runs alone on the same grid, within
+/// `tolerance` of their largest.
+fn pair_alike(solver: &dyn Solver, tolerance: f64) {
+    let started = std::time::Instant::now();
+    ALONE.set(true);
+    let whole = mirrored_pair("auto", solver);
+    ALONE.set(false);
+    let between = std::time::Instant::now();
+    let parts = mirrored_pair("auto", solver);
+    eprintln!(
+        "alone {:.2} s, parts {:.2} s",
+        (between - started).as_secs_f64(),
+        between.elapsed().as_secs_f64()
+    );
+    let note = parts
+        .warnings
+        .iter()
+        .find(|warning| warning.contains("mirror parts"))
+        .unwrap_or_else(|| panic!("no parts note in {:?}", parts.warnings));
+    assert!(
+        note.contains("2 mirror parts of a quarter")
+            && note.contains("x = 20 mm")
+            && note.contains("y = 20 mm"),
+        "{note}"
+    );
+    let (_, ports, s_whole) = s_matrix(&whole);
+    let (_, _, s_parts) = s_matrix(&parts);
+    assert_eq!(ports, 2);
+    let largest = s_whole.iter().map(|s| s.abs()).fold(0.0, f64::max);
+    let worst = s_whole
+        .iter()
+        .zip(&s_parts)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "the S-matrix differs by up to {:.2e} of its largest",
+        worst / largest
+    );
+    assert!(
+        worst < tolerance * largest,
+        "the S-matrix differs by up to {worst}"
+    );
+    let balances = |results: &Results<Array>| -> Vec<Vec<f64>> {
+        results
+            .outputs
+            .iter()
+            .filter_map(|result| match &result.data {
+                OutputData::EnergyBalance(balance) => Some(
+                    [&balance.incident, &balance.faces, &balance.materials]
+                        .into_iter()
+                        .chain(balance.elements.as_ref())
+                        .flat_map(|table| real(&table.data).to_vec())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    };
+    let (a, b) = (balances(&whole), balances(&parts));
+    assert_eq!(a.len(), 2);
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(&b) {
+        let scale = a.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        let worst = a
+            .iter()
+            .zip(b)
+            .map(|(p, q)| (p - q).abs())
+            .fold(0.0, f64::max);
+        eprintln!(
+            "a balance differs by up to {:.2e} of its largest",
+            worst / scale
+        );
+        assert!(
+            worst < tolerance.max(1e-6) * scale,
+            "a balance differs by up to {worst} of {scale}"
+        );
+    }
+    let monitors = |results: &Results<Array>| -> Vec<usize> {
+        results
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, output)| matches!(output.data, OutputData::FieldSnapshot(_)))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let (ma, mb) = (monitors(&whole), monitors(&parts));
+    assert_eq!(ma.len(), 2);
+    assert_eq!(ma.len(), mb.len());
+    for (&i, &j) in ma.iter().zip(&mb) {
+        let (a, b) = (nodes(&whole, i), nodes(&parts, j));
+        assert_eq!(a.len(), b.len());
+        let scale = a
+            .iter()
+            .flat_map(|(_, _, v)| v.iter().map(|v| v.abs()))
+            .fold(0.0, f64::max);
+        let worst = a
+            .iter()
+            .zip(&b)
+            .flat_map(|(p, q)| (0..3).map(move |k| (p.2[k] - q.2[k]).abs()))
+            .fold(0.0, f64::max);
+        eprintln!(
+            "a monitor differs by up to {:.2e} of its largest",
+            worst / scale
+        );
+        assert!(
+            worst < tolerance * scale,
+            "a monitor differs by up to {worst} of {scale}"
+        );
+    }
+}

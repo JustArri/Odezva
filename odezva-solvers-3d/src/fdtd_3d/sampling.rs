@@ -34,11 +34,12 @@ use crate::{
     jobs::results::{Array, ArrayData, Grid as ResultGrid},
     recording::{
         Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame as Sample, Huygens,
-        HuygensTerm, Integral, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
+        HuygensTerm, Integral, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane, Wants,
         edge_grid,
     },
 };
 use odezva_fdtd::grid::{End, Line};
+use std::cell::RefCell;
 
 /// The flux surfaces lie this many cells inside each open face: outside the
 /// plane waves' total-field box and the ports' launch planes, two cells in.
@@ -1180,9 +1181,68 @@ pub(super) struct View<'a> {
     /// Per drive, the sheet it drives, if one, and its source now in the
     /// sheet's units.
     pub sheets: &'a [Option<(usize, f64)>],
+    /// A run stepped as mirror parts: every part and what it counts for.
+    /// The recording reads their weighted sum; `fields` and the rest
+    /// above are then the first part's, unread.
+    pub mix: Option<&'a [(f64, PartRef<'a>)]>,
+}
+
+/// One mirror part's state, as a [`View`] mixes it in.
+#[derive(Clone, Copy)]
+pub(super) struct PartRef<'a> {
+    pub fields: &'a Fields,
+    pub general: &'a General,
+    pub walls: &'a WallState,
+    pub edges: Option<&'a EdgeRun<'a>>,
 }
 
 impl View<'_> {
+    /// The parts with their weights: this view's own state alone, or
+    /// the mix.
+    fn parts(&self) -> Vec<(f64, PartRef<'_>)> {
+        match self.mix {
+            Some(mix) => mix.to_vec(),
+            None => vec![(
+                1.0,
+                PartRef {
+                    fields: self.fields,
+                    general: self.general,
+                    walls: self.walls,
+                    edges: self.edges,
+                },
+            )],
+        }
+    }
+
+    /// `component` at array index `index`, the parts' together.
+    #[inline]
+    fn at(&self, component: Component, index: usize) -> f64 {
+        match self.mix {
+            None => self.fields.at(component, index),
+            Some(mix) => mix
+                .iter()
+                .map(|(weight, part)| weight * part.fields.at(component, index))
+                .sum(),
+        }
+    }
+
+    /// Each sheet's E, the parts' together.
+    fn sheet_values(&self) -> Option<Vec<f64>> {
+        let mut sum: Option<Vec<f64>> = None;
+        for (weight, part) in self.parts() {
+            let sheets = part.edges?.sheets(part.fields);
+            match &mut sum {
+                None => sum = Some(sheets.iter().map(|value| weight * value).collect()),
+                Some(sum) => {
+                    for (sum, value) in sum.iter_mut().zip(sheets) {
+                        *sum += weight * value;
+                    }
+                }
+            }
+        }
+        sum
+    }
+
     /// The plane waves' incident `component` at `at`.
     fn incident(&self, component: Component, at: [f64; 3]) -> f64 {
         self.incident
@@ -1198,7 +1258,6 @@ impl View<'_> {
 
     /// `component` at a sample point, and its flux density (D or B).
     fn value(&self, point: &Point, component: Component) -> (f64, f64) {
-        let values = self.fields.component(component);
         let space = self.mesh.space;
         point.components[component.index()]
             .iter()
@@ -1206,7 +1265,7 @@ impl View<'_> {
                 let incident = weight
                     .incident
                     .map_or(0.0, |at| self.incident(component, at));
-                let value = weight.weight * (values.at(weight.index) + incident);
+                let value = weight.weight * (self.at(component, weight.index) + incident);
                 let entry = space.entry(component, weight.index);
                 (field + value, flux + entry.value * value)
             })
@@ -1316,10 +1375,9 @@ impl RecordedFields<f64> for View<'_> {
             *wave = mode.outgoing(self.fields);
         }
         // A discrete port's V − V_s/2 over √R, V_s while it drives.
-        let Some(edges) = self.edges else {
+        let Some(sheets) = self.sheet_values() else {
             return;
         };
-        let sheets = edges.sheets(self.fields);
         let rest = &mut outgoing[self.mesh.ports.modes.len()..];
         for (wave, &(_, sheet, resistance)) in rest.iter_mut().zip(&self.mesh.discrete) {
             let own: f64 = self
@@ -1336,7 +1394,14 @@ impl RecordedFields<f64> for View<'_> {
 
     fn source(&self, drive: usize) -> Option<(f64, f64)> {
         let (sheet, _) = (*self.sheets.get(drive)?)?;
-        Some(self.edges?.delivered(sheet, self.fields))
+        let mut delivered = None;
+        for (weight, part) in self.parts() {
+            let (voltage, current) = part.edges?.delivered(sheet, part.fields);
+            let (v, i) = delivered.get_or_insert((0.0, 0.0));
+            *v += weight * voltage;
+            *i += weight * current;
+        }
+        delivered
     }
 
     fn quadrature_waves(&self, values: &mut [f64]) {
@@ -1360,42 +1425,54 @@ impl RecordedFields<f64> for View<'_> {
 
     fn losses(&self, losses: &mut [Loss<f64>]) {
         let space = self.mesh.space;
+        let parts = self.parts();
         for (loss, point) in losses.iter_mut().zip(&self.mesh.lossy) {
-            *loss = match *point {
-                LossPoint::Element(k) => {
-                    let (field, current) = self.edges.map_or((0.0, 0.0), |edges| edges.loss(k));
-                    Loss {
-                        field,
-                        current,
-                        polarization: 0.0,
-                    }
-                }
-                LossPoint::Wall(k) => Loss {
-                    field: self.walls.middle[k],
-                    current: self.walls.field[k],
-                    polarization: 0.0,
-                },
-                LossPoint::Wire(k) => Loss {
-                    field: self.fields.wires.middle[k],
-                    current: self.fields.wires.field[k],
-                    polarization: 0.0,
-                },
-                LossPoint::Material(component, index) => {
-                    let field = self.fields.at(component, index);
-                    match self.general.at(component, index) {
-                        Some(point) => Loss {
-                            field,
-                            current: point.conductivity() * field,
-                            polarization: point.polarization(),
-                        },
-                        None => Loss {
-                            field,
-                            current: space.entry(component, index).sigma * field,
-                            polarization: 0.0,
-                        },
-                    }
-                }
+            let mut sum = Loss {
+                field: 0.0,
+                current: 0.0,
+                polarization: 0.0,
             };
+            for (weight, part) in &parts {
+                let one = match *point {
+                    LossPoint::Element(k) => {
+                        let (field, current) = part.edges.map_or((0.0, 0.0), |edges| edges.loss(k));
+                        Loss {
+                            field,
+                            current,
+                            polarization: 0.0,
+                        }
+                    }
+                    LossPoint::Wall(k) => Loss {
+                        field: part.walls.middle[k],
+                        current: part.walls.field[k],
+                        polarization: 0.0,
+                    },
+                    LossPoint::Wire(k) => Loss {
+                        field: part.fields.wires.middle[k],
+                        current: part.fields.wires.field[k],
+                        polarization: 0.0,
+                    },
+                    LossPoint::Material(component, index) => {
+                        let field = part.fields.at(component, index);
+                        match part.general.at(component, index) {
+                            Some(point) => Loss {
+                                field,
+                                current: point.conductivity() * field,
+                                polarization: point.polarization(),
+                            },
+                            None => Loss {
+                                field,
+                                current: space.entry(component, index).sigma * field,
+                                polarization: 0.0,
+                            },
+                        }
+                    }
+                };
+                sum.field += weight * one.field;
+                sum.current += weight * one.current;
+                sum.polarization += weight * one.polarization;
+            }
+            *loss = sum;
         }
     }
 
@@ -1407,11 +1484,11 @@ impl RecordedFields<f64> for View<'_> {
             _ => 0.0,
         };
         for (value, &(component, index, at)) in e.iter_mut().zip(&surface.electric) {
-            *value = self.fields.at(component, index) - incident(component, at);
+            *value = self.at(component, index) - incident(component, at);
         }
         for (value, &(component, indices, at)) in h.iter_mut().zip(&surface.magnetic) {
-            let values = self.fields.component(component);
-            *value = (values.at(indices[0]) - incident(component, at[0]) + values.at(indices[1])
+            *value = (self.at(component, indices[0]) - incident(component, at[0])
+                + self.at(component, indices[1])
                 - incident(component, at[1]))
                 / 2.0;
         }
@@ -1422,12 +1499,11 @@ impl RecordedFields<f64> for View<'_> {
             at.map_or(0.0, |at| self.incident(component, at))
         };
         for (k, term) in self.mesh.fluxes.iter().enumerate() {
-            e[k] = term.e_share * self.fields.at(term.e, term.e_index);
-            let values = self.fields.component(term.h);
+            e[k] = term.e_share * self.at(term.e, term.e_index);
             h[k] = term
                 .h_index
                 .iter()
-                .map(|&index| values.at(index))
+                .map(|&index| self.at(term.h, index))
                 .sum::<f64>()
                 / 2.0;
             if self.incident.is_empty() && self.bloch.is_empty() {
@@ -1441,5 +1517,190 @@ impl RecordedFields<f64> for View<'_> {
                 .sum::<f64>()
                 / 2.0;
         }
+    }
+}
+
+/// What the mirror parts gave at a step, each read once for every run of
+/// the group: per part, the frames of each tap, the losses, the far-field
+/// surfaces' terms and the flux terms, each with whether it is this
+/// step's. The buffers stay from step to step.
+#[derive(Default)]
+pub(super) struct PartReads {
+    frames: RefCell<Vec<(usize, Wants, bool, Vec<Sample<f64>>)>>,
+    losses: RefCell<(bool, Vec<Vec<Loss<f64>>>)>,
+    huygens: RefCell<Vec<(usize, bool, Vec<(Vec<f64>, Vec<f64>)>)>>,
+    fluxes: RefCell<(bool, Vec<[Vec<f64>; 4]>)>,
+}
+
+impl PartReads {
+    /// Starts a step: every read is stale.
+    pub fn next_step(&mut self) {
+        for entry in self.frames.get_mut() {
+            entry.2 = false;
+        }
+        self.losses.get_mut().0 = false;
+        for entry in self.huygens.get_mut() {
+            entry.1 = false;
+        }
+        self.fluxes.get_mut().0 = false;
+    }
+}
+
+/// A run of a group as the recording reads it: its mix of the parts,
+/// whose reads that every run shares come from `reads`, filled by the
+/// first run to ask, and combined with the run's weights.
+pub(super) struct Mixed<'a> {
+    /// The run's own view, which mixes what is particular to it: its
+    /// ports' waves and drives.
+    pub view: View<'a>,
+    /// Each part alone.
+    pub parts: &'a [View<'a>],
+    pub weights: &'a [f64],
+    pub reads: &'a PartReads,
+}
+
+/// `sum` += `weight` · `value`, element by element.
+fn add(sum: &mut [f64], value: &[f64], weight: f64) {
+    for (sum, value) in sum.iter_mut().zip(value) {
+        *sum += weight * value;
+    }
+}
+
+fn add3(sum: &mut [[f64; 3]], value: &[[f64; 3]], weight: f64) {
+    for (sum, value) in sum.iter_mut().zip(value) {
+        for k in 0..3 {
+            sum[k] += weight * value[k];
+        }
+    }
+}
+
+impl RecordedFields<f64> for Mixed<'_> {
+    fn sample(&self, tap: usize, frame: &mut Sample<f64>) {
+        let wants = frame.wants;
+        let mut cache = self.reads.frames.borrow_mut();
+        let at = match cache.iter().position(|(t, w, ..)| *t == tap && *w == wants) {
+            Some(at) => at,
+            None => {
+                cache.push((tap, wants, false, vec![frame.clone(); self.parts.len()]));
+                cache.len() - 1
+            }
+        };
+        let (_, _, fresh, frames) = &mut cache[at];
+        if !*fresh {
+            for (part, one) in self.parts.iter().zip(frames.iter_mut()) {
+                part.sample(tap, one);
+            }
+            *fresh = true;
+        }
+        for list in [
+            &mut frame.e,
+            &mut frame.h,
+            &mut frame.d,
+            &mut frame.b,
+            &mut frame.p,
+            &mut frame.m,
+        ] {
+            list.fill([0.0; 3]);
+        }
+        for (one, &weight) in frames.iter().zip(self.weights) {
+            add3(&mut frame.e, &one.e, weight);
+            add3(&mut frame.h, &one.h, weight);
+            add3(&mut frame.d, &one.d, weight);
+            add3(&mut frame.b, &one.b, weight);
+            add3(&mut frame.p, &one.p, weight);
+            add3(&mut frame.m, &one.m, weight);
+        }
+        // The materials are every part's.
+        frame.sigma.clone_from(&frames[0].sigma);
+        frame.sigma_m.clone_from(&frames[0].sigma_m);
+    }
+
+    fn waves(&self, outgoing: &mut [f64]) {
+        self.view.waves(outgoing);
+    }
+
+    fn losses(&self, losses: &mut [Loss<f64>]) {
+        let mut cache = self.reads.losses.borrow_mut();
+        let (fresh, parts) = &mut *cache;
+        if !*fresh {
+            parts.resize_with(self.parts.len(), Vec::new);
+            for (part, one) in self.parts.iter().zip(parts.iter_mut()) {
+                one.resize(losses.len(), Loss::default());
+                part.losses(one);
+            }
+            *fresh = true;
+        }
+        for (k, loss) in losses.iter_mut().enumerate() {
+            let mut sum = Loss::default();
+            for (one, &weight) in parts.iter().zip(self.weights) {
+                sum.field += weight * one[k].field;
+                sum.current += weight * one[k].current;
+                sum.polarization += weight * one[k].polarization;
+            }
+            *loss = sum;
+        }
+    }
+
+    fn fluxes(&self, e: &mut [f64], h: &mut [f64], incident_e: &mut [f64], incident_h: &mut [f64]) {
+        let mut cache = self.reads.fluxes.borrow_mut();
+        let (fresh, parts) = &mut *cache;
+        if !*fresh {
+            parts.resize_with(self.parts.len(), Default::default);
+            for (part, one) in self.parts.iter().zip(parts.iter_mut()) {
+                let [a, b, c, d] = one;
+                a.resize(e.len(), 0.0);
+                b.resize(h.len(), 0.0);
+                c.resize(incident_e.len(), 0.0);
+                d.resize(incident_h.len(), 0.0);
+                part.fluxes(a, b, c, d);
+            }
+            *fresh = true;
+        }
+        e.fill(0.0);
+        h.fill(0.0);
+        for (one, &weight) in parts.iter().zip(self.weights) {
+            add(e, &one[0], weight);
+            add(h, &one[1], weight);
+        }
+        // Runs of parts have no incident waves.
+        incident_e.copy_from_slice(&parts[0][2]);
+        incident_h.copy_from_slice(&parts[0][3]);
+    }
+
+    fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
+        self.view.basis_waves(electric, magnetic);
+    }
+
+    fn quadrature_waves(&self, values: &mut [f64]) {
+        self.view.quadrature_waves(values);
+    }
+
+    fn huygens(&self, surface: usize, e: &mut [f64], h: &mut [f64]) {
+        let mut cache = self.reads.huygens.borrow_mut();
+        let at = match cache.iter().position(|(s, ..)| *s == surface) {
+            Some(at) => at,
+            None => {
+                let parts = vec![(vec![0.0; e.len()], vec![0.0; h.len()]); self.parts.len()];
+                cache.push((surface, false, parts));
+                cache.len() - 1
+            }
+        };
+        let (_, fresh, parts) = &mut cache[at];
+        if !*fresh {
+            for (part, (a, b)) in self.parts.iter().zip(parts.iter_mut()) {
+                part.huygens(surface, a, b);
+            }
+            *fresh = true;
+        }
+        e.fill(0.0);
+        h.fill(0.0);
+        for ((a, b), &weight) in parts.iter().zip(self.weights) {
+            add(e, a, weight);
+            add(h, b, weight);
+        }
+    }
+
+    fn source(&self, drive: usize) -> Option<(f64, f64)> {
+        self.view.source(drive)
     }
 }

@@ -466,6 +466,14 @@ impl Elements {
         !self.expressions.is_empty()
     }
 
+    /// Whether any sheet steps nonlinearly: a diode, or a circuit, which
+    /// may hold one.
+    pub fn nonlinear(&self) -> bool {
+        self.list
+            .iter()
+            .any(|sheet| matches!(sheet.kind, Kind::Diode(_) | Kind::Circuit(_)))
+    }
+
     /// Whether sheet `index`'s own values vary in time, so that its
     /// [`Affine`] step changes from step to step beyond its drive.
     pub fn varies(&self, index: usize) -> bool {
