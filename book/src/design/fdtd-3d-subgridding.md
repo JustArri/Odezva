@@ -515,6 +515,33 @@ cells cost its substeps); a box's own features asking finer still make
 the next level inside it. The coarse lines outside every box grade from
 the boxes' cells as the mesher grades now.
 
+### Several boxes: the grid tree
+
+Decided 2026-12-26, before building phases 3 and 4.
+
+- **The model grid keeps the parts.** The solver's own grid, today's
+  fine box, keeps every port, element, source, wire feed and output:
+  all their machinery (the elements' engine, the ports' launch, the
+  sampling) runs on one grid, as now. The coarse grid stays around it.
+- **Boxes are passive.** A box is a finer grid of its own inside the
+  model grid, holding geometry only: conductors, dielectrics, sheets
+  and thin wires (vias). It steps its own fields and couples to its
+  parent with the coupling the model grid has with the coarse grid,
+  the parent on the coarse side. A box may hold boxes: boxes in boxes
+  are the same tree one level deeper.
+- **Meshing per grid.** The model grid is meshed without the features
+  its boxes take, so their lines no longer cross it; each box takes its
+  parent's lines inside it, each a line of the box too, and adds its own
+  features' breakpoints and cell sizes, grading from its faces.
+- **What a box takes.** A conductor, sheet or wire whose cells (its
+  breakpoints' spacing, edge refinement, curvature, wire radius) would
+  be finer than the parent's cell over the ratio is clustered with its
+  neighbors; clusters merge while one box costs fewer cell-steps than
+  two. A cluster that holds a part's edge or an output's point stays on
+  the model grid, meshed as now.
+- **One time step first.** Every grid steps at the finest box's step;
+  local steps per level follow (plan step 5).
+
 ## Choices
 
 - **Structured blocks over a sparse system**: the experiment's sparse
