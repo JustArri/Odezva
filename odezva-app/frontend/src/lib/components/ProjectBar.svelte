@@ -113,6 +113,12 @@
 
     /** Ctrl+S saves, anywhere; Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, except where text is being typed. */
     function onkeydown(event: KeyboardEvent) {
+        // Esc closes the Save as form wherever the focus is.
+        if (event.key === 'Escape' && copy) {
+            event.preventDefault();
+            copy = null;
+            return;
+        }
         if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
         if (event.key.toLowerCase() === 's' && !event.shiftKey) {
             event.preventDefault();
@@ -238,10 +244,7 @@
                             class="control w-full min-w-0"
                             bind:value={copy.name}
                             required
-                            autofocus
-                            onkeydown={(event) => {
-                                if (event.key === 'Escape') copy = null;
-                            }} />
+                            autofocus />
                     </label>
                     <label class="flex min-w-0 flex-col gap-1">
                         <span class="label">Folder</span>

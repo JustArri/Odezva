@@ -1,3 +1,9 @@
+<script lang="ts" module>
+    // The players on screen, the one Space plays last: the newest, or the
+    // one last used.
+    const players: symbol[] = [];
+</script>
+
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import playIcon from '@iconify-icons/lucide/play';
@@ -36,6 +42,35 @@
     } = $props();
 
     const smooth = $derived(smoothing && ui.playbackSmooth);
+
+    const me = Symbol('player');
+    function use() {
+        const at = players.indexOf(me);
+        if (at >= 0) players.splice(at, 1);
+        players.push(me);
+    }
+    $effect(() => {
+        use();
+        return () => {
+            const at = players.indexOf(me);
+            if (at >= 0) players.splice(at, 1);
+        };
+    });
+    function toggle() {
+        playing = !playing;
+        use();
+        if (playing) onmove?.();
+    }
+    // Space plays and pauses, unless the focus is where it types or presses.
+    function onkeydown(event: KeyboardEvent) {
+        if (event.key !== ' ' || event.repeat || event.ctrlKey || event.metaKey || event.altKey)
+            return;
+        if (players.at(-1) !== me || count < 2) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, button, [contenteditable]')) return;
+        event.preventDefault();
+        toggle();
+    }
 
     const speeds = [1, 2, 5, 10, 15, 30, 60, 120];
 
@@ -93,16 +128,15 @@
     });
 </script>
 
+<svelte:window {onkeydown} />
+
 <div class={['flex items-center text-xs', overlay ? 'flex-wrap gap-x-2 gap-y-1' : 'gap-3']}>
     <button
         type="button"
         class="btn btn-secondary size-7 shrink-0 px-0"
         aria-label={playing ? 'Pause' : 'Play'}
         disabled={count < 2}
-        onclick={() => {
-            playing = !playing;
-            if (playing) onmove?.();
-        }}>
+        onclick={toggle}>
         <Icon icon={playing ? pauseIcon : playIcon} class="size-3.5" />
     </button>
     <select
@@ -140,6 +174,7 @@
         aria-label={axis}
         oninput={(event) => {
             playing = false;
+            use();
             index = Number(event.currentTarget.value);
             onmove?.();
         }} />
