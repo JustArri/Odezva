@@ -4,8 +4,8 @@
     import gear from '@iconify-icons/lucide/settings';
     import cpu from '@iconify-icons/lucide/cpu';
     import x from '@iconify-icons/lucide/x';
-    import chevronLeft from '@iconify-icons/lucide/chevron-left';
-    import chevronRight from '@iconify-icons/lucide/chevron-right';
+    import moreLeft from '@iconify-icons/lucide/move-left';
+    import moreRight from '@iconify-icons/lucide/move-right';
     import { closeProject } from '$lib/closeProject';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
@@ -16,7 +16,8 @@
     const current = $derived(page.params.id);
 
     // The tabs scroll with no scrollbar, which would push them up; fades
-    // at the ends show that more lie beyond.
+    // at the ends, with flat arrows above the names, show that more lie
+    // beyond.
     let tabs = $state<HTMLElement>();
     let canScrollLeft = $state(false);
     let canScrollRight = $state(false);
@@ -123,16 +124,16 @@
         </nav>
         {#if canScrollLeft}
             <div
-                class="from-panel text-faint pointer-events-none absolute inset-y-0 left-0 flex w-8 items-center justify-start bg-linear-to-r to-transparent"
+                class="from-panel text-faint pointer-events-none absolute inset-y-0 left-0 flex w-8 items-start justify-start bg-linear-to-r to-transparent"
                 aria-hidden="true">
-                <Icon icon={chevronLeft} class="size-4" />
+                <Icon icon={moreLeft} class="size-4" />
             </div>
         {/if}
         {#if canScrollRight}
             <div
-                class="from-panel text-faint pointer-events-none absolute inset-y-0 right-0 flex w-8 items-center justify-end bg-linear-to-l to-transparent"
+                class="from-panel text-faint pointer-events-none absolute inset-y-0 right-0 flex w-8 items-start justify-end bg-linear-to-l to-transparent"
                 aria-hidden="true">
-                <Icon icon={chevronRight} class="size-4" />
+                <Icon icon={moreRight} class="size-4" />
             </div>
         {/if}
     </div>
