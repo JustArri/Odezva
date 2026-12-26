@@ -7693,8 +7693,9 @@ fn a_subgridded_sphere_and_dipole_scatter_and_radiate_as_on_the_fully_fine_grid(
         assert!(gpu.warnings.iter().any(|w| w.starts_with("subgridded")));
         let gpu = back(&gpu);
         eprintln!("on the GPU {gpu:.4e} m²");
+        // The coupling sums in f32 too.
         assert!(
-            (gpu / sub_back - 1.0).abs() < 1e-3,
+            (gpu / sub_back - 1.0).abs() < 3e-3,
             "the GPU's {gpu} vs {sub_back}"
         );
     }
