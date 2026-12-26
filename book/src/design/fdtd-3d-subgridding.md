@@ -628,10 +628,8 @@ corner, not the domain's, so the far field's phase moved with the box
 
 **Still open:**
 
-- **Waveguide ports.** The fine box would have to reach the port's
-  face, through the coarse grid's PML, with a PML of its own on that
-  face; the coupling's surface edges inside the PML would need its
-  stretched terms. Projects with waveguide ports run on the full mesh.
+- **Waveguide ports.** Projects with waveguide ports run on the full
+  mesh; see [the proposal](#proposed-waveguide-ports).
 - **Energy balances, monitors of the whole domain, periodic faces**:
   not carried either; such a model runs on the full mesh with a note.
   (Until the merge with dev these failed the run: a test of mirrored
@@ -641,6 +639,78 @@ corner, not the domain's, so the far field's phase moved with the box
   would shrink the box on scattering models.
 - **Boxes on the GPU**: the GPU steps the one fine box; boxes in boxes
   run on the CPU.
+
+### Proposed: waveguide ports
+
+Status: proposed on 2026-12-26 at the user's request ("Build waveguide
+ports under subgridding"), not yet discussed.
+
+A waveguide port measures three cells inside the PML's inner edge, and
+its line runs on unchanged out through the PML to the domain's edge
+([ports](../solvers/fdtd-3d.md#ports)). So the fine box has to reach
+that face, PML and all, and the line keeps its fine cells all the way.
+
+**What it would save.** An estimate on the mesh of every saved project
+with waveguide ports (a box over the cells below a quarter of the
+largest, reaching each port's face; points of the box plus the coarse
+grid, against the full mesh):
+
+| Projects | Points left |
+|---|---|
+| Wilkinson- and branch-line-like probes | 37 to 41 % |
+| c50 branch-line couplers and Wilkinson dividers | 47 to 78 % |
+| Y-junction circulator | 72 % |
+| c20 ferrite slab | 63 to 69 % |
+| straight guides, coax, irises, filters, magic tee (62 projects) | 100 % |
+
+Closed guides gain nothing: their line is the whole cross section.
+Boards in open space with ports on their edges gain the most, and on
+those the box's sides cross the port face's PML.
+
+**The plan:**
+
+1. **The box reaches a face.** Where a port sits on a face, the box
+   runs along that face's normal to the domain's edge. Its surface
+   there is the domain's boundary, not an interface: the fine box takes
+   that face's PML (lines with `End::Open` at that end, which `Line`
+   already allows per end), with the same profile by depth as the
+   coarse grid's, so both PMLs agree where they meet. The port is then
+   built on the fine box as now, so its checks and measuring stay as
+   they are.
+2. **The PML keeps its cells.** Inside the PML the coarse grid groups
+   one fine cell per coarse cell along the port's normal, so it keeps
+   the PML's cell count beside the box. The grouping is greedy per
+   cell already, so this is a rule on where groups may form.
+3. **The interface inside the PML.** Where the box's sides cross the
+   PML, the coupling's rows take the stretched terms: each coarse
+   surface E and each hanging fine E there keeps the CPML's auxiliary
+   for every derivative along a stretched axis, at its own position,
+   and the transpose sums the hanging edges' stretched curls. A cheaper
+   variant leaves those rows unstretched and lets the PML absorb what
+   they reflect; the tests decide between the two.
+4. **Placement.** The box's sides must stay a margin from the port's
+   region, as from the model: at grazing incidence a subgrid interface
+   reflects far more than at normal incidence (Celuch-Marcysiak and
+   Rudnicki, "On the effect of total reflection on subgridded FDTD
+   meshes", AP-S 2004), and
+   a guided wave runs along those sides. A port over a whole face makes
+   the box span that face.
+5. **GPU.** The GPU steps the fine box with the same lists; the
+   stretched rows come to its kernels after the CPU's pass.
+
+**Tests:** a microstrip line and a branch-line coupler in open space,
+ported on the x faces, give the full mesh's S-parameters within 0.003;
+a closed guide with `subgrid` on (the box spans every face) gives the
+same as the full mesh; a long run keeps its energy from growing.
+
+**Papers.** No paper found on IEEE Xplore or among the downloaded ones
+runs a subgrid interface through a PML or ports a subgridded line; the
+dissipation-theory and SPD subgridding papers truncate their domains
+with a PML well away from the subgrid. Two papers are worth reading
+before building: Celuch-Marcysiak and Rudnicki's on total reflection (above)
+and Arai, Mifune and Matsuo, "Space–Time PML and Subgrid Connections for
+Finite Integration Method" (IEEE Trans. Magnetics, 2016), which joins subgrids to a PML in FIT,
+the formulation our coupling comes from.
 
 ### Vias on boards
 
