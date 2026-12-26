@@ -524,6 +524,21 @@ periodic faces and a conducting or varying background are refused: the
 coarse grid does not carry them yet.
 The mesh answer gives the fine box's mesh.
 
+Inside the fine box, a compact conductor, resistive sheet or thin wire,
+no larger than 4 of the box's cells across, whose mesh would be finer
+there than the box's cell over `subgrid_ratio` (a small sphere's
+curvature, a narrow gap) goes to a box of its own: a finer grid that
+holds only geometry, coupled to the fine box as the fine box is to the
+coarse grid. Its lines then no longer run through the fine box. Boxes
+reach `subgrid_margin` cells past their features and merge where they
+come close; a box that would hold a port's, element's or source's end
+or an output's point leaves its features on the fine box. Every grid
+steps at the finest one's time step. The run notes `boxed: 1 box of …
+points in a grid of …`, or `no boxes: …` and the reason when a box
+cannot be coupled (it then runs on the fully fine mesh). Boxes step on
+the CPU only for now: `fdtd_3d_gpu` keeps the fully fine mesh. With
+boxes, mirror planes are off.
+
 On the slow point of the RFID tag's study (442 k points, about 40 000
 steps, 32 threads):
 

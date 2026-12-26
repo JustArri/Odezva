@@ -542,14 +542,48 @@ Decided 2026-12-26, before building phases 3 and 4.
 - **One time step first.** Every grid steps at the finest box's step;
   local steps per level follow (plan step 5).
 
+#### Built: one level of boxes
+
+- **Which features.** Conductors, resistive sheets and wires no larger
+  than 4 of the parent's cells along every axis, whose fully fine mesh
+  is finer there than the parent's cell over the ratio; the parent's
+  cell is the background's, finer inside a denser dielectric that
+  reaches the feature. Large features (a board, a long arm) stay on the
+  model grid.
+- **Clustering.** Each feature's box reaches the subgrid margin (in the
+  parent's cells) past it. Two boxes merge while they overlap, lie
+  closer than two parent cells, or the box over both is no larger than
+  the two. A box that holds a part's end, a path's end or an output's
+  point, or comes within two cells of the grid's faces, leaves its
+  features on the model grid.
+- **Meshing.** The model grid is meshed with the boxes' features left
+  out and the boxes' faces as lines of its own. Each box takes the
+  grid's lines inside it as lines of its own and meshes between them
+  with every feature, its own wires and the sheets that reach it.
+- **One step.** The time step is the 3D Courant limit's on the finest
+  grid; every grid is built at it. The fine box of the coarse grid
+  reaches two cells past the boxes.
+- **Fallback.** If a box cannot be coupled, the model runs on the fully
+  fine mesh, with a note saying why.
+- **Not yet.** Boxes step on the CPU only: on the GPU the model keeps
+  the fully fine mesh. Mirror planes are off with boxes. Boxes in boxes
+  and local steps per level come next.
+
+Validation: a PEC sphere of 8 mm radius 12 mm from a fed dipole's
+feed, ratio 3. The fully fine mesh's lines through the sphere change
+the dipole's own cells: an invisible sphere (ε 1.0001) with the same
+lines moves S11 by 0.0149. The sphere's own effect, against that
+invisible one, is up to 0.0279 in |S11|; the boxed run is off the fully
+fine one by 0.0073, and leaving the sphere out by 0.0331.
+
 ## Choices
 
 - **Structured blocks over a sparse system**: the experiment's sparse
   stepping took 20 to 40 ns per cell on one thread against the stencil's
   15, and the stencil runs on the GPU.
 - **One fine box per model**, chosen automatically: a tag, a board or an
-  antenna is one compact region. Several boxes, and boxes in boxes, can
-  come when projects need them.
+  antenna is one compact region. Compact features finer than it needs
+  go to boxes inside it (above); boxes in boxes come next.
 - **The model inside the box**, so that every feature runs unchanged on
   the fine grid, rather than teaching each feature to cross the surface.
 

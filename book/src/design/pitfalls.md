@@ -2118,3 +2118,22 @@ what they mean (`a_rectangular_guide_at_30_degrees_passes_te10_between_ports_alo
 `monitors_hold_no_field_in_a_perfect_conductor_and_the_surface_field_outside`,
 `conformal_walls_converge_at_second_order`,
 `global_mesh_settings_coarsen_the_padding_and_refine_metal_edges`).
+
+## A box test whose fully fine reference moved with its lines
+
+**Symptom.** A small PEC sphere beside a fed dipole, put in a box, came
+out at the dipole's S11 without the sphere: off the fully fine run by
+0.0275, while the sphere seemed to move S11 by 0.0353.
+
+**Cause.** The fully fine mesh runs the sphere's lines through the whole
+domain, and near the dipole's end they changed the dipole's own cells.
+An invisible sphere (ε 1.0001, same lines) moved S11 by 0.0357; the
+sphere itself only by 0.0013. The box, which keeps the dipole's cells,
+was right; the reference was not.
+
+**Fix.** The test puts the sphere beside the feed, where its effect
+(PEC against the invisible sphere) is 0.0279, and checks the boxed run
+against the fully fine one within a third of it
+(`a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine`).
+Compare refinement against a reference whose extra lines alone do not
+move the answer, or measure what the lines alone do.
