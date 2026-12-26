@@ -5346,11 +5346,13 @@ fn extrapolation_stops_a_ringing_guide_early_with_the_same_spectra() {
     let long = signal(&full, 0).2.len();
     for solver in ["fdtd_3d_gpu", "fdtd_3d"] {
         let short = ringing_guide_run(true, solver);
-        // The guide mirrors, so its runs step a quarter and say so.
+        // The guide mirrors, so its runs step less and say so.
         let warnings: Vec<_> = short
             .warnings
             .iter()
-            .filter(|warning| !warning.contains("stepped half the grid"))
+            .filter(|warning| {
+                !warning.contains("stepped half the grid") && !warning.contains("mirror parts")
+            })
             .collect();
         assert!(warnings.is_empty(), "{solver}: {warnings:?}");
         let brief = signal(&short, 0).2.len();
@@ -9248,11 +9250,14 @@ fn a_mode_cut_by_mirror_planes_steps_the_part_its_shape_has() {
 /// y = 4 mm, TE20 oddly through both.
 fn guide_alike(solver: &dyn Solver, tolerance: f64) {
     let started = std::time::Instant::now();
+    // Each port alone, not as mirror parts of the pair.
+    ALONE.set(true);
     WHOLE.set(true);
     let whole = mirrored_guide("auto", solver);
     WHOLE.set(false);
     let between = std::time::Instant::now();
     let quarter = mirrored_guide("auto", solver);
+    ALONE.set(false);
     eprintln!(
         "whole {:.2} s, quarters {:.2} s",
         (between - started).as_secs_f64(),
@@ -9302,6 +9307,101 @@ fn guide_alike(solver: &dyn Solver, tolerance: f64) {
     assert_eq!(ma.len(), mb.len());
     for (&i, &j) in ma.iter().zip(&mb) {
         let (a, b) = (nodes(&whole, i), nodes(&quarter, j));
+        assert_eq!(a.len(), b.len());
+        let scale = a
+            .iter()
+            .flat_map(|(_, _, v)| v.iter().map(|v| v.abs()))
+            .fold(0.0, f64::max);
+        let worst = a
+            .iter()
+            .zip(&b)
+            .flat_map(|(p, q)| (0..3).map(move |k| (p.2[k] - q.2[k]).abs()))
+            .fold(0.0, f64::max);
+        eprintln!(
+            "a monitor differs by up to {:.2e} of its largest",
+            worst / scale
+        );
+        assert!(
+            worst < tolerance * scale,
+            "a monitor differs by up to {worst} of {scale}"
+        );
+    }
+}
+
+#[test]
+fn mirrored_waveguide_ports_share_their_mirror_parts() {
+    guide_pair_alike(&Fdtd3d, 1e-9);
+    match super::gpu::probe() {
+        Ok(_) => guide_pair_alike(&Fdtd3dGpu, 1e-5),
+        Err(error) => eprintln!("GPU part skipped: {error}"),
+    }
+}
+
+/// The guide's S-matrix and monitors from mirror parts of its two ends'
+/// modes, images through z = 15 mm, on `solver` against each run alone on
+/// the same grid, within `tolerance` of their largest.
+fn guide_pair_alike(solver: &dyn Solver, tolerance: f64) {
+    let started = std::time::Instant::now();
+    ALONE.set(true);
+    let alone = mirrored_guide("auto", solver);
+    ALONE.set(false);
+    let between = std::time::Instant::now();
+    let parts = mirrored_guide("auto", solver);
+    eprintln!(
+        "alone {:.2} s, parts {:.2} s",
+        (between - started).as_secs_f64(),
+        between.elapsed().as_secs_f64()
+    );
+    let notes: Vec<_> = parts
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains("mirror parts"))
+        .collect();
+    eprintln!("{notes:#?}");
+    assert_eq!(notes.len(), 2, "{:?}", parts.warnings);
+    for note in &notes {
+        assert!(
+            note.contains("2 mirror parts of an eighth") && note.contains("z = 15 mm"),
+            "{note}"
+        );
+    }
+    let (_, terminals, s_alone) = s_matrix(&alone);
+    let (_, _, s_parts) = s_matrix(&parts);
+    assert_eq!(terminals, 4);
+    let largest = s_alone.iter().map(|s| s.abs()).fold(0.0, f64::max);
+    let worst = s_alone
+        .iter()
+        .zip(&s_parts)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "the S-matrix differs by up to {:.2e} of its largest",
+        worst / largest
+    );
+    assert!(
+        worst < tolerance * largest,
+        "the S-matrix differs by up to {worst}"
+    );
+    let monitors = |results: &Results<Array>| -> Vec<usize> {
+        results
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, output)| matches!(output.data, OutputData::FieldSnapshot(_)))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let (ma, mb) = (monitors(&alone), monitors(&parts));
+    assert_eq!(ma.len(), 4);
+    assert_eq!(ma.len(), mb.len());
+    // The parts' runs come pair by pair: each monitor by its terminal.
+    for &i in &ma {
+        let terminal = alone.outputs[i].terminal;
+        let j = *mb
+            .iter()
+            .find(|&&j| parts.outputs[j].terminal == terminal)
+            .expect("a monitor per terminal");
+        let (a, b) = (nodes(&alone, i), nodes(&parts, j));
         assert_eq!(a.len(), b.len());
         let scale = a
             .iter()

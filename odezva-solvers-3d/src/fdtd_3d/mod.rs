@@ -2775,10 +2775,10 @@ impl<'a> Problem<'a> {
         (!planes.is_empty()).then(|| symmetry::Mirror::new(planes, self.space.layout))
     }
 
-    /// Groups the runs: runs of single discrete ports that mirror each
-    /// other step together as mirror parts, the rest alone. A port's
-    /// images take the same signal; a linear model without waveguide
-    /// ports is needed.
+    /// Groups the runs: runs of single discrete ports, or of single
+    /// waveguide modes, that mirror each other step together as mirror
+    /// parts, the rest alone. A port's images take the same signal; a
+    /// linear model is needed.
     fn groups(&self, plans: &[RunPlan]) -> Vec<(Vec<usize>, Option<Parting>)> {
         let alone = |k: usize| (vec![k], None);
         #[cfg(test)]
@@ -2786,14 +2786,14 @@ impl<'a> Problem<'a> {
             return (0..plans.len()).map(alone).collect();
         }
         if self.planes.is_empty()
-            || !self.ports.modes.is_empty()
             || !self.model.nonlinear().is_empty()
             || self.edges.elements.nonlinear()
         {
             return (0..plans.len()).map(alone).collect();
         }
-        // Each run's port sheet and signal, where it drives one alone.
-        let ports: Vec<Option<(usize, SignalId)>> = plans
+        // Each run's port sheet or mode and signal, where it drives one
+        // alone.
+        let ports: Vec<Option<(Image, SignalId)>> = plans
             .iter()
             .map(|plan| {
                 let [drive] = plan.drives.as_slice() else {
@@ -2804,30 +2804,68 @@ impl<'a> Problem<'a> {
                     return None;
                 }
                 let excitation = self.excitation(drive.terminal).ok()?;
-                if !matches!(excitation.kind, ExcitationKind::DiscretePort { .. }) {
-                    return None;
-                }
-                let sheet = self.edges.elements.list.iter().position(
-                    |element| matches!(element.owner, Owner::Port(id) if id == excitation.source()),
-                )?;
-                Some((sheet, plan.reference))
+                let image = match excitation.kind {
+                    ExcitationKind::DiscretePort { .. } => Image::Sheet(
+                        self.edges.elements.list.iter().position(|element| {
+                            matches!(element.owner, Owner::Port(id) if id == excitation.source())
+                        })?,
+                    ),
+                    ExcitationKind::WaveguidePort { .. } => Image::Mode(
+                        self.ports
+                            .modes
+                            .iter()
+                            .position(|mode| mode.terminal == drive.terminal)?,
+                    ),
+                    _ => return None,
+                };
+                Some((image, plan.reference))
             })
             .collect();
-        let on = |sheet: usize, plane: &symmetry::Plane| {
-            let element = &self.edges.elements.list[sheet];
-            let line = &self.space.lines[plane.axis];
-            let length = line.nodes[line.nodes.len() - 1] - line.nodes[0];
-            let near = |at: f64| (at - plane.at).abs() <= 1e-9 * length;
-            near(element.position[plane.axis])
-                && element.end.is_some_and(|end| near(end[plane.axis]))
+        // The parity of the field `image` drives where `plane` leaves it
+        // where it is, if it does.
+        let on = |image: Image, plane: &symmetry::Plane| match image {
+            Image::Sheet(sheet) => {
+                let element = &self.edges.elements.list[sheet];
+                let line = &self.space.lines[plane.axis];
+                let length = line.nodes[line.nodes.len() - 1] - line.nodes[0];
+                let near = |at: f64| (at - plane.at).abs() <= 1e-9 * length;
+                (near(element.position[plane.axis])
+                    && element.end.is_some_and(|end| near(end[plane.axis])))
+                .then_some(1.0)
+            }
+            Image::Mode(k) => {
+                let mode = &self.ports.modes[k];
+                mode.parity(&self.ports.planes[mode.plane], plane.axis, plane.p)
+            }
         };
-        // The images of `sheet` through every subset of `planes`.
-        let images = |sheet: usize, planes: &[symmetry::Plane]| -> Option<Vec<(usize, f64)>> {
-            let mut images = vec![(sheet, 1.0)];
+        // The image of `image` through `plane`, with its sign.
+        let reflect = |image: Image, plane: symmetry::Plane| -> Option<(Image, f64)> {
+            match image {
+                Image::Sheet(sheet) => symmetry::image(&self.space, &self.edges, plane, sheet)
+                    .map(|(to, turn)| (Image::Sheet(to), turn)),
+                Image::Mode(k) => {
+                    let mode = &self.ports.modes[k];
+                    let from = &self.ports.planes[mode.plane];
+                    self.ports
+                        .modes
+                        .iter()
+                        .enumerate()
+                        .filter(|&(j, _)| j != k)
+                        .find_map(|(j, other)| {
+                            let to = &self.ports.planes[other.plane];
+                            mode.image(from, other, to, plane.axis, plane.p)
+                                .map(|sign| (Image::Mode(j), sign))
+                        })
+                }
+            }
+        };
+        // The images of `image` through every subset of `planes`.
+        let images = |image: Image, planes: &[symmetry::Plane]| -> Option<Vec<(Image, f64)>> {
+            let mut images = vec![(image, 1.0)];
             for image in 1..1usize << planes.len() {
                 let bit = image.trailing_zeros() as usize;
                 let (from, turn) = images[image & !(1 << bit)];
-                let (to, more) = symmetry::image(&self.space, &self.edges, planes[bit], from)?;
+                let (to, more) = reflect(from, planes[bit])?;
                 images.push((to, turn * more));
             }
             Some(images)
@@ -2839,17 +2877,17 @@ impl<'a> Problem<'a> {
                 continue;
             }
             taken[k] = true;
-            let Some((sheet, signal)) = ports[k] else {
+            let Some((image, signal)) = ports[k] else {
                 groups.push(alone(k));
                 continue;
             };
             let off: Vec<_> = self
                 .planes
                 .iter()
-                .filter(|plane| !on(sheet, plane))
+                .filter(|plane| on(image, plane).is_none())
                 .copied()
                 .collect();
-            let Some(all) = images(sheet, &off) else {
+            let Some(all) = images(image, &off) else {
                 groups.push(alone(k));
                 continue;
             };
@@ -2879,7 +2917,7 @@ impl<'a> Problem<'a> {
                     .fold(0, |sum, (to, &from)| sum | ((image >> from & 1) << to))
             };
             let planes: Vec<_> = kept.iter().map(|&bit| off[bit]).collect();
-            let Some(images) = images(sheet, &planes) else {
+            let Some(images) = images(image, &planes) else {
                 groups.push(alone(k));
                 continue;
             };
@@ -2892,8 +2930,7 @@ impl<'a> Problem<'a> {
                     on: self
                         .planes
                         .iter()
-                        .filter(|plane| on(sheet, plane))
-                        .copied()
+                        .filter_map(|plane| Some((*plane, on(image, plane)?)))
                         .collect(),
                     off: planes,
                     images,
@@ -3207,6 +3244,25 @@ impl<'a> Problem<'a> {
             .map(|drive| self.driver(input, drive))
             .collect::<Result<Vec<_>, String>>()
             .map_err(failed)?;
+        // The first run's own drivers; mirror parts of waveguide modes
+        // drive every image's mode too, each with a driver of its own on
+        // the first's signal.
+        let own = drivers.len();
+        if let Some(parting) = parting {
+            for &(image, _) in &parting.images[1..] {
+                let Image::Mode(j) = image else { continue };
+                let first = run_plan.drives[0];
+                let spec = DriveSpec {
+                    terminal: self.ports.modes[j].terminal,
+                    ..first
+                };
+                let mut driver = self.driver(input, &spec).map_err(failed)?;
+                let signal = self.excitation(first.terminal).map_err(failed)?.signal;
+                driver.waveform =
+                    Waveform::of_model(input.project, self.model, signal).map_err(failed)?;
+                drivers.push(driver);
+            }
+        }
         let waves = drivers
             .iter()
             .any(|driver| matches!(driver.launch, Launch::Wave(_)));
@@ -3311,7 +3367,7 @@ impl<'a> Problem<'a> {
         // drives, if one.
         let mut members = Vec::with_capacity(group.len());
         for (k, member) in group.iter().enumerate() {
-            let own = match k {
+            let own_list = match k {
                 0 => None,
                 _ => Some(
                     member
@@ -3322,7 +3378,7 @@ impl<'a> Problem<'a> {
                         .map_err(failed)?,
                 ),
             };
-            let list = own.as_deref().unwrap_or(&drivers);
+            let list = own_list.as_deref().unwrap_or(&drivers[..own]);
             let drives: Vec<_> = list
                 .iter()
                 .map(|driver| recording::Drive {
@@ -3509,14 +3565,14 @@ impl<'a> Problem<'a> {
                 let names: Vec<_> = members.iter().map(|member| member.name.as_str()).collect();
                 let planes = parting.mirror(0, space.layout);
                 warnings.push(format!(
-                    "{} stepped together as {} mirror parts of a {} of the grid each: they \
+                    "{} stepped together as {} mirror parts of {} of the grid each: they \
                      mirror through {}",
                     names.join(" and "),
                     mirrors.len(),
                     match parting.on.len() + parting.off.len() {
-                        1 => "half",
-                        2 => "quarter",
-                        _ => "eighth",
+                        1 => "a half",
+                        2 => "a quarter",
+                        _ => "an eighth",
                     },
                     planes.describe(1e-3, "mm").replace(" (magnetic wall)", "")
                 ));
@@ -3545,14 +3601,17 @@ impl<'a> Problem<'a> {
             };
             // The sheets it drives: per driver, its sheet and its share of
             // the driver's source.
+            let share = |parting: &Parting, image: usize| {
+                parting.images[image].1 * parting.character(odd, image) / parting.parts() as f64
+            };
             let feeds = match parting {
                 Some(parting) => parting
                     .images
                     .iter()
                     .enumerate()
-                    .map(|(image, &(sheet, turn))| {
-                        let share = turn * parting.character(odd, image) / parting.parts() as f64;
-                        (0, sheet, share)
+                    .filter_map(|(image, &(drives, _))| match drives {
+                        Image::Sheet(sheet) => Some((0, sheet, share(parting, image))),
+                        Image::Mode(_) => None,
                     })
                     .collect(),
                 None => drivers
@@ -3564,12 +3623,22 @@ impl<'a> Problem<'a> {
                     })
                     .collect(),
             };
+            // Its share of each launched mode: a mode group's images'
+            // in turn, else all of each.
+            let launches = match parting {
+                Some(parting) if matches!(parting.images[0].0, Image::Mode(_)) => (0..launched
+                    .len())
+                    .map(|image| share(parting, image))
+                    .collect(),
+                _ => vec![1.0; launched.len()],
+            };
             parts.push(PartState {
                 fields,
                 general,
                 walls: space.walls.state(),
                 edges,
                 feeds,
+                launches,
                 gpu: None,
                 planner: None,
                 prepared: None,
@@ -3796,12 +3865,19 @@ impl<'a> Problem<'a> {
                         }
                     }
                 };
+                // Its share of each launched mode, in the corrections'
+                // factors.
+                let shared: Vec<_> = launched
+                    .iter()
+                    .zip(&part.launches)
+                    .map(|(port, &share)| port.shared(share))
+                    .collect();
                 let made = gpu::Gpu::new(
                     opened,
                     space,
                     &self.corrections,
                     &incident,
-                    &launched,
+                    &shared,
                     &slots,
                     Some(mesh),
                     &part.general,
@@ -4031,6 +4107,7 @@ impl<'a> Problem<'a> {
                         gpu,
                         planner,
                         prepared,
+                        ..
                     } = part;
                     let gpu = gpu.as_mut().expect("every part steps on the GPU");
                     if !gpu.holds(n) {
@@ -4149,6 +4226,7 @@ impl<'a> Problem<'a> {
                         fields,
                         general,
                         walls,
+                        launches,
                         ..
                     } = &mut *part;
                     if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
@@ -4166,8 +4244,8 @@ impl<'a> Problem<'a> {
                                 &bloch_waves,
                                 Part::Real,
                             );
-                            for port in &launched {
-                                port.apply_h(fields);
+                            for (port, &share) in launched.iter().zip(&*launches) {
+                                port.apply_h(fields, share);
                             }
                         })
                         .map_err(failed)?;
@@ -4213,6 +4291,7 @@ impl<'a> Problem<'a> {
                         fields,
                         general,
                         edges,
+                        launches,
                         ..
                     } = &mut *part;
                     general
@@ -4235,8 +4314,8 @@ impl<'a> Problem<'a> {
                                 &bloch_waves,
                                 Part::Real,
                             );
-                            for port in &launched {
-                                port.apply_e(fields);
+                            for (port, &share) in launched.iter().zip(&*launches) {
+                                port.apply_e(fields, share);
                             }
                         })
                         .map_err(failed)?;
@@ -4431,15 +4510,26 @@ impl<'a> Problem<'a> {
 /// sign, so the parts answer every image's run at once.
 #[derive(Debug, Clone)]
 struct Parting {
-    /// The planes the port lies on, where every part is even.
-    on: Vec<symmetry::Plane>,
+    /// The planes that leave the port where it is, each with the parity
+    /// every part has there: a discrete port lying on it is even, a mode
+    /// it cuts as its shape is.
+    on: Vec<(symmetry::Plane, f64)>,
     /// The planes it lies off, each a bit of a part's or an image's index.
     off: Vec<symmetry::Plane>,
-    /// Per image, by the planes it is reflected through: its port's sheet,
-    /// and 1 where that port runs the mirrored way, −1 where it runs back.
-    images: Vec<(usize, f64)>,
+    /// Per image, by the planes it is reflected through: its port's sheet
+    /// or mode, and 1 where it drives the mirrored way, −1 where it drives
+    /// back.
+    images: Vec<(Image, f64)>,
     /// Per run of the group, the image its port is.
     members: Vec<usize>,
+}
+
+/// What a mirror part's image drives: a discrete port's sheet, or a
+/// waveguide port's mode among the ports' modes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Image {
+    Sheet(usize),
+    Mode(usize),
 }
 
 impl Parting {
@@ -4460,7 +4550,7 @@ impl Parting {
         let planes = self
             .on
             .iter()
-            .map(|&plane| (plane, 1.0))
+            .copied()
             .chain(
                 self.off
                     .iter()
@@ -4490,6 +4580,8 @@ struct PartState<'a> {
     edges: Option<EdgeRun<'a>>,
     /// The sheets it drives: per drive, its driver, sheet and share.
     feeds: Vec<(usize, usize, f64)>,
+    /// Per launched mode, its share.
+    launches: Vec<f64>,
     gpu: Option<gpu::Gpu>,
     /// On a GPU, the elements' steps planned ahead, batch by batch.
     planner: Option<odezva_fdtd::elements::Run<'a>>,

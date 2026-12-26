@@ -165,6 +165,27 @@ as the parts instead:
   domain, so the field's energy, the elements' and their books are the
   parts' sums, alike for every run of the group; the energy stop and the
   extrapolation check judge them together.
+- **Waveguide ports.** A waveguide mode pairs with its image the same
+  way: another listed mode whose launch at the mode frequency is the
+  first's mirrored, to 10⁻⁶ of its largest value, with E's signs (the
+  mode solver picks each mode's sign, so the image's sign is the
+  pair's), and whose β, κ and normalization agree. Every image's mode
+  gets a driver of its own on the first run's signal, so each part
+  launches all of them, each with its share; the GPU takes the shares
+  in its corrections' factors. Planes that cut the port keep the mode's
+  own parity in every part. Overlaps are linear in the field, so each
+  part's are read once a step, through folded indices kept per parity
+  like the balance's, and every run of the group sums them with its
+  weights, as it does the balance's reads. The guide above, its two
+  ends mirrored through z = 15 mm, steps each mode's pair as two parts
+  of an eighth, its S-matrix and monitors alike to the runs alone to
+  4·10⁻¹⁵ on the CPU and 3·10⁻⁷ on the GPU
+  (`mirrored_waveguide_ports_share_their_mirror_parts`). At 30 cells
+  per wavelength, S only, a pair's loop takes 11.9 s against 2 × 7.1 s
+  for its runs alone on the CPU, and 9.0 s against 2 × 4.3 s on the
+  GPU: the gain the discrete pairs show, short of the twofold the work
+  promises. Read per run and through the fold, the overlaps had made
+  the pair three times as slow as its runs alone.
 
 Two runs of half the grid take the work of one whole run, so the parts
 pay only for groups: a lone port off a plane runs as before. They need
@@ -197,14 +218,11 @@ wake, so more threads gain nothing.
 
 ## Still to come
 
-- **Mirrored waveguide port pairs.** Two ports that are each other's
-  image, as on a symmetric filter or coupler, step together as even and
-  odd parts, as discrete port pairs do, when each mode is its partner's
-  image up to a sign. A port on a symmetry plane solving only half its
-  mode, with its power and impedance by wall type, is treated in
+- **Half the mode solver.** A port on a symmetry plane could solve only
+  half its mode, with its power and impedance by wall type, as
   "Efficient Waveguide Port Excitation for Symmetric Structures based on
-  Conformal Non-uniform Mesh" (IVEC 2023); here the whole face's mode is
-  solved and checked instead.
+  Conformal Non-uniform Mesh" (IVEC 2023) does; here the whole face's
+  mode is solved and checked, which costs little against the run.
 - **Plane waves.** Their incident fields have parities of their own: a
   wave along a plane, E along or across it, is even or odd about it.
 - **The balance in half runs.** Its face and loss terms are read and
@@ -212,5 +230,8 @@ wake, so more threads gain nothing.
   half run alone could keep the terms below its planes, each counted
   with its images, for about a tenth of its time where the balance is
   recorded.
+- **The parts' overhead.** A group's two parts of an eighth step in
+  about 1.7 times one run of a quarter, where the cells are the same;
+  the per-part updates, ghost fills and pool wakes are the suspects.
 - **Memory.** The half runs keep the whole arrays; arrays of the half
   would halve the memory too, at the cost of a Space built per part.

@@ -253,15 +253,27 @@ impl Fields {
     /// half run's planes, its image's.
     #[inline]
     pub fn get(&self, index: usize) -> f64 {
-        let (index, sign) = match &self.mirror {
+        let (index, sign) = self.fold(index);
+        sign * self.value(index)
+    }
+
+    /// Where array index `index` is read from, and its sign: itself, or
+    /// its image below a half run's planes.
+    pub fn fold(&self, index: usize) -> (usize, f64) {
+        match &self.mirror {
             Some(mirror) => {
                 let component = Component::ALL[index / self.size];
                 let (folded, sign) = mirror.fold(component, index % self.size);
                 (component.index() * self.size + folded, sign)
             }
             None => (index, 1.0),
-        };
-        sign * arrays!(&self.storage, arrays => arrays.f[index].wide())
+        }
+    }
+
+    /// The array's value at `index`, not folded.
+    #[inline]
+    pub fn value(&self, index: usize) -> f64 {
+        arrays!(&self.storage, arrays => arrays.f[index].wide())
     }
 
     #[inline]
