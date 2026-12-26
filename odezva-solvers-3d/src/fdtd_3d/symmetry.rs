@@ -136,6 +136,71 @@ impl Mirror {
     }
 }
 
+/// The element of sheet `sheet`'s image through `plane`: its partner's
+/// sheet, and 1 where the partner runs the mirrored way, −1 where it runs
+/// back; `None` where the element's edge lies on the plane or it has no
+/// partner of its kind.
+pub(super) fn image(
+    space: &Space,
+    edges: &Edges,
+    plane: Plane,
+    sheet: usize,
+) -> Option<(usize, f64)> {
+    let edge = &edges.list[sheet];
+    let image = reflect(space.layout, plane, edge.component, edge.index);
+    let reflect_point = |mut point: [f64; 3]| {
+        point[plane.axis] = 2.0 * plane.at - point[plane.axis];
+        point
+    };
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        (0..3).all(|k| (a[k] - b[k]).abs() <= 1e-9 * (1.0 + a[k].abs().max(b[k].abs())))
+    };
+    let element = &edges.elements.list[sheet];
+    let end = element.end?;
+    if image == edge.index {
+        return None;
+    }
+    edges
+        .list
+        .iter()
+        .enumerate()
+        .filter(|(_, other)| other.component == edge.component && other.index == image)
+        .find_map(|(k, _)| {
+            let partner = &edges.elements.list[k];
+            let partner_end = partner.end?;
+            if !element.mirrors(partner) {
+                return None;
+            }
+            if near(reflect_point(element.position), partner.position)
+                && near(reflect_point(end), partner_end)
+            {
+                Some((k, 1.0))
+            } else if near(reflect_point(element.position), partner_end)
+                && near(reflect_point(end), partner.position)
+            {
+                Some((k, -1.0))
+            } else {
+                None
+            }
+        })
+}
+
+/// Point `index` of `component`'s array reflected through `plane`, from
+/// either side.
+fn reflect(layout: Layout, plane: Plane, component: Component, index: usize) -> usize {
+    let stride = layout.strides()[plane.axis];
+    let p = index / stride % layout.s[plane.axis];
+    let m = plane.p;
+    let q = match component.lattice()[plane.axis] {
+        Lattice::Node => (2 * m).checked_sub(p),
+        Lattice::Cell => (2 * m).checked_sub(p + 1),
+    };
+    match q {
+        Some(q) if q < layout.s[plane.axis] => index + q * stride - p * stride,
+        _ => index,
+    }
+}
+
 /// How close two values must be to count as the same.
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1e-300)
@@ -193,11 +258,13 @@ fn differs(space: &Space, edges: &Edges, mirror: &Mirror) -> Option<String> {
                 &space.table[space.places[base + index] as usize],
                 &space.table[space.places[base + image] as usize],
             );
+            // Which material a point on a face belongs to (`sides`) breaks
+            // ties by direction, so a face and its image may differ there;
+            // it only attributes samples, not the update.
             let same = close(a.a, b.a)
                 && close(a.b, b.b)
                 && close(a.value, b.value)
-                && close(a.sigma, b.sigma)
-                && space.sides[base + index] == space.sides[base + image];
+                && close(a.sigma, b.sigma);
             if !same {
                 return Some(format!(
                     "its materials do not, as at {:?} of {component:?}",

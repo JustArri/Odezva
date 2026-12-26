@@ -34,11 +34,12 @@ use crate::{
     jobs::results::{Array, ArrayData, Grid as ResultGrid},
     recording::{
         Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame as Sample, Huygens,
-        HuygensTerm, Integral, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
+        HuygensTerm, Integral, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane, Wants,
         edge_grid,
     },
 };
 use odezva_fdtd::grid::{End, Line};
+use std::cell::RefCell;
 
 /// The flux surfaces lie this many cells inside each open face: outside the
 /// plane waves' total-field box and the ports' launch planes, two cells in.
@@ -126,6 +127,85 @@ pub(super) struct GridMesh<'a> {
     background: Option<(f64, f64)>,
     /// The materials' geometry, which sample points take their side from.
     materials: Option<&'a Materials>,
+
+    /// Each tap's images through a half run's planes, by tap and the
+    /// planes' parities, made at the first sample.
+    images: std::sync::Mutex<Vec<(usize, Vec<(usize, f64)>, std::sync::Arc<Images>)>>,
+}
+
+/// A tap's points that are another's image through a half run's planes:
+/// each with the point it copies and the sign of each component, E's
+/// then H's. The others are interpolated.
+struct Images {
+    copies: Vec<(usize, usize, [f64; 6])>,
+    own: Vec<bool>,
+}
+
+impl Images {
+    /// The points of `points` whose folded weights are another's, sign
+    /// for sign per component, reading the same materials, in a run
+    /// without incident waves; points with a mix are always interpolated.
+    fn new(space: &Space, mirror: &super::symmetry::Mirror, points: &[Point]) -> Self {
+        type Folded = Vec<(usize, f64, u32)>;
+        let size = space.layout.size();
+        let fold = |point: &Point| -> Option<[Folded; 6]> {
+            if point.mix.is_some() {
+                return None;
+            }
+            let mut out: [Folded; 6] = Default::default();
+            for component in Component::ALL {
+                let c = component.index();
+                for weight in &point.components[c] {
+                    let (source, sign) = mirror.fold(component, weight.index);
+                    let place = space.places[c * size + weight.index];
+                    out[c].push((source, sign * weight.weight, place));
+                }
+                out[c].sort_by_key(|(source, ..)| *source);
+            }
+            Some(out)
+        };
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
+        let mut seen: std::collections::HashMap<Vec<usize>, Vec<(usize, [Folded; 6])>> =
+            std::collections::HashMap::new();
+        let mut copies = Vec::new();
+        let mut own = vec![true; points.len()];
+        for (j, point) in points.iter().enumerate() {
+            let Some(folded) = fold(point) else { continue };
+            let key: Vec<usize> = folded
+                .iter()
+                .flat_map(|list| list.iter().map(|(source, ..)| *source).chain([usize::MAX]))
+                .collect();
+            let candidates = seen.entry(key).or_default();
+            let found = candidates.iter().find_map(|(i, other)| {
+                let mut signs = [1.0; 6];
+                for c in 0..6 {
+                    let (mine, theirs) = (&folded[c], &other[c]);
+                    let sign = match (mine.first(), theirs.first()) {
+                        (Some(a), Some(b)) if b.1 != 0.0 => (a.1 / b.1).signum(),
+                        _ => 1.0,
+                    };
+                    let alike = mine.len() == theirs.len()
+                        && mine
+                            .iter()
+                            .zip(theirs)
+                            .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && close(a.1, sign * b.1));
+                    if !alike {
+                        return None;
+                    }
+                    signs[c] = sign;
+                }
+                Some((*i, signs))
+            });
+            match found {
+                Some((i, signs)) => {
+                    own[j] = false;
+                    copies.push((j, i, signs));
+                }
+                None => candidates.push((j, folded)),
+            }
+        }
+        Self { copies, own }
+    }
 }
 
 impl<'a> GridMesh<'a> {
@@ -157,6 +237,7 @@ impl<'a> GridMesh<'a> {
             surfaces: Vec::new(),
             background: None,
             materials: None,
+            images: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1180,9 +1261,68 @@ pub(super) struct View<'a> {
     /// Per drive, the sheet it drives, if one, and its source now in the
     /// sheet's units.
     pub sheets: &'a [Option<(usize, f64)>],
+    /// A run stepped as mirror parts: every part and what it counts for.
+    /// The recording reads their weighted sum; `fields` and the rest
+    /// above are then the first part's, unread.
+    pub mix: Option<&'a [(f64, PartRef<'a>)]>,
+}
+
+/// One mirror part's state, as a [`View`] mixes it in.
+#[derive(Clone, Copy)]
+pub(super) struct PartRef<'a> {
+    pub fields: &'a Fields,
+    pub general: &'a General,
+    pub walls: &'a WallState,
+    pub edges: Option<&'a EdgeRun<'a>>,
 }
 
 impl View<'_> {
+    /// The parts with their weights: this view's own state alone, or
+    /// the mix.
+    fn parts(&self) -> Vec<(f64, PartRef<'_>)> {
+        match self.mix {
+            Some(mix) => mix.to_vec(),
+            None => vec![(
+                1.0,
+                PartRef {
+                    fields: self.fields,
+                    general: self.general,
+                    walls: self.walls,
+                    edges: self.edges,
+                },
+            )],
+        }
+    }
+
+    /// `component` at array index `index`, the parts' together.
+    #[inline]
+    fn at(&self, component: Component, index: usize) -> f64 {
+        match self.mix {
+            None => self.fields.at(component, index),
+            Some(mix) => mix
+                .iter()
+                .map(|(weight, part)| weight * part.fields.at(component, index))
+                .sum(),
+        }
+    }
+
+    /// Each sheet's E, the parts' together.
+    fn sheet_values(&self) -> Option<Vec<f64>> {
+        let mut sum: Option<Vec<f64>> = None;
+        for (weight, part) in self.parts() {
+            let sheets = part.edges?.sheets(part.fields);
+            match &mut sum {
+                None => sum = Some(sheets.iter().map(|value| weight * value).collect()),
+                Some(sum) => {
+                    for (sum, value) in sum.iter_mut().zip(sheets) {
+                        *sum += weight * value;
+                    }
+                }
+            }
+        }
+        sum
+    }
+
     /// The plane waves' incident `component` at `at`.
     fn incident(&self, component: Component, at: [f64; 3]) -> f64 {
         self.incident
@@ -1198,7 +1338,6 @@ impl View<'_> {
 
     /// `component` at a sample point, and its flux density (D or B).
     fn value(&self, point: &Point, component: Component) -> (f64, f64) {
-        let values = self.fields.component(component);
         let space = self.mesh.space;
         point.components[component.index()]
             .iter()
@@ -1206,7 +1345,7 @@ impl View<'_> {
                 let incident = weight
                     .incident
                     .map_or(0.0, |at| self.incident(component, at));
-                let value = weight.weight * (values.at(weight.index) + incident);
+                let value = weight.weight * (self.at(component, weight.index) + incident);
                 let entry = space.entry(component, weight.index);
                 (field + value, flux + entry.value * value)
             })
@@ -1237,6 +1376,30 @@ impl RecordedFields<f64> for View<'_> {
         let points = &self.mesh.taps[tap];
         let wants = frame.wants;
         let space = self.mesh.space;
+        let waves = !self.incident.is_empty() || !self.bloch.is_empty();
+        // A view of several parts reads each through its own planes.
+        let alone = self.mix.is_none();
+        let images = self
+            .fields
+            .mirror()
+            .filter(|_| alone && !waves)
+            .map(|mirror| {
+                let key: Vec<(usize, f64)> = mirror
+                    .planes
+                    .iter()
+                    .map(|(plane, parity)| (plane.axis, *parity))
+                    .collect();
+                let mut cache = self.mesh.images.lock().expect("the images");
+                match cache.iter().find(|(t, k, _)| *t == tap && *k == key) {
+                    Some((.., images)) => images.clone(),
+                    None => {
+                        let images = std::sync::Arc::new(Images::new(space, mirror, points));
+                        cache.push((tap, key, images.clone()));
+                        images
+                    }
+                }
+            });
+        let own = images.as_ref().map(|images| &images.own[..]);
         let tasks = if points.len() < PARALLEL_POINTS {
             1
         } else {
@@ -1282,6 +1445,9 @@ impl RecordedFields<f64> for View<'_> {
                 .take()
                 .expect("a chunk per task");
             for (j, point) in points[bounds[k]..bounds[k + 1]].iter().enumerate() {
+                if own.is_some_and(|own| !own[bounds[k] + j]) {
+                    continue;
+                }
                 let mix = |side: usize, v: [f64; 3]| match &point.mix {
                     Some(mix) => {
                         std::array::from_fn(|i| (0..3).map(|k| mix[side][i][k] * v[k]).sum())
@@ -1309,6 +1475,24 @@ impl RecordedFields<f64> for View<'_> {
         } else {
             space.pool.run(tasks, &task);
         }
+        drop(chunks);
+        if let Some(images) = images {
+            let times = |v: [f64; 3], signs: &[f64]| std::array::from_fn(|i| signs[i] * v[i]);
+            for &(j, i, signs) in &images.copies {
+                if wants.electric {
+                    frame.e[j] = times(frame.e[i], &signs[..3]);
+                    frame.d[j] = times(frame.d[i], &signs[..3]);
+                }
+                if wants.magnetic {
+                    frame.h[j] = times(frame.h[i], &signs[3..]);
+                    frame.b[j] = times(frame.b[i], &signs[3..]);
+                }
+                if wants.conductivity {
+                    frame.sigma[j] = frame.sigma[i];
+                    frame.sigma_m[j] = frame.sigma_m[i];
+                }
+            }
+        }
     }
 
     fn waves(&self, outgoing: &mut [f64]) {
@@ -1316,10 +1500,9 @@ impl RecordedFields<f64> for View<'_> {
             *wave = mode.outgoing(self.fields);
         }
         // A discrete port's V − V_s/2 over √R, V_s while it drives.
-        let Some(edges) = self.edges else {
+        let Some(sheets) = self.sheet_values() else {
             return;
         };
-        let sheets = edges.sheets(self.fields);
         let rest = &mut outgoing[self.mesh.ports.modes.len()..];
         for (wave, &(_, sheet, resistance)) in rest.iter_mut().zip(&self.mesh.discrete) {
             let own: f64 = self
@@ -1336,7 +1519,14 @@ impl RecordedFields<f64> for View<'_> {
 
     fn source(&self, drive: usize) -> Option<(f64, f64)> {
         let (sheet, _) = (*self.sheets.get(drive)?)?;
-        Some(self.edges?.delivered(sheet, self.fields))
+        let mut delivered = None;
+        for (weight, part) in self.parts() {
+            let (voltage, current) = part.edges?.delivered(sheet, part.fields);
+            let (v, i) = delivered.get_or_insert((0.0, 0.0));
+            *v += weight * voltage;
+            *i += weight * current;
+        }
+        delivered
     }
 
     fn quadrature_waves(&self, values: &mut [f64]) {
@@ -1360,43 +1550,66 @@ impl RecordedFields<f64> for View<'_> {
 
     fn losses(&self, losses: &mut [Loss<f64>]) {
         let space = self.mesh.space;
-        for (loss, point) in losses.iter_mut().zip(&self.mesh.lossy) {
-            *loss = match *point {
-                LossPoint::Element(k) => {
-                    let (field, current) = self.edges.map_or((0.0, 0.0), |edges| edges.loss(k));
-                    Loss {
-                        field,
-                        current,
-                        polarization: 0.0,
-                    }
-                }
-                LossPoint::Wall(k) => Loss {
-                    field: self.walls.middle[k],
-                    current: self.walls.field[k],
+        let parts = self.parts();
+        let points = &self.mesh.lossy;
+        let bounds = bounds(&space.pool, points.len());
+        let chunks = split(losses, &bounds);
+        let task = |task: usize| {
+            let losses = take(&chunks[task]);
+            for (loss, point) in losses
+                .iter_mut()
+                .zip(&points[bounds[task]..bounds[task + 1]])
+            {
+                let mut sum = Loss {
+                    field: 0.0,
+                    current: 0.0,
                     polarization: 0.0,
-                },
-                LossPoint::Wire(k) => Loss {
-                    field: self.fields.wires.middle[k],
-                    current: self.fields.wires.field[k],
-                    polarization: 0.0,
-                },
-                LossPoint::Material(component, index) => {
-                    let field = self.fields.at(component, index);
-                    match self.general.at(component, index) {
-                        Some(point) => Loss {
-                            field,
-                            current: point.conductivity() * field,
-                            polarization: point.polarization(),
-                        },
-                        None => Loss {
-                            field,
-                            current: space.entry(component, index).sigma * field,
+                };
+                for (weight, part) in &parts {
+                    let one = match *point {
+                        LossPoint::Element(k) => {
+                            let (field, current) =
+                                part.edges.map_or((0.0, 0.0), |edges| edges.loss(k));
+                            Loss {
+                                field,
+                                current,
+                                polarization: 0.0,
+                            }
+                        }
+                        LossPoint::Wall(k) => Loss {
+                            field: part.walls.middle[k],
+                            current: part.walls.field[k],
                             polarization: 0.0,
                         },
-                    }
+                        LossPoint::Wire(k) => Loss {
+                            field: part.fields.wires.middle[k],
+                            current: part.fields.wires.field[k],
+                            polarization: 0.0,
+                        },
+                        LossPoint::Material(component, index) => {
+                            let field = part.fields.at(component, index);
+                            match part.general.at(component, index) {
+                                Some(point) => Loss {
+                                    field,
+                                    current: point.conductivity() * field,
+                                    polarization: point.polarization(),
+                                },
+                                None => Loss {
+                                    field,
+                                    current: space.entry(component, index).sigma * field,
+                                    polarization: 0.0,
+                                },
+                            }
+                        }
+                    };
+                    sum.field += weight * one.field;
+                    sum.current += weight * one.current;
+                    sum.polarization += weight * one.polarization;
                 }
-            };
-        }
+                *loss = sum;
+            }
+        };
+        space.pool.run(bounds.len() - 1, &task);
     }
 
     fn huygens(&self, surface: usize, e: &mut [f64], h: &mut [f64]) {
@@ -1407,11 +1620,11 @@ impl RecordedFields<f64> for View<'_> {
             _ => 0.0,
         };
         for (value, &(component, index, at)) in e.iter_mut().zip(&surface.electric) {
-            *value = self.fields.at(component, index) - incident(component, at);
+            *value = self.at(component, index) - incident(component, at);
         }
         for (value, &(component, indices, at)) in h.iter_mut().zip(&surface.magnetic) {
-            let values = self.fields.component(component);
-            *value = (values.at(indices[0]) - incident(component, at[0]) + values.at(indices[1])
+            *value = (self.at(component, indices[0]) - incident(component, at[0])
+                + self.at(component, indices[1])
                 - incident(component, at[1]))
                 / 2.0;
         }
@@ -1421,25 +1634,257 @@ impl RecordedFields<f64> for View<'_> {
         let incident = |component: Component, at: Option<[f64; 3]>| {
             at.map_or(0.0, |at| self.incident(component, at))
         };
-        for (k, term) in self.mesh.fluxes.iter().enumerate() {
-            e[k] = term.e_share * self.fields.at(term.e, term.e_index);
-            let values = self.fields.component(term.h);
-            h[k] = term
-                .h_index
-                .iter()
-                .map(|&index| values.at(index))
-                .sum::<f64>()
-                / 2.0;
-            if self.incident.is_empty() && self.bloch.is_empty() {
-                continue;
+        let waves = !(self.incident.is_empty() && self.bloch.is_empty());
+        let terms = &self.mesh.fluxes;
+        let bounds = bounds(&self.mesh.space.pool, terms.len());
+        let chunks: Vec<_> = [e, h, incident_e, incident_h]
+            .map(|values| split(values, &bounds))
+            .into_iter()
+            .collect();
+        let task = |task: usize| {
+            let [e, h, incident_e, incident_h] = std::array::from_fn(|i| take(&chunks[i][task]));
+            let first = bounds[task];
+            for (j, term) in terms[first..bounds[task + 1]].iter().enumerate() {
+                e[j] = term.e_share * self.at(term.e, term.e_index);
+                h[j] = term
+                    .h_index
+                    .iter()
+                    .map(|&index| self.at(term.h, index))
+                    .sum::<f64>()
+                    / 2.0;
+                if !waves {
+                    continue;
+                }
+                incident_e[j] = incident(term.e, term.e_at);
+                incident_h[j] = term
+                    .h_at
+                    .iter()
+                    .map(|&at| incident(term.h, at))
+                    .sum::<f64>()
+                    / 2.0;
             }
-            incident_e[k] = incident(term.e, term.e_at);
-            incident_h[k] = term
-                .h_at
-                .iter()
-                .map(|&at| incident(term.h, at))
-                .sum::<f64>()
-                / 2.0;
+        };
+        self.mesh.space.pool.run(bounds.len() - 1, &task);
+    }
+}
+
+/// What the mirror parts gave at a step, each read once for every run of
+/// the group: per part, the frames of each tap, the losses, the far-field
+/// surfaces' terms and the flux terms, each with whether it is this
+/// step's. The buffers stay from step to step.
+#[derive(Default)]
+pub(super) struct PartReads {
+    frames: RefCell<Vec<(usize, Wants, bool, Vec<Sample<f64>>)>>,
+    losses: RefCell<(bool, Vec<Vec<Loss<f64>>>)>,
+    huygens: RefCell<Vec<(usize, bool, Vec<(Vec<f64>, Vec<f64>)>)>>,
+    fluxes: RefCell<(bool, Vec<[Vec<f64>; 4]>)>,
+}
+
+impl PartReads {
+    /// Starts a step: every read is stale.
+    pub fn next_step(&mut self) {
+        for entry in self.frames.get_mut() {
+            entry.2 = false;
+        }
+        self.losses.get_mut().0 = false;
+        for entry in self.huygens.get_mut() {
+            entry.1 = false;
+        }
+        self.fluxes.get_mut().0 = false;
+    }
+}
+
+/// A run of a group as the recording reads it: its mix of the parts,
+/// whose reads that every run shares come from `reads`, filled by the
+/// first run to ask, and combined with the run's weights.
+pub(super) struct Mixed<'a> {
+    /// The run's own view, which mixes what is particular to it: its
+    /// ports' waves and drives.
+    pub view: View<'a>,
+    /// Each part alone.
+    pub parts: &'a [View<'a>],
+    pub weights: &'a [f64],
+    pub reads: &'a PartReads,
+}
+
+/// `sum` += `weight` · `value`, element by element.
+fn add(sum: &mut [f64], value: &[f64], weight: f64) {
+    for (sum, value) in sum.iter_mut().zip(value) {
+        *sum += weight * value;
+    }
+}
+
+fn add3(sum: &mut [[f64; 3]], value: &[[f64; 3]], weight: f64) {
+    for (sum, value) in sum.iter_mut().zip(value) {
+        for k in 0..3 {
+            sum[k] += weight * value[k];
         }
     }
+}
+
+impl RecordedFields<f64> for Mixed<'_> {
+    fn sample(&self, tap: usize, frame: &mut Sample<f64>) {
+        let wants = frame.wants;
+        let mut cache = self.reads.frames.borrow_mut();
+        let at = match cache.iter().position(|(t, w, ..)| *t == tap && *w == wants) {
+            Some(at) => at,
+            None => {
+                cache.push((tap, wants, false, vec![frame.clone(); self.parts.len()]));
+                cache.len() - 1
+            }
+        };
+        let (_, _, fresh, frames) = &mut cache[at];
+        if !*fresh {
+            for (part, one) in self.parts.iter().zip(frames.iter_mut()) {
+                part.sample(tap, one);
+            }
+            *fresh = true;
+        }
+        for list in [
+            &mut frame.e,
+            &mut frame.h,
+            &mut frame.d,
+            &mut frame.b,
+            &mut frame.p,
+            &mut frame.m,
+        ] {
+            list.fill([0.0; 3]);
+        }
+        for (one, &weight) in frames.iter().zip(self.weights) {
+            add3(&mut frame.e, &one.e, weight);
+            add3(&mut frame.h, &one.h, weight);
+            add3(&mut frame.d, &one.d, weight);
+            add3(&mut frame.b, &one.b, weight);
+            add3(&mut frame.p, &one.p, weight);
+            add3(&mut frame.m, &one.m, weight);
+        }
+        // The materials are every part's.
+        frame.sigma.clone_from(&frames[0].sigma);
+        frame.sigma_m.clone_from(&frames[0].sigma_m);
+    }
+
+    fn waves(&self, outgoing: &mut [f64]) {
+        self.view.waves(outgoing);
+    }
+
+    fn losses(&self, losses: &mut [Loss<f64>]) {
+        let mut cache = self.reads.losses.borrow_mut();
+        let (fresh, parts) = &mut *cache;
+        if !*fresh {
+            parts.resize_with(self.parts.len(), Vec::new);
+            for (part, one) in self.parts.iter().zip(parts.iter_mut()) {
+                one.resize(losses.len(), Loss::default());
+                part.losses(one);
+            }
+            *fresh = true;
+        }
+        for (k, loss) in losses.iter_mut().enumerate() {
+            let mut sum = Loss::default();
+            for (one, &weight) in parts.iter().zip(self.weights) {
+                sum.field += weight * one[k].field;
+                sum.current += weight * one[k].current;
+                sum.polarization += weight * one[k].polarization;
+            }
+            *loss = sum;
+        }
+    }
+
+    fn fluxes(&self, e: &mut [f64], h: &mut [f64], incident_e: &mut [f64], incident_h: &mut [f64]) {
+        let mut cache = self.reads.fluxes.borrow_mut();
+        let (fresh, parts) = &mut *cache;
+        if !*fresh {
+            parts.resize_with(self.parts.len(), Default::default);
+            for (part, one) in self.parts.iter().zip(parts.iter_mut()) {
+                let [a, b, c, d] = one;
+                a.resize(e.len(), 0.0);
+                b.resize(h.len(), 0.0);
+                c.resize(incident_e.len(), 0.0);
+                d.resize(incident_h.len(), 0.0);
+                part.fluxes(a, b, c, d);
+            }
+            *fresh = true;
+        }
+        e.fill(0.0);
+        h.fill(0.0);
+        for (one, &weight) in parts.iter().zip(self.weights) {
+            add(e, &one[0], weight);
+            add(h, &one[1], weight);
+        }
+        // Runs of parts have no incident waves.
+        incident_e.copy_from_slice(&parts[0][2]);
+        incident_h.copy_from_slice(&parts[0][3]);
+    }
+
+    fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
+        self.view.basis_waves(electric, magnetic);
+    }
+
+    fn quadrature_waves(&self, values: &mut [f64]) {
+        self.view.quadrature_waves(values);
+    }
+
+    fn huygens(&self, surface: usize, e: &mut [f64], h: &mut [f64]) {
+        let mut cache = self.reads.huygens.borrow_mut();
+        let at = match cache.iter().position(|(s, ..)| *s == surface) {
+            Some(at) => at,
+            None => {
+                let parts = vec![(vec![0.0; e.len()], vec![0.0; h.len()]); self.parts.len()];
+                cache.push((surface, false, parts));
+                cache.len() - 1
+            }
+        };
+        let (_, fresh, parts) = &mut cache[at];
+        if !*fresh {
+            for (part, (a, b)) in self.parts.iter().zip(parts.iter_mut()) {
+                part.huygens(surface, a, b);
+            }
+            *fresh = true;
+        }
+        e.fill(0.0);
+        h.fill(0.0);
+        for ((a, b), &weight) in parts.iter().zip(self.weights) {
+            add(e, a, weight);
+            add(h, b, weight);
+        }
+    }
+
+    fn source(&self, drive: usize) -> Option<(f64, f64)> {
+        self.view.source(drive)
+    }
+}
+
+/// Where a list of `count` cheap reads splits into the pool's tasks: one
+/// task below [`PARALLEL_POINTS`]. A step's reads take about as long as
+/// the pool takes to wake, so they gain some 2×, not the threads' count.
+fn bounds(pool: &odezva_fdtd::pool::Pool, count: usize) -> Vec<usize> {
+    let tasks = if count < PARALLEL_POINTS {
+        1
+    } else {
+        pool.threads() * 4
+    };
+    (0..=tasks).map(|k| k * count / tasks).collect()
+}
+
+/// `values` cut at `bounds`, each piece for one task to take.
+fn split<'a, T>(
+    mut values: &'a mut [T],
+    bounds: &[usize],
+) -> Vec<std::sync::Mutex<Option<&'a mut [T]>>> {
+    bounds
+        .windows(2)
+        .map(|pair| {
+            let (head, tail) = std::mem::take(&mut values).split_at_mut(pair[1] - pair[0]);
+            values = tail;
+            std::sync::Mutex::new(Some(head))
+        })
+        .collect()
+}
+
+/// A task's piece from [`split`].
+fn take<'a, T>(piece: &std::sync::Mutex<Option<&'a mut [T]>>) -> &'a mut [T] {
+    piece
+        .lock()
+        .expect("a piece")
+        .take()
+        .expect("a piece per task")
 }

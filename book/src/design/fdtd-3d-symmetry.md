@@ -63,6 +63,13 @@ The run keeps the whole arrays and steps only the half below the planes.
   write above the plane is never read.
 - **Energy.** Each point counts its images: twice below a plane, once
   on it, never above.
+- **Sample points.** A monitor's or probe's point whose interpolation,
+  folded through the planes, reads the same values as another point's
+  with one sign per component, and the same materials, is not
+  interpolated: it is that point's value with those signs, so a monitor
+  across a plane costs its share. Each tap's images are found at its
+  first sample, per parity; runs with incident waves interpolate every
+  point.
 
 On a GPU the same holds, with three additions, since the kernels read
 the arrays directly rather than through a fold:
@@ -90,22 +97,72 @@ waveguide ports and plane waves. Each run that steps less notes it
 x = 20 mm (magnetic wall), y = 20 mm (magnetic wall)`).
 
 On a centered dipole in a 40 × 40 × 60 mm box (15 cells per wavelength
-at 10 GHz, 3 ns, the whole box monitored) the quarter run takes 4.95 s
-against 10.0 s on the CPU and 1.68 s against 2.55 s on the GPU, with
+at 10 GHz, 3 ns, the whole box monitored) the quarter run takes 3.7 s
+against 10.7 s on the CPU and 1.05 s against 2.46 s on the GPU, with
 S₁₁ and the monitor alike to 2·10⁻¹⁵ (CPU) and 5·10⁻⁷ (GPU)
 (`a_dipole_on_two_mirror_planes_steps_a_quarter_of_the_grid_alike`).
-Setup and the whole-box monitor take a share no plane halves; larger
-grids gain more.
+The quarter's H and E updates take 2.4 s against 8.9 s; before sample
+points copied their images, the monitor read every point through the
+fold and took 1.4 s of the quarter's 5 s, more than in the whole run.
+Setup takes a share no plane halves; larger grids gain more.
+
+## Mirrored ports: runs of parts
+
+A port lying off a plane has a field with no parity there, but the
+field splits into an even and an odd part, each of which has one. When
+the excitations run include a port and its images through the planes it
+lies off (two mirrored feeds, a 2 × 2 array), those runs step together
+as the parts instead:
+
+- **The parts.** With `q` planes between the ports, the run has `2^q`
+  parts, one per choice of even or odd through each. A part is a half
+  run as above, magnetic or electric wall per plane, driving the port
+  and every image with `1/2^q` of the source, signed by the part's
+  parity through the planes that image is reflected through, and by −1
+  where the image port runs back against its mirrored direction.
+- **The runs.** A port's own run is the parts' sum; its image through a
+  set of planes is the sum with each part signed by its parity through
+  those planes. The parts step side by side and each run's recording
+  reads its signed sum at every step (`View::mix`): probes, V/I, port
+  waves, monitors, far fields, the energy balance's losses, each from
+  the mixed field, so quadratic outputs come out right too. Element
+  currents are mixed the same way, every image port being driven in
+  its part.
+- **The energy.** Even and odd parts are orthogonal over the whole
+  domain, so the field's energy, the elements' and their books are the
+  parts' sums, alike for every run of the group; the energy stop and the
+  extrapolation check judge them together.
+
+Two runs of half the grid take the work of one whole run, so the parts
+pay only for groups: a lone port off a plane runs as before. They need
+the field linear: models with nonlinear or time-varying materials,
+diodes or circuits run the ports alone, as do ports with different
+signals, Bloch runs and ferrites. Each part holds a whole grid's arrays,
+so a pair takes twice the memory of one run; on a GPU where the parts do
+not fit together the runs step alone.
+
+Two dipoles mirrored through x = 20 mm over a lossy slab, both lying on
+y = 20 mm, so each part steps a quarter against a half for each port's
+run alone: the parts' S-matrix, energy balances and field monitors match
+the runs alone on the same grid to 6·10⁻¹⁵ on the CPU and 7·10⁻⁷ on the
+GPU (`two_mirrored_ports_share_their_mirror_parts`). With only the
+S-matrix recorded, at 15 cells per wavelength, the parts take 30.2 s of
+stepping against 34.8 s for the two runs alone on 32 threads, and 1.45 s
+against 1.42 s on an RTX 3090; at 25 cells, 80.7 s against 86.3 s and
+1.83 s against 2.30 s. The grid's work halves, the time less: these
+grids are small, and the GPU's steps are bound by their dispatches.
+With the energy balance and monitors recorded too, the parts take as
+long as the runs alone (18.0 s against 17.7 s): the balance reads its
+terms at every face and lossy point of the whole grid each step, about
+a fifth of each run's time here, and every run of the group sums the
+parts' terms point by point, quadratic terms that do not fold. The
+balance's reads run on the pool, which halves them (its 10,672 face
+terms took 1.39 s of a run alone read one by one, 0.73 s on the pool);
+a step's reads take about as long as the pool's threads take to wake,
+so more threads gain nothing.
 
 ## Still to come
 
-- **Drives off the planes.** The even and odd parts each with the drive
-  folded, J = ½(J(p) ± J(m(p))) below the plane, joined before the
-  results are finished (`TimeRun::join_part`, as `join_imaginary` joins
-  a Bloch run's parts). Quadratic outputs per point (power flow through
-  part of a surface) cannot be joined and run whole.
-- **Port pairs.** Mirrored ports share their even and odd runs: two
-  half runs give both columns of the S-matrix.
 - **Waveguide ports and plane waves.** Their modes and incident fields
   have parities of their own; a port cut by the plane launches and reads
   half its face. A port on a symmetry plane in a conformal non-uniform mesh,
@@ -114,5 +171,10 @@ grids gain more.
   Conformal Non-uniform Mesh" (IVEC 2023); the group-theory bookkeeping
   for joining parts back, in "Symmetry-Induced Decoupling of
   Electromagnetic Integral Operators" (IEEE TAP 2026).
+- **The balance in half runs.** Its face and loss terms are read and
+  transformed at every point of the whole grid, half runs included; a
+  half run alone could keep the terms below its planes, each counted
+  with its images, for about a tenth of its time where the balance is
+  recorded.
 - **Memory.** The half runs keep the whole arrays; arrays of the half
   would halve the memory too, at the cost of a Space built per part.

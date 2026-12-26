@@ -483,12 +483,25 @@ the domain's middle ([design](../design/fdtd-3d-symmetry.md)):
    `excitation 'feed' stepped half the grid or less: it mirrors through
    x = 20 mm (magnetic wall)`.
 
+4. Discrete ports that mirror each other through planes they lie off
+   (two mirrored feeds, a 2 × 2 array), each run alone with the same
+   signal, step together: the field splits into an even and an odd
+   part through each such plane, each part steps the half (or less)
+   with every port of the group driven by its share, and each port's
+   run reads its sum of the parts. It notes `excitations 'left' and
+   'right' stepped together as 2 mirror parts of a quarter of the grid
+   each: they mirror through x = 20 mm, y = 20 mm`.
+
 Results come back whole: S-parameters, port signals, probes, V/I,
-monitors and far fields read the image above the plane, and the energy
-counts it. A run steps the whole grid when a drive lies off the plane,
-for Bloch-periodic runs, ferrites, waveguide ports and plane waves, and
-on [`fdtd_3d_gpu`](fdtd-3d-gpu.md) with nonlinear materials. The half run
-keeps the whole grid's memory.
+monitors, far fields and energy balances read the image above the
+plane, and the energy counts it. A run steps the whole grid when a
+drive lies off the plane with no mirrored partner run, for
+Bloch-periodic runs, ferrites, waveguide ports and plane waves, and on
+[`fdtd_3d_gpu`](fdtd-3d-gpu.md) with nonlinear materials. Mirrored ports
+run alone in models with nonlinear or time-varying materials, diodes or
+circuits. The half run keeps the whole grid's memory, and a group of
+parts one whole grid per part; on a GPU the parts fall back to runs
+alone when they do not fit together.
 
 A centered dipole steps a quarter of its grid, in 4.95 s against 10.0 s
 on 32 threads and 1.68 s against 2.55 s on an RTX 3090 for a small box;

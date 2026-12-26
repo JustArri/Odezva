@@ -384,13 +384,24 @@ fn solve(
         }
     };
     let mut columns = HashMap::new();
-    for run_plan in &plans {
-        let run = problem.step(input, &plan, &mesh, run_plan, context, opened.as_ref())?;
-        results.outputs.extend(run.outputs);
-        results.diagnostics.extend(run.diagnostics);
-        results.warnings.extend(run.warnings);
-        if let Some((terminal, column)) = run.column {
-            columns.insert(terminal, column);
+    for (members, parting) in problem.groups(&plans) {
+        let group: Vec<_> = members.iter().map(|&k| &plans[k]).collect();
+        let runs = problem.step(
+            input,
+            &plan,
+            &mesh,
+            &group,
+            parting.as_ref(),
+            context,
+            opened.as_ref(),
+        )?;
+        for run in runs {
+            results.outputs.extend(run.outputs);
+            results.diagnostics.extend(run.diagnostics);
+            results.warnings.extend(run.warnings);
+            if let Some((terminal, column)) = run.column {
+                columns.insert(terminal, column);
+            }
         }
     }
     results
@@ -2090,7 +2101,9 @@ impl<'a> Problem<'a> {
                     None => full_lines.clone(),
                 };
                 let boxed = if ratio > 1 {
-                    subgrid::refuse(model, &materials)?;
+                    // What the coarse grid does not carry leaves the model on
+                    // the full mesh, with a note, as any other reason does.
+                    let carried = subgrid::refuse(model, &materials);
                     let mut reach = subgrid::reach(model, &materials, &edges, &path_ends);
                     // The boxes keep two of the fine box's cells from its faces.
                     for tree in planned.iter().flat_map(|(_, boxes)| boxes) {
@@ -2110,34 +2123,37 @@ impl<'a> Problem<'a> {
                         .filter(|medium| !medium.pec)
                         .map(|medium| (medium.eps * medium.mu / (around.eps * around.mu)).sqrt())
                         .fold(1.0, f64::max);
-                    match subgrid::boxed(
-                        &lines,
-                        reach,
-                        margin,
-                        box_cells(settings, model, ratio),
-                        (near / index, near * max_cell_far),
-                        ratio,
-                        &line_settings,
-                    )
-                    .and_then(|boxed| {
-                        // Subgridding pays only where it saves points: the
-                        // coupling and the coarse grid cost steps too.
-                        let points = |lines: &[Line; 3]| -> usize {
-                            lines.iter().map(|line| line.nodes.len()).product()
-                        };
-                        let (full, sub) =
-                            (points(&lines), points(&boxed.fine) + points(&boxed.coarse));
-                        if settings.choice("subgrid") == "on"
-                            || (sub as f64) < SUBGRID_SAVES * full as f64
-                        {
-                            Ok(boxed)
-                        } else {
-                            Err(format!(
-                                "a fine box and coarse grid of {sub} points would save too \
+                    match carried
+                        .and_then(|()| {
+                            subgrid::boxed(
+                                &lines,
+                                reach,
+                                margin,
+                                box_cells(settings, model, ratio),
+                                (near / index, near * max_cell_far),
+                                ratio,
+                                &line_settings,
+                            )
+                        })
+                        .and_then(|boxed| {
+                            // Subgridding pays only where it saves points: the
+                            // coupling and the coarse grid cost steps too.
+                            let points = |lines: &[Line; 3]| -> usize {
+                                lines.iter().map(|line| line.nodes.len()).product()
+                            };
+                            let (full, sub) =
+                                (points(&lines), points(&boxed.fine) + points(&boxed.coarse));
+                            if settings.choice("subgrid") == "on"
+                                || (sub as f64) < SUBGRID_SAVES * full as f64
+                            {
+                                Ok(boxed)
+                            } else {
+                                Err(format!(
+                                    "a fine box and coarse grid of {sub} points would save too \
                                  little against the full mesh's {full}"
-                            ))
-                        }
-                    }) {
+                                ))
+                            }
+                        }) {
                         Ok(boxed) => Some(boxed),
                         Err(why) => {
                             notes.push(format!("not subgridded: {why}"));
@@ -2717,6 +2733,135 @@ impl<'a> Problem<'a> {
         (!planes.is_empty()).then(|| symmetry::Mirror::new(planes, self.space.layout))
     }
 
+    /// Groups the runs: runs of single discrete ports that mirror each
+    /// other step together as mirror parts, the rest alone. A port's
+    /// images take the same signal; a linear model without waveguide
+    /// ports is needed.
+    fn groups(&self, plans: &[RunPlan]) -> Vec<(Vec<usize>, Option<Parting>)> {
+        let alone = |k: usize| (vec![k], None);
+        #[cfg(test)]
+        if tests::ALONE.get() {
+            return (0..plans.len()).map(alone).collect();
+        }
+        if self.planes.is_empty()
+            || !self.ports.modes.is_empty()
+            || !self.model.nonlinear().is_empty()
+            || self.edges.elements.nonlinear()
+        {
+            return (0..plans.len()).map(alone).collect();
+        }
+        // Each run's port sheet and signal, where it drives one alone.
+        let ports: Vec<Option<(usize, SignalId)>> = plans
+            .iter()
+            .map(|plan| {
+                let [drive] = plan.drives.as_slice() else {
+                    return None;
+                };
+                plan.terminal?;
+                if drive.amplitude != 1.0 || drive.delay != 0.0 {
+                    return None;
+                }
+                let excitation = self.excitation(drive.terminal).ok()?;
+                if !matches!(excitation.kind, ExcitationKind::DiscretePort { .. }) {
+                    return None;
+                }
+                let sheet = self.edges.elements.list.iter().position(
+                    |element| matches!(element.owner, Owner::Port(id) if id == excitation.source()),
+                )?;
+                Some((sheet, plan.reference))
+            })
+            .collect();
+        let on = |sheet: usize, plane: &symmetry::Plane| {
+            let element = &self.edges.elements.list[sheet];
+            let line = &self.space.lines[plane.axis];
+            let length = line.nodes[line.nodes.len() - 1] - line.nodes[0];
+            let near = |at: f64| (at - plane.at).abs() <= 1e-9 * length;
+            near(element.position[plane.axis])
+                && element.end.is_some_and(|end| near(end[plane.axis]))
+        };
+        // The images of `sheet` through every subset of `planes`.
+        let images = |sheet: usize, planes: &[symmetry::Plane]| -> Option<Vec<(usize, f64)>> {
+            let mut images = vec![(sheet, 1.0)];
+            for image in 1..1usize << planes.len() {
+                let bit = image.trailing_zeros() as usize;
+                let (from, turn) = images[image & !(1 << bit)];
+                let (to, more) = symmetry::image(&self.space, &self.edges, planes[bit], from)?;
+                images.push((to, turn * more));
+            }
+            Some(images)
+        };
+        let mut taken = vec![false; plans.len()];
+        let mut groups = Vec::new();
+        for k in 0..plans.len() {
+            if taken[k] {
+                continue;
+            }
+            taken[k] = true;
+            let Some((sheet, signal)) = ports[k] else {
+                groups.push(alone(k));
+                continue;
+            };
+            let off: Vec<_> = self
+                .planes
+                .iter()
+                .filter(|plane| !on(sheet, plane))
+                .copied()
+                .collect();
+            let Some(all) = images(sheet, &off) else {
+                groups.push(alone(k));
+                continue;
+            };
+            // The other runs whose ports are images of this one.
+            let mut members = vec![(k, 0)];
+            for j in k + 1..plans.len() {
+                if taken[j] {
+                    continue;
+                }
+                if let Some((other, other_signal)) = ports[j]
+                    && other_signal == signal
+                    && let Some(image) = (1..all.len()).find(|&image| all[image].0 == other)
+                {
+                    members.push((j, image));
+                }
+            }
+            if members.len() < 2 {
+                groups.push(alone(k));
+                continue;
+            }
+            // Only the planes the images are reflected through.
+            let used = members.iter().fold(0, |used, &(_, image)| used | image);
+            let kept: Vec<usize> = (0..off.len()).filter(|bit| used >> bit & 1 == 1).collect();
+            let remap = |image: usize| {
+                kept.iter()
+                    .enumerate()
+                    .fold(0, |sum, (to, &from)| sum | ((image >> from & 1) << to))
+            };
+            let planes: Vec<_> = kept.iter().map(|&bit| off[bit]).collect();
+            let Some(images) = images(sheet, &planes) else {
+                groups.push(alone(k));
+                continue;
+            };
+            for &(j, _) in &members {
+                taken[j] = true;
+            }
+            groups.push((
+                members.iter().map(|&(j, _)| j).collect(),
+                Some(Parting {
+                    on: self
+                        .planes
+                        .iter()
+                        .filter(|plane| on(sheet, plane))
+                        .copied()
+                        .collect(),
+                    off: planes,
+                    images,
+                    members: members.iter().map(|&(_, image)| remap(image)).collect(),
+                }),
+            ));
+        }
+        groups
+    }
+
     /// A drive's plane wave, checked against the faces it enters through,
     /// or port mode.
     fn driver(&self, input: &SolverInput, drive: &DriveSpec) -> Result<Driver, String> {
@@ -3002,12 +3147,16 @@ impl<'a> Problem<'a> {
         input: &SolverInput,
         plan: &Plan,
         mesh: &GridMesh,
-        run_plan: &RunPlan,
+        // The runs stepped together: one, or the runs of excitations that
+        // mirror each other, answered by `parting`'s mirror parts.
+        group: &[&RunPlan],
+        parting: Option<&Parting>,
         context: &mut RunContext,
         // The GPU to step on, opened or why not; none on the CPU.
         opened: Option<&Result<gpu::Opened, String>>,
-    ) -> Result<recording::Run, SolverError> {
+    ) -> Result<Vec<recording::Run>, SolverError> {
         let failed = SolverError::Failed;
+        let run_plan = group[0];
         let space = &self.space;
         let dt = space.dt;
         let mut drivers = run_plan
@@ -3116,36 +3265,70 @@ impl<'a> Problem<'a> {
             Prepared::new(&self.corrections.e, &incident),
         );
 
-        let terminal = run_plan.terminal;
-        let drives: Vec<_> = drivers
-            .iter()
-            .map(|driver| recording::Drive {
-                terminal: driver.terminal,
-                incident: match driver.launch {
-                    Launch::Wave(_) => recording::Incident::Wave {
-                        amplitude: driver.amplitude,
-                        eta,
-                    },
-                    // A unit power wave for a unit signal.
-                    Launch::Sheet(_, incident) => incident,
-                    Launch::Port(index) => {
-                        let eta = self.ports.modes[index].eta;
-                        recording::Incident::Wave {
-                            amplitude: eta.sqrt(),
+        // Per run of the group: its drives, and per drive the sheet it
+        // drives, if one.
+        let mut members = Vec::with_capacity(group.len());
+        for (k, member) in group.iter().enumerate() {
+            let own = match k {
+                0 => None,
+                _ => Some(
+                    member
+                        .drives
+                        .iter()
+                        .map(|drive| self.driver(input, drive))
+                        .collect::<Result<Vec<_>, String>>()
+                        .map_err(failed)?,
+                ),
+            };
+            let list = own.as_deref().unwrap_or(&drivers);
+            let drives: Vec<_> = list
+                .iter()
+                .map(|driver| recording::Drive {
+                    terminal: driver.terminal,
+                    incident: match driver.launch {
+                        Launch::Wave(_) => recording::Incident::Wave {
+                            amplitude: driver.amplitude,
                             eta,
+                        },
+                        // A unit power wave for a unit signal.
+                        Launch::Sheet(_, incident) => incident,
+                        Launch::Port(index) => {
+                            let eta = self.ports.modes[index].eta;
+                            recording::Incident::Wave {
+                                amplitude: eta.sqrt(),
+                                eta,
+                            }
                         }
-                    }
-                },
-            })
-            .collect();
+                    },
+                })
+                .collect();
+            let sheets: Vec<Option<usize>> = list
+                .iter()
+                .map(|driver| match driver.launch {
+                    Launch::Sheet(sheet, _) => Some(sheet),
+                    _ => None,
+                })
+                .collect();
+            let name = match member.terminal {
+                Some(_) => format!("excitation '{}'", list[0].name),
+                None => "the simultaneous run".to_owned(),
+            };
+            members.push(Member {
+                terminal: member.terminal,
+                drives,
+                sheets,
+                name,
+            });
+        }
         let mut reference =
             Waveform::of_model(input.project, self.model, run_plan.reference).map_err(failed)?;
-        let mut run = plan.time_run(terminal, &drives, dt);
-        let mut imaginary_run = bloch.map(|_| plan.time_run(terminal, &drives, dt));
-        let run_name = match terminal {
-            Some(_) => format!("excitation '{}'", drivers[0].name),
-            None => "the simultaneous run".to_owned(),
-        };
+        let mut runs: Vec<_> = members
+            .iter()
+            .map(|member| plan.time_run(member.terminal, &member.drives, dt))
+            .collect();
+        let mut imaginary_run =
+            bloch.map(|_| plan.time_run(run_plan.terminal, &members[0].drives, dt));
+        let run_name = members[0].name.clone();
         let extrapolation = match self.stop {
             StopCriterion::EnergyDecay {
                 extrapolate: Some(db),
@@ -3170,7 +3353,10 @@ impl<'a> Problem<'a> {
             _ => None,
         };
         if extrapolation.is_some() {
-            run = run.extrapolating();
+            runs = runs
+                .into_iter()
+                .map(recording::TimeRun::extrapolating)
+                .collect();
         }
         let signal_end = drivers
             .iter()
@@ -3235,25 +3421,118 @@ impl<'a> Problem<'a> {
             true => Precision::Single,
             false => Precision::Double,
         };
-        let mut fields = Fields::new(space, precision);
-        let mut general = General::new(input, space, &self.materials).map_err(failed)?;
+        let general = General::new(input, space, &self.materials).map_err(failed)?;
         if general.ferrite_points() > 0 && opened.is_some() {
             return Err(failed("ferrites step on the CPU only".into()));
         }
-        let mirror = self
-            .mirror(&drivers, opened.is_some(), bloch.is_some(), &general)
-            .map(std::sync::Arc::new);
-        if let Some(mirror) = &mirror {
-            let name = match terminal {
-                Some(_) => format!("excitation '{}'", drivers[0].name),
-                None => "the simultaneous run".to_owned(),
-            };
-            warnings.push(format!(
-                "{name} stepped half the grid or less: it mirrors through {}",
-                mirror.describe(1e-3, "mm")
-            ));
+        if parting.is_some()
+            && (bloch.is_some() || general.nonlinear() || general.ferrite_points() > 0)
+        {
+            // Mirror parts add up only where the field is linear.
+            let mut runs = Vec::with_capacity(group.len());
+            for member in group {
+                runs.extend(self.step(input, plan, mesh, &[*member], None, context, opened)?);
+            }
+            return Ok(runs);
         }
-        fields.set_mirror(mirror.clone());
+        // Each part's mirror, and per run of the group what each part
+        // counts for in it.
+        let (mirrors, weights): (Vec<_>, Vec<Vec<f64>>) = match parting {
+            Some(parting) => {
+                let parts = parting.parts();
+                let mirrors = (0..parts)
+                    .map(|odd| Some(std::sync::Arc::new(parting.mirror(odd, space.layout))))
+                    .collect();
+                let weights = parting
+                    .members
+                    .iter()
+                    .map(|&image| {
+                        (0..parts)
+                            .map(|odd| parting.images[image].1 * parting.character(odd, image))
+                            .collect()
+                    })
+                    .collect();
+                (mirrors, weights)
+            }
+            None => (
+                vec![
+                    self.mirror(&drivers, opened.is_some(), bloch.is_some(), &general)
+                        .map(std::sync::Arc::new),
+                ],
+                vec![vec![1.0]],
+            ),
+        };
+        match (parting, &mirrors[0]) {
+            (Some(parting), _) => {
+                let names: Vec<_> = members.iter().map(|member| member.name.as_str()).collect();
+                let planes = parting.mirror(0, space.layout);
+                warnings.push(format!(
+                    "{} stepped together as {} mirror parts of a {} of the grid each: they \
+                     mirror through {}",
+                    names.join(" and "),
+                    mirrors.len(),
+                    match parting.on.len() + parting.off.len() {
+                        1 => "half",
+                        2 => "quarter",
+                        _ => "eighth",
+                    },
+                    planes.describe(1e-3, "mm").replace(" (magnetic wall)", "")
+                ));
+            }
+            (None, Some(mirror)) => {
+                warnings.push(format!(
+                    "{run_name} stepped half the grid or less: it mirrors through {}",
+                    mirror.describe(1e-3, "mm")
+                ));
+            }
+            (None, None) => {}
+        }
+        let mut parts = Vec::with_capacity(mirrors.len());
+        let mut general = Some(general);
+        for (odd, mirror) in mirrors.iter().enumerate() {
+            let mut fields = Fields::new(space, precision);
+            fields.set_mirror(mirror.clone());
+            let general = match general.take() {
+                Some(general) => general,
+                None => General::new(input, space, &self.materials).map_err(failed)?,
+            };
+            let edges = if self.edges.is_empty() {
+                None
+            } else {
+                Some(self.edges.run(input, space).map_err(failed)?)
+            };
+            // The sheets it drives: per driver, its sheet and its share of
+            // the driver's source.
+            let feeds = match parting {
+                Some(parting) => parting
+                    .images
+                    .iter()
+                    .enumerate()
+                    .map(|(image, &(sheet, turn))| {
+                        let share = turn * parting.character(odd, image) / parting.parts() as f64;
+                        (0, sheet, share)
+                    })
+                    .collect(),
+                None => drivers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, driver)| match driver.launch {
+                        Launch::Sheet(sheet, _) => Some((k, sheet, 1.0)),
+                        _ => None,
+                    })
+                    .collect(),
+            };
+            parts.push(PartState {
+                fields,
+                general,
+                walls: space.walls.state(),
+                edges,
+                feeds,
+                gpu: None,
+                planner: None,
+                prepared: None,
+            });
+        }
         let mut outer_run = match &self.outer {
             Some(outer) if opened.is_none() => Some(outer.run(
                 General::new(input, &outer.space, &self.materials).map_err(failed)?,
@@ -3284,7 +3563,6 @@ impl<'a> Problem<'a> {
             (Some(outer), Some(run)) => outer.energy(run),
             _ => 0.0,
         };
-        let mut wall_state = space.walls.state();
         // A Bloch-periodic run's imaginary part, stepped beside the real.
         let mut imaginary = match bloch {
             Some(_) => Some(Imaginary {
@@ -3294,23 +3572,45 @@ impl<'a> Problem<'a> {
             }),
             None => None,
         };
-        let mut edge_run: Option<EdgeRun> = if self.edges.is_empty() {
-            None
-        } else {
-            Some(self.edges.run(input, space).map_err(failed)?)
-        };
-        // Per drive, its sheet and the sheet's source at a drive value.
-        let sheet_values = |edge_run: &Option<EdgeRun>, drivers: &[Driver], values: &[f64]| {
-            drivers
-                .iter()
-                .zip(values)
-                .map(|(driver, &value)| match (driver.launch, edge_run) {
-                    (Launch::Sheet(sheet, _), Some(run)) => Some((sheet, run.source(sheet, value))),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut sheets_now = sheet_values(&edge_run, &drivers, &now);
+        // A part's sheet drives over a step: each fed sheet with its
+        // source before and after it.
+        let part_drive =
+            |part: &PartState, before: &[f64], after: &[f64]| -> Vec<(usize, f64, f64)> {
+                match &part.edges {
+                    None => Vec::new(),
+                    Some(edges) => part
+                        .feeds
+                        .iter()
+                        .map(|&(driver, sheet, share)| {
+                            (
+                                sheet,
+                                share * edges.source(sheet, before[driver]),
+                                share * edges.source(sheet, after[driver]),
+                            )
+                        })
+                        .collect(),
+                }
+            };
+        // Per run of the group, per drive, its sheet and the sheet's
+        // source at a drive value, as the recording reads them.
+        let member_sheets =
+            |parts: &[PartState], values: &[f64]| -> Vec<Vec<Option<(usize, f64)>>> {
+                members
+                    .iter()
+                    .map(|member| {
+                        member
+                            .sheets
+                            .iter()
+                            .zip(values)
+                            .map(|(sheet, &value)| {
+                                let sheet = (*sheet)?;
+                                Some((sheet, parts[0].edges.as_ref()?.source(sheet, value)))
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+        let mut sheets_now = member_sheets(&parts, &now);
         let size = space.layout.size();
         if waves
             && space.walls.list.iter().any(|wall| {
@@ -3324,43 +3624,118 @@ impl<'a> Problem<'a> {
                     .into(),
             ));
         }
+        // Records a step in every run of the group, each reading the
+        // parts' sum it is.
+        let mut reads = sampling::PartReads::default();
+        let record = |runs: &mut [recording::TimeRun],
+                      reads: &mut sampling::PartReads,
+                      parts: &[PartState],
+                      sheets: &[Vec<Option<(usize, f64)>>],
+                      incident: &[Incident],
+                      bloch_waves: &[BlochWave],
+                      times: Times,
+                      signal: f64,
+                      now: &[f64]| {
+            let base = &parts[0];
+            let view = |sheets, mix| View {
+                mesh,
+                fields: &base.fields,
+                incident,
+                bloch: bloch_waves,
+                part: Part::Real,
+                general: &base.general,
+                walls: &base.walls,
+                edges: base.edges.as_ref(),
+                sheets,
+                mix,
+            };
+            if parts.len() == 1 {
+                for (run, sheets) in runs.iter_mut().zip(sheets) {
+                    run.step(&view(sheets, None), times, signal, now);
+                }
+                return;
+            }
+            // Each part alone, read once for every run.
+            let alone: Vec<_> = parts
+                .iter()
+                .map(|part| View {
+                    mesh,
+                    fields: &part.fields,
+                    incident,
+                    bloch: bloch_waves,
+                    part: Part::Real,
+                    general: &part.general,
+                    walls: &part.walls,
+                    edges: part.edges.as_ref(),
+                    sheets: &[],
+                    mix: None,
+                })
+                .collect();
+            reads.next_step();
+            for (k, run) in runs.iter_mut().enumerate() {
+                let mix: Vec<_> = weights[k]
+                    .iter()
+                    .zip(parts)
+                    .map(|(&weight, part)| (weight, part.view()))
+                    .collect();
+                run.step(
+                    &sampling::Mixed {
+                        view: View {
+                            mesh,
+                            fields: &base.fields,
+                            incident,
+                            bloch: bloch_waves,
+                            part: Part::Real,
+                            general: &base.general,
+                            walls: &base.walls,
+                            edges: base.edges.as_ref(),
+                            sheets: &sheets[k],
+                            mix: Some(&mix),
+                        },
+                        parts: &alone,
+                        weights: &weights[k],
+                        reads,
+                    },
+                    times,
+                    signal,
+                    now,
+                );
+            }
+        };
         let first_times = Times {
             e: 0.0,
             h: -dt / 2.0,
         };
         let first_signal = reference.value(0.0).map_err(failed)?;
-        run.step(
-            &View {
-                mesh,
-                fields: &fields,
-                incident: &incident,
-                bloch: &bloch_waves,
-                part: Part::Real,
-                general: &general,
-                walls: &wall_state,
-                edges: edge_run.as_ref(),
-                sheets: &sheets_now,
-            },
+        record(
+            &mut runs,
+            &mut reads,
+            &parts,
+            &sheets_now,
+            &incident,
+            &bloch_waves,
             first_times,
             first_signal,
             &now,
         );
         if let (Some(part), Some(other)) = (&imaginary, &mut imaginary_run) {
             other.step(
-                &part.view(mesh, &bloch_waves, &sheets_now),
+                &part.view(mesh, &bloch_waves, &sheets_now[0]),
                 first_times,
                 first_signal,
                 &now,
             );
         }
 
-        let mut gpu = match opened {
-            None => None,
-            Some(opened) => {
-                let opened = opened.as_ref().map_err(|error| failed(error.clone()))?;
+        // Mirror parts that do not fit the GPU together step their runs
+        // alone.
+        let mut crowded = None;
+        if let Some(opened) = opened {
+            let opened = opened.as_ref().map_err(|error| failed(error.clone()))?;
+            for (part, mirror) in parts.iter_mut().zip(&mirrors) {
                 // The sheets' maps at the first step, which hold for every
                 // step where their values do not vary.
-                let lumped = match &edge_run {
+                let lumped = match &part.edges {
                     None => gpu::Lumped {
                         sheets: Vec::new(),
                         first: Vec::new(),
@@ -3379,7 +3754,7 @@ impl<'a> Problem<'a> {
                         }
                     }
                 };
-                let gpu = gpu::Gpu::new(
+                let made = gpu::Gpu::new(
                     opened,
                     space,
                     &self.corrections,
@@ -3387,13 +3762,19 @@ impl<'a> Problem<'a> {
                     &launched,
                     &slots,
                     Some(mesh),
-                    &general,
+                    &part.general,
                     &lumped,
                     bloch.as_ref().map(|(bloch, ..)| (bloch, &bloch_waves[..])),
                     mirror.as_deref(),
-                )
-                .map_err(failed)?;
-                let mut gpu = gpu;
+                );
+                let mut gpu = match made {
+                    Ok(gpu) => gpu,
+                    Err(error) if parting.is_some() => {
+                        crowded = Some(error);
+                        break;
+                    }
+                    Err(error) => return Err(failed(error)),
+                };
                 if let Some(outer) = &self.outer {
                     let general =
                         General::new(input, &outer.space, &self.materials).map_err(failed)?;
@@ -3417,10 +3798,28 @@ impl<'a> Problem<'a> {
                     .map_err(failed)?;
                     gpu.attach(coarse, outer.gpu_lists()).map_err(failed)?;
                 }
+                // On a GPU, the elements' steps planned ahead, batch by
+                // batch.
+                part.planner = match &part.edges {
+                    Some(edges) => Some(edges.planner(input).map_err(failed)?),
+                    None => None,
+                };
                 tracing::info!("stepping on the GPU {}", gpu.adapter);
-                Some(gpu)
+                part.gpu = Some(gpu);
             }
-        };
+        }
+        if let Some(error) = crowded {
+            tracing::info!(
+                "the mirror parts do not fit the GPU together ({error}); stepping alone"
+            );
+            drop(parts);
+            let mut runs = Vec::with_capacity(group.len());
+            for member in group {
+                runs.extend(self.step(input, plan, mesh, &[*member], None, context, opened)?);
+            }
+            return Ok(runs);
+        }
+        let on_gpu = parts[0].gpu.is_some();
         let times_of = |call: usize| Times {
             e: call as f64 * dt,
             h: call as f64 * dt - dt / 2.0,
@@ -3430,11 +3829,6 @@ impl<'a> Problem<'a> {
         let materials = &self.materials;
         let wall_losses = mesh.wall_losses();
         let wire_losses = mesh.wire_losses();
-        // On a GPU, the elements' steps planned ahead, batch by batch.
-        let mut planner = match (&gpu, &edge_run) {
-            (Some(_), Some(edges)) => Some(edges.planner(input).map_err(failed)?),
-            _ => None,
-        };
         // On a GPU, a Bloch-periodic run's feeds stepped ahead, batch by
         // batch, for the samples its corrections read.
         let mut ahead = bloch_waves.clone();
@@ -3442,6 +3836,7 @@ impl<'a> Problem<'a> {
                       drivers: &mut [Driver],
                       general: &mut General,
                       planner: &mut Option<odezva_fdtd::elements::Run>,
+                      feeds: &[(usize, usize, f64)],
                       solved: &[f64],
                       ahead: &mut [BlochWave],
                       run: &recording::TimeRun,
@@ -3497,18 +3892,18 @@ impl<'a> Problem<'a> {
                 if let Some(planner) = planner {
                     // The sheets' sources before and after the step, as
                     // the CPU's step takes them.
-                    let mut drive = Vec::new();
-                    for driver in drivers.iter_mut() {
-                        if let Launch::Sheet(sheet, _) = driver.launch {
-                            let before = driver.at(time - dt).map_err(failed)?;
-                            let after = driver.at(time).map_err(failed)?;
-                            drive.push((
+                    let before = values(drivers, time - dt, false).map_err(failed)?;
+                    let after = values(drivers, time, false).map_err(failed)?;
+                    let drive: Vec<_> = feeds
+                        .iter()
+                        .map(|&(driver, sheet, share)| {
+                            (
                                 sheet,
-                                planner.source(sheet, before),
-                                planner.source(sheet, after),
-                            ));
-                        }
-                    }
+                                share * planner.source(sheet, before[driver]),
+                                share * planner.source(sheet, after[driver]),
+                            )
+                        })
+                        .collect();
                     let affines = planner.affine(dt, time, &drive).map_err(failed)?;
                     gpu.sheet_drives(&affines, solved, &mut drives);
                 }
@@ -3529,10 +3924,6 @@ impl<'a> Problem<'a> {
             let batch = gpu.prepare(start, reads, &energy).map_err(failed)?;
             Ok((batch, drives))
         };
-        // In a run that solves diodes or circuits between steps, the next
-        // step prepared while the GPU takes this one, waiting only for
-        // their E.
-        let mut prepared: Option<(gpu::Prepared, Vec<f32>)> = None;
         // A plane wave has crossed the domain a transit after its drive.
         let waves = !incident.is_empty() || !bloch_waves.is_empty();
         let mut tracked = stop::Energy::new(signal_end, waves.then_some(signal_end + transit));
@@ -3556,68 +3947,140 @@ impl<'a> Problem<'a> {
         // them, and the CPU's own work each step.
         let (mut preparing, mut waiting) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
         let mut stepped = 0;
+        // The energy the domain and its elements hold now, every part's.
+        let energy_now = |parts: &[PartState],
+                          n: usize,
+                          outer_run: &Option<subgrid::coupling::OuterRun>,
+                          imaginary: &Option<Imaginary>| {
+            parts
+                .iter()
+                .map(|part| {
+                    let field = match &part.gpu {
+                        Some(gpu) => gpu
+                            .energy(n)
+                            .expect("a batch sums the energy at each check"),
+                        None => part.fields.energy(space, &part.general),
+                    };
+                    field + part.edges.as_ref().map_or(0.0, |edges| edges.energy(&part.fields))
+                })
+                .sum::<f64>()
+                + outer_energy(outer_run)
+                // The GPU's energy holds both parts.
+                + imaginary
+                    .as_ref()
+                    .filter(|_| !on_gpu)
+                    .map_or(0.0, |part| part.fields.energy(space, &part.general))
+        };
         for n in 0..steps {
             stepped = n + 1;
             let time = (n + 1) as f64 * dt;
             if n % 64 == 0 {
                 context.check()?;
             }
-            if let Some(gpu) = &mut gpu {
-                if !gpu.holds(n) {
-                    // Each diode's and circuit's sheet E as the last
-                    // replay solved it, which the next step starts from.
-                    let solved = edge_run
-                        .as_ref()
-                        .map_or(Vec::new(), |edges| edges.sheets(&fields));
-                    let started = std::time::Instant::now();
-                    if !gpu.pending() {
-                        let (batch, mut drives) = match prepared.take() {
-                            Some(next) => next,
-                            None => launch(
+            if on_gpu {
+                let after = values(&mut drivers, time, false).map_err(failed)?;
+                for (index, part) in parts.iter_mut().enumerate() {
+                    let PartState {
+                        fields,
+                        general,
+                        walls,
+                        edges,
+                        feeds,
+                        gpu,
+                        planner,
+                        prepared,
+                    } = part;
+                    let gpu = gpu.as_mut().expect("every part steps on the GPU");
+                    if !gpu.holds(n) {
+                        // Each diode's and circuit's sheet E as the last
+                        // replay solved it, which the next step starts from.
+                        let solved = edges
+                            .as_ref()
+                            .map_or(Vec::new(), |edges| edges.sheets(fields));
+                        let started = std::time::Instant::now();
+                        if !gpu.pending() {
+                            let (batch, mut drives) = match prepared.take() {
+                                Some(next) => next,
+                                None => launch(
+                                    gpu,
+                                    &mut drivers,
+                                    general,
+                                    planner,
+                                    feeds,
+                                    &solved,
+                                    &mut ahead,
+                                    &runs[0],
+                                    imaginary_run.as_ref(),
+                                    n,
+                                    next_check,
+                                )?,
+                            };
+                            gpu.put_solved(&mut drives, &solved);
+                            gpu.send(batch, &drives);
+                        }
+                        // The next batch is queued before this one is waited
+                        // for, so that the GPU steps on while this one is read
+                        // back and recorded; but not past a check, which may
+                        // stop the run. Where the CPU solves between steps it
+                        // is only prepared, and sent with what the CPU solved.
+                        let start = gpu.next_start();
+                        if start < steps && (extrapolation.is_none() || next_check > start) {
+                            let next = launch(
                                 gpu,
                                 &mut drivers,
-                                &mut general,
-                                &mut planner,
+                                general,
+                                planner,
+                                feeds,
                                 &solved,
                                 &mut ahead,
-                                &run,
+                                &runs[0],
                                 imaginary_run.as_ref(),
-                                n,
+                                start,
                                 next_check,
-                            )?,
-                        };
-                        gpu.put_solved(&mut drives, &solved);
-                        gpu.send(batch, &drives);
+                            )?;
+                            if gpu.sync() {
+                                *prepared = Some(next);
+                            } else {
+                                gpu.send(next.0, &next.1);
+                            }
+                        }
+                        let collecting = std::time::Instant::now();
+                        preparing += collecting - started;
+                        gpu.collect().map_err(failed)?;
+                        waiting += collecting.elapsed();
                     }
-                    // The next batch is queued before this one is waited
-                    // for, so that the GPU steps on while this one is read
-                    // back and recorded; but not past a check, which may
-                    // stop the run. Where the CPU solves between steps it
-                    // is only prepared, and sent with what the CPU solved.
-                    let start = gpu.next_start();
-                    if start < steps && (extrapolation.is_none() || next_check > start) {
-                        let next = launch(
-                            gpu,
-                            &mut drivers,
-                            &mut general,
-                            &mut planner,
-                            &solved,
-                            &mut ahead,
-                            &run,
-                            imaginary_run.as_ref(),
-                            start,
-                            next_check,
-                        )?;
-                        if gpu.sync() {
-                            prepared = Some(next);
-                        } else {
-                            gpu.send(next.0, &next.1);
+                    // The sheets' E before the step is what the last replay
+                    // left, before the gathered values replace it.
+                    if let Some(edges) = edges {
+                        edges.keep(fields);
+                    }
+                    gpu.refresh(n, 0, fields.doubles_mut());
+                    for (pair, &k) in gpu.surface_losses(n, 0).chunks(2).zip(&wall_losses) {
+                        walls.middle[k] = pair[0] as f64;
+                        walls.field[k] = pair[1] as f64;
+                    }
+                    for (pair, &k) in gpu.wire_losses(n, 0).chunks(2).zip(&wire_losses) {
+                        fields.wires.middle[k] = pair[0] as f64;
+                        fields.wires.field[k] = pair[1] as f64;
+                    }
+                    if index == 0
+                        && let Some(part) = &mut imaginary
+                    {
+                        gpu.refresh(n, 1, part.fields.doubles_mut());
+                        for (pair, &k) in gpu.surface_losses(n, 1).chunks(2).zip(&wall_losses) {
+                            part.walls.middle[k] = pair[0] as f64;
+                            part.walls.field[k] = pair[1] as f64;
+                        }
+                        for (pair, &k) in gpu.wire_losses(n, 1).chunks(2).zip(&wire_losses) {
+                            part.fields.wires.middle[k] = pair[0] as f64;
+                            part.fields.wires.field[k] = pair[1] as f64;
                         }
                     }
-                    let collecting = std::time::Instant::now();
-                    preparing += collecting - started;
-                    gpu.collect().map_err(failed)?;
-                    waiting += collecting.elapsed();
+                    // The elements' engine replays the GPU's step from the E
+                    // the update left, for their books and the recording.
+                    if let Some(edges) = edges {
+                        edges.set_free(fields, gpu.sheet_free(n));
+                    }
                 }
                 for wave in &mut incident {
                     wave.aux.step_h();
@@ -3625,94 +4088,72 @@ impl<'a> Problem<'a> {
                 for port in &mut launched {
                     port.aux.step_h();
                 }
-                // The sheets' E before the step is what the last replay
-                // left, before the gathered values replace it.
-                if let Some(edges) = &mut edge_run {
-                    edges.keep(&fields);
-                }
                 for wave in &mut bloch_waves {
                     wave.feed.step_h();
                 }
-                gpu.refresh(n, 0, fields.doubles_mut());
-                for (pair, &k) in gpu.surface_losses(n, 0).chunks(2).zip(&wall_losses) {
-                    wall_state.middle[k] = pair[0] as f64;
-                    wall_state.field[k] = pair[1] as f64;
-                }
-                for (pair, &k) in gpu.wire_losses(n, 0).chunks(2).zip(&wire_losses) {
-                    fields.wires.middle[k] = pair[0] as f64;
-                    fields.wires.field[k] = pair[1] as f64;
-                }
-                if let Some(part) = &mut imaginary {
-                    gpu.refresh(n, 1, part.fields.doubles_mut());
-                    for (pair, &k) in gpu.surface_losses(n, 1).chunks(2).zip(&wall_losses) {
-                        part.walls.middle[k] = pair[0] as f64;
-                        part.walls.field[k] = pair[1] as f64;
-                    }
-                    for (pair, &k) in gpu.wire_losses(n, 1).chunks(2).zip(&wire_losses) {
-                        part.fields.wires.middle[k] = pair[0] as f64;
-                        part.fields.wires.field[k] = pair[1] as f64;
-                    }
-                }
-                // The elements' engine replays the GPU's step from the E
-                // the update left, for their books and the recording.
-                if let Some(edges) = &edge_run {
-                    edges.set_free(&mut fields, gpu.sheet_free(n));
-                }
-                if edge_run.is_some() {
-                    let after = values(&mut drivers, time, false).map_err(failed)?;
-                    let before = sheet_values(&edge_run, &drivers, &now);
-                    let later = sheet_values(&edge_run, &drivers, &after);
-                    let drive: Vec<_> = before
-                        .into_iter()
-                        .zip(later)
-                        .filter_map(|(before, later)| Some((before?.0, before?.1, later?.1)))
-                        .collect();
-                    if let Some(edges) = &mut edge_run {
-                        edges.step(dt, &mut fields, time, &drive).map_err(failed)?;
+                for part in &mut parts {
+                    let drive = part_drive(part, &now, &after);
+                    if let Some(edges) = &mut part.edges {
+                        edges
+                            .step(dt, &mut part.fields, time, &drive)
+                            .map_err(failed)?;
                     }
                 }
             } else {
-                if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
-                    outer.begin(run, &mut fields, n).map_err(failed)?;
-                }
-                general
-                    .half_step(space, &self.materials, time - dt / 2.0)
-                    .map_err(failed)?;
-                fields
-                    .update_h(space, &mut general, &mut wall_state, |fields| {
-                        corrections.0.apply(fields, &incident);
-                        Corrections::apply_bloch(
-                            &self.corrections.h,
-                            fields,
-                            &bloch_waves,
-                            Part::Real,
-                        );
-                        for port in &launched {
-                            port.apply_h(fields);
-                        }
-                    })
-                    .map_err(failed)?;
-                if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
-                    outer.step_h(run, &mut fields).map_err(failed)?;
-                }
-                for (child, run) in self.boxes.iter().zip(&mut box_runs) {
-                    child.step_h(run, &mut fields).map_err(failed)?;
-                }
-                if let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
-                    part.general
+                let after = values(&mut drivers, time, false).map_err(failed)?;
+                for (index, part) in parts.iter_mut().enumerate() {
+                    let base = index == 0;
+                    let PartState {
+                        fields,
+                        general,
+                        walls,
+                        ..
+                    } = &mut *part;
+                    if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
+                        outer.begin(run, fields, n).map_err(failed)?;
+                    }
+                    general
                         .half_step(space, &self.materials, time - dt / 2.0)
                         .map_err(failed)?;
-                    part.fields
-                        .update_h(space, &mut part.general, &mut part.walls, |fields| {
+                    fields
+                        .update_h(space, general, walls, |fields| {
+                            corrections.0.apply(fields, &incident);
                             Corrections::apply_bloch(
                                 &self.corrections.h,
                                 fields,
                                 &bloch_waves,
-                                Part::Imaginary,
+                                Part::Real,
                             );
+                            for port in &launched {
+                                port.apply_h(fields);
+                            }
                         })
                         .map_err(failed)?;
-                    bloch.wrap_h(space, &mut fields, &mut part.fields);
+                    if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
+                        outer.step_h(run, fields).map_err(failed)?;
+                    }
+                    // Boxes take no mirror parts: they step with the first.
+                    if base {
+                        for (child, run) in self.boxes.iter().zip(&mut box_runs) {
+                            child.step_h(run, fields).map_err(failed)?;
+                        }
+                    }
+                    if base && let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
+                        part.general
+                            .half_step(space, &self.materials, time - dt / 2.0)
+                            .map_err(failed)?;
+                        part.fields
+                            .update_h(space, &mut part.general, &mut part.walls, |fields| {
+                                Corrections::apply_bloch(
+                                    &self.corrections.h,
+                                    fields,
+                                    &bloch_waves,
+                                    Part::Imaginary,
+                                );
+                            })
+                            .map_err(failed)?;
+                        bloch.wrap_h(space, fields, &mut part.fields);
+                    }
                 }
                 for wave in &mut incident {
                     wave.aux.step_h();
@@ -3723,112 +4164,99 @@ impl<'a> Problem<'a> {
                 for port in &mut launched {
                     port.aux.step_h();
                 }
-                general
-                    .whole_step(space, &self.materials, time)
-                    .map_err(failed)?;
-                if let Some(edges) = &mut edge_run {
-                    edges.keep(&fields);
-                }
-                for (child, run) in self.boxes.iter().zip(&mut box_runs) {
-                    child.before_e(run, &fields);
-                }
-                fields
-                    .update_e(space, &mut general, |fields| {
-                        corrections.1.apply(fields, &incident);
-                        Corrections::apply_bloch(
-                            &self.corrections.e,
-                            fields,
-                            &bloch_waves,
-                            Part::Real,
-                        );
-                        for port in &launched {
-                            port.apply_e(fields);
-                        }
-                    })
-                    .map_err(failed)?;
-                if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
-                    outer.step_e(run, space, &mut fields, n).map_err(failed)?;
-                }
-                for (child, run) in self.boxes.iter().zip(&mut box_runs) {
-                    child.step_e(run, &mut fields).map_err(failed)?;
-                }
-                if let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
-                    part.general
+                for (index, part) in parts.iter_mut().enumerate() {
+                    let base = index == 0;
+                    let drive = part_drive(part, &now, &after);
+                    let PartState {
+                        fields,
+                        general,
+                        edges,
+                        ..
+                    } = &mut *part;
+                    general
                         .whole_step(space, &self.materials, time)
                         .map_err(failed)?;
-                    part.fields
-                        .update_e(space, &mut part.general, |fields| {
+                    if let Some(edges) = edges.as_mut() {
+                        edges.keep(fields);
+                    }
+                    if base {
+                        for (child, run) in self.boxes.iter().zip(&mut box_runs) {
+                            child.before_e(run, fields);
+                        }
+                    }
+                    fields
+                        .update_e(space, general, |fields| {
+                            corrections.1.apply(fields, &incident);
                             Corrections::apply_bloch(
                                 &self.corrections.e,
                                 fields,
                                 &bloch_waves,
-                                Part::Imaginary,
+                                Part::Real,
                             );
+                            for port in &launched {
+                                port.apply_e(fields);
+                            }
                         })
                         .map_err(failed)?;
-                    bloch.wrap_e(space, &mut fields, &mut part.fields);
-                }
-                if edge_run.is_some() {
-                    let after = values(&mut drivers, time, false).map_err(failed)?;
-                    let before = sheet_values(&edge_run, &drivers, &now);
-                    let later = sheet_values(&edge_run, &drivers, &after);
-                    let drive: Vec<_> = before
-                        .into_iter()
-                        .zip(later)
-                        .filter_map(|(before, later)| Some((before?.0, before?.1, later?.1)))
-                        .collect();
-                    if let Some(edges) = &mut edge_run {
-                        edges.step(dt, &mut fields, time, &drive).map_err(failed)?;
+                    if let (Some(outer), Some(run)) = (&self.outer, &mut outer_run) {
+                        outer.step_e(run, space, fields, n).map_err(failed)?;
+                    }
+                    if base {
+                        for (child, run) in self.boxes.iter().zip(&mut box_runs) {
+                            child.step_e(run, fields).map_err(failed)?;
+                        }
+                    }
+                    if base && let (Some((bloch, ..)), Some(part)) = (&bloch, &mut imaginary) {
+                        part.general
+                            .whole_step(space, &self.materials, time)
+                            .map_err(failed)?;
+                        part.fields
+                            .update_e(space, &mut part.general, |fields| {
+                                Corrections::apply_bloch(
+                                    &self.corrections.e,
+                                    fields,
+                                    &bloch_waves,
+                                    Part::Imaginary,
+                                );
+                            })
+                            .map_err(failed)?;
+                        bloch.wrap_e(space, fields, &mut part.fields);
+                    }
+                    if let Some(edges) = edges.as_mut() {
+                        edges.step(dt, fields, time, &drive).map_err(failed)?;
                     }
                 }
             }
             let next = values(&mut drivers, time, true).map_err(failed)?;
             step_e(&mut incident, &mut launched, &mut bloch_waves, &next);
             now = values(&mut drivers, time, false).map_err(failed)?;
-            sheets_now = sheet_values(&edge_run, &drivers, &now);
+            sheets_now = member_sheets(&parts, &now);
             let times = Times {
                 e: time,
                 h: time - dt / 2.0,
             };
             let signal = reference.value(time).map_err(failed)?;
-            run.step(
-                &View {
-                    mesh,
-                    fields: &fields,
-                    incident: &incident,
-                    bloch: &bloch_waves,
-                    part: Part::Real,
-                    general: &general,
-                    walls: &wall_state,
-                    edges: edge_run.as_ref(),
-                    sheets: &sheets_now,
-                },
+            record(
+                &mut runs,
+                &mut reads,
+                &parts,
+                &sheets_now,
+                &incident,
+                &bloch_waves,
                 times,
                 signal,
                 &now,
             );
             if let (Some(part), Some(other)) = (&imaginary, &mut imaginary_run) {
                 other.step(
-                    &part.view(mesh, &bloch_waves, &sheets_now),
+                    &part.view(mesh, &bloch_waves, &sheets_now[0]),
                     times,
                     signal,
                     &now,
                 );
             }
             if n % ENERGY_INTERVAL == 0 || n + 1 == steps {
-                let energy = match &gpu {
-                    Some(gpu) => gpu
-                        .energy(n)
-                        .expect("a batch sums the energy at each check"),
-                    None => fields.energy(space, &general),
-                } + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields))
-                    + outer_energy(&outer_run)
-                    + box_energy(&box_runs)
-                    // The GPU's energy holds both parts.
-                    + imaginary
-                        .as_ref()
-                        .filter(|_| gpu.is_none())
-                        .map_or(0.0, |part| part.fields.energy(space, &part.general));
+                let energy = energy_now(&parts, n, &outer_run, &imaginary) + box_energy(&box_runs);
                 if !energy.is_finite() {
                     return Err(failed(format!(
                         "{run_name}: the fields diverged at t = {:.4} {time_symbol}",
@@ -3847,21 +4275,15 @@ impl<'a> Problem<'a> {
             if let Some(level) = extrapolation
                 && n + 1 >= next_check
             {
-                let affordable = (run.check_work() / check_share() / step_work).ceil() as usize;
+                let work: f64 = runs.iter().map(recording::TimeRun::check_work).sum();
+                let affordable = (work / check_share() / step_work).ceil() as usize;
                 let since = n + 1 - drives_end;
                 if since < affordable {
                     next_check = drives_end + affordable;
-                } else if run.settled(signal_end, level) {
+                } else if runs.iter_mut().all(|run| run.settled(signal_end, level)) {
                     extrapolated = true;
                     // The energy where it stopped, for the balance.
-                    last_energy = match &gpu {
-                        Some(gpu) => gpu
-                            .energy(n)
-                            .expect("a batch sums the energy where it ends"),
-                        None => fields.energy(space, &general),
-                    } + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields))
-                        + outer_energy(&outer_run)
-                        + box_energy(&box_runs);
+                    last_energy = energy_now(&parts, n, &outer_run, &None) + box_energy(&box_runs);
                     break;
                 } else {
                     next_check = n + 1 + check_every.max(since / 4).max(affordable);
@@ -3879,7 +4301,7 @@ impl<'a> Problem<'a> {
                 context.report(Progress {
                     phase: Phase::Solving,
                     fraction: fraction.map(|fraction| fraction.min(1.0)),
-                    terminal,
+                    terminal: run_plan.terminal,
                     message: match decay {
                         Some(_) if !tracked.started() => {
                             format!("t = {}, no field yet", shown(time))
@@ -3891,13 +4313,13 @@ impl<'a> Problem<'a> {
             }
         }
         let elapsed = stepping.elapsed();
-        if gpu.is_some() {
+        if on_gpu {
             let own = elapsed.saturating_sub(preparing + waiting);
             tracing::info!(
                 "stepped {stepped} steps in {:.2} s, {:.0} M cell updates/s: \
                  preparing batches {:.2} s, waiting for the GPU {:.2} s, the CPU's steps {:.2} s",
                 elapsed.as_secs_f64(),
-                (stepped * space.layout.size()) as f64 / elapsed.as_secs_f64() / 1e6,
+                (stepped * space.layout.size() * parts.len()) as f64 / elapsed.as_secs_f64() / 1e6,
                 preparing.as_secs_f64(),
                 waiting.as_secs_f64(),
                 own.as_secs_f64(),
@@ -3905,12 +4327,17 @@ impl<'a> Problem<'a> {
         } else {
             tracing::info!("stepped in {:.2} s", elapsed.as_secs_f64());
         }
-        if let Some(report) = gpu.as_ref().and_then(gpu::Gpu::profile_report) {
-            tracing::info!("{report}");
+        for part in &parts {
+            if let Some(report) = part.gpu.as_ref().and_then(gpu::Gpu::profile_report) {
+                tracing::info!("{report}");
+            }
         }
+        let mut notes: Vec<Vec<String>> = vec![Vec::new(); runs.len()];
         if extrapolated {
-            for warning in run.extrapolate(signal_end) {
-                warnings.push(format!("{run_name}: {warning}"));
+            for ((run, member), notes) in runs.iter_mut().zip(&members).zip(&mut notes) {
+                for warning in run.extrapolate(signal_end) {
+                    notes.push(format!("{}: {warning}", member.name));
+                }
             }
         } else if !decayed {
             let ended = match decay {
@@ -3918,26 +4345,125 @@ impl<'a> Problem<'a> {
                 None => stop::Ended::Duration,
             };
             if let Some(warning) = stop::leftover(tracked.db(), ended, tracked.reference()) {
-                warnings.push(format!("{run_name}: {warning}"));
+                for (member, notes) in members.iter().zip(&mut notes) {
+                    notes.push(format!("{}: {warning}", member.name));
+                }
             }
         }
         context.report(Progress {
-            terminal,
+            terminal: run_plan.terminal,
             ..Progress::new(Phase::PostProcessing)
         });
         // The last check was at the last step taken.
         let (mut modulation, mut dissipated) = (0.0, 0.0);
-        if let Some(edges) = &edge_run {
-            let books = edges.totals(&fields);
-            modulation += books.modulation;
-            dissipated += books.dissipated;
+        for part in &parts {
+            if let Some(edges) = &part.edges {
+                let books = edges.totals(&part.fields);
+                modulation += books.modulation;
+                dissipated += books.dissipated;
+            }
         }
-        if let Some(other) = &imaginary_run {
+        if let (Some(other), Some(run)) = (&imaginary_run, runs.first_mut()) {
             run.join_imaginary(other);
         }
-        let mut recorded = run.finish(last_energy, modulation, dissipated);
-        recorded.warnings.extend(warnings);
+        let mut recorded = Vec::with_capacity(runs.len());
+        for (k, (run, notes)) in runs.into_iter().zip(notes).enumerate() {
+            let mut result = run.finish(last_energy, modulation, dissipated);
+            if k == 0 {
+                result.warnings.extend(std::mem::take(&mut warnings));
+            }
+            result.warnings.extend(notes);
+            recorded.push(result);
+        }
         Ok(recorded)
+    }
+}
+
+/// Runs of excitations whose ports mirror each other, stepped together as
+/// the parts of the field the planes split it into.
+///
+/// A port's field splits through the planes it lies off into parts, even
+/// or odd through each: `2^off` of them, each stepped below the planes,
+/// the port and its images driving it with shares of the source. A port's
+/// own run is the parts' sum; its image's the sum with each odd part's
+/// sign, so the parts answer every image's run at once.
+#[derive(Debug, Clone)]
+struct Parting {
+    /// The planes the port lies on, where every part is even.
+    on: Vec<symmetry::Plane>,
+    /// The planes it lies off, each a bit of a part's or an image's index.
+    off: Vec<symmetry::Plane>,
+    /// Per image, by the planes it is reflected through: its port's sheet,
+    /// and 1 where that port runs the mirrored way, −1 where it runs back.
+    images: Vec<(usize, f64)>,
+    /// Per run of the group, the image its port is.
+    members: Vec<usize>,
+}
+
+impl Parting {
+    fn parts(&self) -> usize {
+        1 << self.off.len()
+    }
+
+    /// The sign the image `image` takes in part `odd`, whose bits are the
+    /// planes it is odd through.
+    fn character(&self, odd: usize, image: usize) -> f64 {
+        match (odd & image).count_ones() % 2 {
+            0 => 1.0,
+            _ => -1.0,
+        }
+    }
+
+    fn mirror(&self, odd: usize, layout: space::Layout) -> symmetry::Mirror {
+        let planes = self
+            .on
+            .iter()
+            .map(|&plane| (plane, 1.0))
+            .chain(
+                self.off
+                    .iter()
+                    .enumerate()
+                    .map(|(bit, &plane)| (plane, if odd >> bit & 1 == 1 { -1.0 } else { 1.0 })),
+            )
+            .collect();
+        symmetry::Mirror::new(planes, layout)
+    }
+}
+
+/// A run of a group, as its recording sees it.
+struct Member {
+    terminal: Option<Terminal>,
+    drives: Vec<recording::Drive>,
+    /// Per drive, the sheet it drives, if one.
+    sheets: Vec<Option<usize>>,
+    name: String,
+}
+
+/// A part of a run's field and everything stepping it: the whole field's
+/// only part, or a mirror part.
+struct PartState<'a> {
+    fields: Fields,
+    general: General,
+    walls: walls::WallState,
+    edges: Option<EdgeRun<'a>>,
+    /// The sheets it drives: per drive, its driver, sheet and share.
+    feeds: Vec<(usize, usize, f64)>,
+    gpu: Option<gpu::Gpu>,
+    /// On a GPU, the elements' steps planned ahead, batch by batch.
+    planner: Option<odezva_fdtd::elements::Run<'a>>,
+    /// In a run that solves diodes or circuits between steps, the next
+    /// step prepared while the GPU takes this one.
+    prepared: Option<(gpu::Prepared, Vec<f32>)>,
+}
+
+impl PartState<'_> {
+    fn view(&self) -> sampling::PartRef<'_> {
+        sampling::PartRef {
+            fields: &self.fields,
+            general: &self.general,
+            walls: &self.walls,
+            edges: self.edges.as_ref(),
+        }
     }
 }
 
@@ -3965,6 +4491,7 @@ impl Imaginary {
             walls: &self.walls,
             edges: None,
             sheets,
+            mix: None,
         }
     }
 }
