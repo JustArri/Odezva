@@ -703,9 +703,10 @@ those the box's sides cross the port face's PML.
 
 - **Reaching a face.** `subgrid::faces` marks each port's face, and
   across a port without a region its face's sides; `boxed` runs the box
-  to those faces, and to an electric face it would come within two of
-  its cells of (a board on its ground: 18 saved projects were refused
-  along z for it). On a face it reaches, the box's first fine cell is a
+  to those faces, to an electric face it would come within two of its
+  cells of (a board on its ground: 18 saved projects were refused along
+  z for it), and to an open face the model reaches (a ground plane
+  running out through the PML). On a face it reaches, the box's first fine cell is a
   coarse cell too, so the PML that `Line` grows from it is the same on
   both grids, cell for cell. The fine box's line there ends as the
   domain does. A box that would reach every face is refused: it would
@@ -728,8 +729,17 @@ those the box's sides cross the port face's PML.
 **Measured** (`a_subgridded_line_ported_on_its_faces_matches_as_on_the_full_mesh`):
 an air microstrip 2 mm wide, 1 mm over its ground, with a 10 mm open
 stub, ported on both x faces over 40 × 20 mm: S within 0.001 of the full
-mesh's, the stub's dip at the same 7.13 GHz; the GPU within 10⁻⁶ of the
-CPU. A port region that cuts the line's field misled the first
+mesh's, the stub's dip at the same 7.13 GHz, on an electric floor and on
+a ground sheet that runs out through the x and y faces' PML (the box
+then reaches four faces); the GPU within 10⁻⁶ of the CPU.
+
+**On the saved projects** the estimate above was too hopeful. It counted
+fine cells, but the c50 couplers and dividers run their ground and
+substrate out through every side face with little air above, so their
+box would fill the domain, and they record an energy balance besides;
+the circulator's ports take whole faces. They keep the full mesh, with
+a note saying why. The gain is on boards with room around them, as in
+the test. A port region that cuts the line's field misled the first
 comparison. Over 16 × 6 mm, the full mesh's straight line reflected
 0.084 at 2 GHz and the subgridded one 0.020. A wider domain left the full
 mesh's 0.079, and an 8-cell margin, whose sides then lie where the full
