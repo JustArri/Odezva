@@ -343,7 +343,8 @@ pub struct Domain {
 }
 
 impl Domain {
-    /// A domain with the Vacuum background, no padding and open boundaries.
+    /// A domain with the Vacuum background and open boundaries, each face
+    /// padded automatically.
     pub fn new(
         dimension: Dimension,
         materials: &Materials,
@@ -358,8 +359,8 @@ impl Domain {
             Self {
                 dimension,
                 background,
+                auto_padding: padding.iter().map(|(face, _)| face).collect(),
                 padding,
-                auto_padding: Vec::new(),
                 boundaries: Faces::all(dimension, Boundary::Open),
             },
             changes,

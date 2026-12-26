@@ -420,6 +420,16 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap();
+        // Tests set the padding they rely on.
+        project
+            .update_domain(crate::data::domain::DomainPatch {
+                padding: Some(crate::data::domain::Faces::all(
+                    crate::data::domain::Dimension::One,
+                    "0".to_owned(),
+                )),
+                ..Default::default()
+            })
+            .unwrap();
         let slab = project
             .create_material(MaterialInput {
                 name: "slab".into(),
