@@ -901,7 +901,7 @@ non-uniform Yee grid along z. Settings: `cells_per_wavelength`,
 ## Saved files
 
 A project file is the serialized `ProjectDefinition`, versioned with the
-`Migrations` derive from `odezva-migrations-derive` (copied from aaw, with a
+`Migrations` derive from `odezva-migrations-derive` (with a
 `schema = false` option for crates without utoipa):
 
 - Every file has a `version` field. Loading reads it first, deserializes the

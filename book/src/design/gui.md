@@ -9,7 +9,7 @@ same way, and the GUI shows changes that scripts make while it is open.
 
 ## Stack
 
-The same as aaw, which works and which the API already follows:
+The stack the API already follows:
 
 - **Backend:** two services, `odezva-editor` and `odezva-runtime` (Rust,
   Axum 0.8, utoipa), and `odezva-app`, which serves the built front end from
@@ -24,12 +24,12 @@ The same as aaw, which works and which the API already follows:
   `src/lib/generated/runtime`. A schema change breaks `svelte-check`, not
   the user.
 - **Live updates:** each service's `/api/events` SSE stream (the editor's
-  project changes; the runtime's job states and progress), as in aaw. The
+  project changes; the runtime's job states and progress). The
   top bar shows one dot: green when both services are connected, orange
   while one is unreachable (or connecting), red when neither is; hovering
   names each service with its address.
 
-Additions to the aaw stack, for what a field solver needs:
+Additions to that stack, for what a field solver needs:
 
 - **Charts: uPlot.** Canvas, about 50 KB, fast with 10⁵-point time
   signals, built-in zoom and cursor. Probe signals, spectra, S-parameters
@@ -396,7 +396,7 @@ other addresses). `bun run check` and
   "< 1 s"; unreadable saved files say why. British spelling with -ize, as in
   the docs.
 - **Settings page** (`/settings`, the gear in the top bar): theme and accent
-  color, as in aaw, remembered in `localStorage` (`odezva-theme`,
+  color, remembered in `localStorage` (`odezva-theme`,
   `odezva-accent`). The default accent is each theme's own blue; a chosen one
   sets `--accent-rgb` and the `custom-accent` class, and the light theme
   darkens it (72 %) so text in it stays readable. Text on the accent turns

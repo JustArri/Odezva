@@ -27,7 +27,9 @@
   project or a folder to move it, the pencil renames it, and the filter
   finds projects by name. A tab's × closes its project
   like **Close**, asking first if it has unsaved edits, and moves on to
-  the next open project.
+  the next open project. More tabs than fit scroll with the wheel, with no
+  scrollbar: a fade at either end shows that more lie beyond, and the
+  current project's tab stays in view.
 - **The section menu** collapses to icons, and expands again, with the
   button at its foot. The choice is remembered, separately for Results,
   whose own list beside the menu keeps it collapsed until expanded there. A
