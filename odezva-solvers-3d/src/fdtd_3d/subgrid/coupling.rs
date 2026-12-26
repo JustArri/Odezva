@@ -71,10 +71,7 @@ pub(in super::super) struct Coupling {
 /// The coarse grid around the solver's fine box.
 pub(in super::super) struct Outer {
     pub space: Space,
-    covered_h: Vec<usize>,
-    covered_e: Vec<usize>,
-    surface: Flat,
-    hanging: Flat,
+    coupling: Coupling,
     /// With local time steps, the coarse grid's own step's parts.
     local: Option<Local>,
 }
@@ -83,18 +80,18 @@ pub(in super::super) struct Outer {
 /// the fine box substepping with its surface held, as in
 /// `subgrid::local`; the coarse surface's next E solves
 /// K x = D (e* + F Pᵀ q₀) each coarse step.
-struct Local {
+pub(in super::super) struct Local {
     steps: usize,
     /// Per substep, the fine box's H and E points its response to the
     /// surface reaches by then, and a point more; then all it reaches.
     shells: Vec<(Shell, Shell)>,
-    reached: Shell,
+    pub reached: Shell,
     /// Per surface edge, D = l / F, F its step per unit of its faces'
     /// sum over the coarse step, F itself, and what its E keeps of itself
     /// over the coarse step.
-    scale: Vec<f64>,
-    factor: Vec<f64>,
-    keep: Vec<f64>,
+    pub scale: Vec<f64>,
+    pub factor: Vec<f64>,
+    pub keep: Vec<f64>,
     /// K's rows over the surface, symmetric, and its diagonal.
     system: Rows,
     diagonal: Vec<f64>,
@@ -184,18 +181,10 @@ impl Outer {
         extent: [usize; 3],
         materials: (&[[Values; 3]], usize),
     ) -> Result<Self, String> {
-        let Coupling {
-            covered_h,
-            covered_e,
-            surface,
-            hanging,
-        } = Coupling::new(&coarse, fine, origin, extent, materials)?;
+        let coupling = Coupling::new(&coarse, fine, origin, extent, materials)?;
         Ok(Self {
             space: coarse,
-            covered_h,
-            covered_e,
-            surface,
-            hanging,
+            coupling,
             local: None,
         })
     }
@@ -535,7 +524,10 @@ impl Coupling {
 
 impl Outer {
     pub fn run(&self, general: General, fine: &Space, precision: Precision) -> OuterRun {
-        let (ns, nh) = (self.surface.index.len(), self.hanging.index.len());
+        let (ns, nh) = (
+            self.coupling.surface.index.len(),
+            self.coupling.hanging.index.len(),
+        );
         OuterRun {
             fields: Fields::new(&self.space, Precision::Double),
             general,
@@ -564,16 +556,22 @@ impl Outer {
         }
         self.coarse_h(run)?;
         let coarse = run.fields.doubles_mut();
-        for (before, &i) in run.before.iter_mut().zip(&self.surface.index) {
+        for (before, &i) in run.before.iter_mut().zip(&self.coupling.surface.index) {
             *before = coarse[i];
         }
         run.fields.update_e(&self.space, &mut run.general, |_| {})?;
         let coarse = run.fields.doubles_mut();
-        for &i in &self.covered_e {
+        for &i in &self.coupling.covered_e {
             coarse[i] = 0.0;
         }
-        for k in 0..self.surface.index.len() {
-            let outside: f64 = self.surface.faces.row(k).map(|(i, d)| d * coarse[i]).sum();
+        for k in 0..self.coupling.surface.index.len() {
+            let outside: f64 = self
+                .coupling
+                .surface
+                .faces
+                .row(k)
+                .map(|(i, d)| d * coarse[i])
+                .sum();
             run.star[k] = local.keep[k] * run.before[k] + local.factor[k] * outside;
             run.next[k] = 2.0 * run.before[k] - run.previous[k];
         }
@@ -584,7 +582,7 @@ impl Outer {
             .zip(&run.next)
             .map(|(a, b)| 0.5 * (a + b))
             .collect();
-        self.hold(fine, &self.spread(&mean));
+        self.coupling.hold(fine, &self.coupling.spread(&mean));
         for (sum, &last) in run.sum.iter_mut().zip(&run.last) {
             *sum = 0.5 * last;
         }
@@ -596,7 +594,7 @@ impl Outer {
         if self.local.is_none() {
             return self.coarse_h(run);
         }
-        self.pulls(fine, &mut run.pull);
+        self.coupling.pulls(&self.space.pool, fine, &mut run.pull);
         for (sum, &pull) in run.sum.iter_mut().zip(&run.pull) {
             *sum += pull;
         }
@@ -608,7 +606,7 @@ impl Outer {
         run.fields
             .update_h(&self.space, &mut run.general, &mut run.walls, |_| {})?;
         let coarse = run.fields.doubles_mut();
-        for &i in &self.covered_h {
+        for &i in &self.coupling.covered_h {
             coarse[i] = 0.0;
         }
         Ok(())
@@ -634,7 +632,7 @@ impl Outer {
             return Ok(());
         }
         let steps = local.steps as f64;
-        let ns = self.surface.index.len();
+        let ns = self.coupling.surface.index.len();
         let mut averaged = vec![0.0; run.sum.len()];
         for ((average, sum), (last, &pull)) in averaged
             .iter_mut()
@@ -644,7 +642,7 @@ impl Outer {
             *average = (sum - 0.5 * pull) / steps;
             *last = pull;
         }
-        let gathered = self.gather(&averaged);
+        let gathered = self.coupling.gather(&averaged);
         // (I − A/2) x = e* + F Pᵀ q − A x̂/2 for x̂ foreseen, times D:
         // K x = D (e* + F Pᵀ q − x̂) + K x̂.
         let foreseen = run.next.clone();
@@ -664,16 +662,22 @@ impl Outer {
             .map(|(x, f)| 0.5 * (x - f))
             .collect();
         let mut response = run.response.take().expect("a response grid");
-        let (pulled, last) = self.respond(local, fine_space, &mut response, &self.spread(&change));
+        let (pulled, last) = self.coupling.respond(
+            &self.space.pool,
+            local,
+            fine_space,
+            &mut response,
+            &self.coupling.spread(&change),
+        );
         response.drain_shell(fine, fine_space, &local.reached);
         run.response = Some(response);
         for k in 0..averaged.len() {
             averaged[k] += pulled[k];
             run.last[k] += last[k];
         }
-        let gathered = self.gather(&averaged);
+        let gathered = self.coupling.gather(&averaged);
         let coarse = run.fields.doubles_mut();
-        for (k, &i) in self.surface.index.iter().enumerate() {
+        for (k, &i) in self.coupling.surface.index.iter().enumerate() {
             coarse[i] = run.star[k] + local.factor[k] * gathered[k];
         }
         Ok(())
@@ -681,7 +685,7 @@ impl Outer {
 
     fn shared_e(&self, run: &mut OuterRun, fine: &mut Fields) -> Result<(), String> {
         let coarse = run.fields.doubles_mut();
-        for (before, &i) in run.before.iter_mut().zip(&self.surface.index) {
+        for (before, &i) in run.before.iter_mut().zip(&self.coupling.surface.index) {
             *before = coarse[i];
         }
         run.fields.update_e(&self.space, &mut run.general, |_| {})?;
@@ -690,9 +694,9 @@ impl Outer {
         // in stretches over the threads, which write disjoint points.
         let pool = &self.space.pool;
         let tasks = pool.threads().max(1);
-        self.pulls(fine, &mut run.pull);
+        self.coupling.pulls(&self.space.pool, fine, &mut run.pull);
         let coarse = run.fields.doubles_mut();
-        let surface = &self.surface;
+        let surface = &self.coupling.surface;
         {
             let (pull, before) = (&run.pull, &run.before);
             let out = Shared(coarse.as_mut_ptr());
@@ -711,7 +715,7 @@ impl Outer {
                 }
             });
         }
-        for &i in &self.covered_e {
+        for &i in &self.coupling.covered_e {
             coarse[i] = 0.0;
         }
         struct Set<'a>(&'a Outer, &'a [f64], usize);
@@ -719,7 +723,7 @@ impl Outer {
             type Out = ();
             fn visit<T: Real>(self, values: &mut [T]) {
                 let Set(outer, coarse, tasks) = self;
-                let (hanging, surface) = (&outer.hanging, &outer.surface);
+                let (hanging, surface) = (&outer.coupling.hanging, &outer.coupling.surface);
                 let out = Shared(values.as_mut_ptr());
                 let n = hanging.index.len();
                 outer.space.pool.run(tasks, &|t| {
@@ -761,8 +765,8 @@ impl Outer {
         format!(
             "coarse lines {}, {} coarse and {} fine edges on the surface",
             lines(&self.space),
-            self.surface.index.len(),
-            self.hanging.index.len()
+            self.coupling.surface.index.len(),
+            self.coupling.hanging.index.len()
         )
     }
 }
@@ -786,8 +790,8 @@ impl Outer {
             words.extend(list);
         };
         let indices = |list: &[usize]| list.iter().map(|&i| i as u32).collect::<Vec<_>>();
-        put("CH_AT", indices(&self.covered_h), &mut words);
-        put("CE_AT", indices(&self.covered_e), &mut words);
+        put("CH_AT", indices(&self.coupling.covered_h), &mut words);
+        put("CE_AT", indices(&self.coupling.covered_e), &mut words);
         let names = [
             [
                 "S_INDEX_AT",
@@ -804,7 +808,10 @@ impl Outer {
                 "H_LINK_AT",
             ],
         ];
-        for (names, flat) in names.into_iter().zip([&self.surface, &self.hanging]) {
+        for (names, flat) in names
+            .into_iter()
+            .zip([&self.coupling.surface, &self.coupling.hanging])
+        {
             put(names[0], indices(&flat.index), &mut words);
             put(names[1], flat.faces.start.clone(), &mut words);
             put(names[2], flat.faces.at.clone(), &mut words);
@@ -815,17 +822,17 @@ impl Outer {
             constants.push((name, weights.len()));
             weights.extend(list.iter().map(|&w| w as f32));
         };
-        put_weights("S_FACTOR_AT", &self.surface.factor);
-        put_weights("S_KEEP_AT", &self.surface.keep);
-        put_weights("S_FACE_W_AT", &self.surface.faces.weight);
-        put_weights("S_LINK_W_AT", &self.surface.links.weight);
-        put_weights("H_FACE_W_AT", &self.hanging.faces.weight);
-        put_weights("H_LINK_W_AT", &self.hanging.links.weight);
+        put_weights("S_FACTOR_AT", &self.coupling.surface.factor);
+        put_weights("S_KEEP_AT", &self.coupling.surface.keep);
+        put_weights("S_FACE_W_AT", &self.coupling.surface.faces.weight);
+        put_weights("S_LINK_W_AT", &self.coupling.surface.links.weight);
+        put_weights("H_FACE_W_AT", &self.coupling.hanging.faces.weight);
+        put_weights("H_LINK_W_AT", &self.coupling.hanging.links.weight);
         constants.extend([
-            ("CH", self.covered_h.len()),
-            ("CE", self.covered_e.len()),
-            ("NS", self.surface.index.len()),
-            ("NH", self.hanging.index.len()),
+            ("CH", self.coupling.covered_h.len()),
+            ("CE", self.coupling.covered_e.len()),
+            ("NS", self.coupling.surface.index.len()),
+            ("NH", self.coupling.hanging.index.len()),
         ]);
         GpuLists {
             words,
@@ -835,10 +842,9 @@ impl Outer {
     }
 }
 
-impl Outer {
+impl Coupling {
     /// Each fine edge of the surface's faces, as Cᵀ M_ν b there, into `out`.
-    fn pulls(&self, fine: &mut Fields, out: &mut [f64]) {
-        let pool = &self.space.pool;
+    pub fn pulls(&self, pool: &odezva_fdtd::pool::Pool, fine: &mut Fields, out: &mut [f64]) {
         let tasks = pool.threads().max(1);
         struct Sums<'a>(&'a Flat, Shared<f64>, &'a odezva_fdtd::pool::Pool, usize);
         impl Visit for Sums<'_> {
@@ -864,7 +870,7 @@ impl Outer {
     }
 
     /// Holds the fine edges of the surface at `values`.
-    fn hold(&self, fine: &mut Fields, values: &[f64]) {
+    pub fn hold(&self, fine: &mut Fields, values: &[f64]) {
         struct Hold<'a>(&'a [usize], &'a [f64]);
         impl Visit for Hold<'_> {
             type Out = ();
@@ -878,14 +884,14 @@ impl Outer {
     }
 
     /// P x: the fine edges of the surface from the coarse ones.
-    fn spread(&self, x: &[f64]) -> Vec<f64> {
+    pub fn spread(&self, x: &[f64]) -> Vec<f64> {
         (0..self.hanging.index.len())
             .map(|h| self.hanging.links.row(h).map(|(slot, w)| w * x[slot]).sum())
             .collect()
     }
 
     /// Pᵀ q: the coarse edges' share of the fine edges' values, by voltage.
-    fn gather(&self, q: &[f64]) -> Vec<f64> {
+    pub fn gather(&self, q: &[f64]) -> Vec<f64> {
         (0..self.surface.index.len())
             .map(|k| self.surface.links.row(k).map(|(h, w)| w * q[h]).sum())
             .collect()
@@ -895,8 +901,9 @@ impl Outer {
     /// over a coarse step, in `grid`: the fine part averaged by the
     /// trapezoid, and at the last half step. It reaches a point deeper
     /// each substep, so only that far, and a point more, is stepped.
-    fn respond(
+    pub fn respond(
         &self,
+        pool: &odezva_fdtd::pool::Pool,
         local: &Local,
         fine_space: &Space,
         grid: &mut Fields,
@@ -907,7 +914,7 @@ impl Outer {
         let mut pull = vec![0.0; held.len()];
         for (k, (h, e)) in local.shells.iter().enumerate() {
             grid.update_shell(fine_space, h);
-            self.pulls(grid, &mut pull);
+            self.pulls(pool, grid, &mut pull);
             let weight = if k + 1 == local.steps { 0.5 } else { 1.0 };
             for (sum, &pull) in sum.iter_mut().zip(&pull) {
                 *sum += weight * pull;
@@ -922,10 +929,15 @@ impl Outer {
     /// system from the fine box's response to its held surface, edge by
     /// edge, edges far enough apart probed together. `fine_space` holds
     /// only the background within the returned depth of its faces.
-    pub fn localize(&mut self, fine_space: &Space, steps: usize) -> Result<String, String> {
-        let size = self.space.layout.size();
+    pub fn localize(
+        &self,
+        coarse: &Space,
+        fine_space: &Space,
+        steps: usize,
+    ) -> Result<(Local, String), String> {
+        let size = coarse.layout.size();
         let ns = self.surface.index.len();
-        let cl = &self.space.lines;
+        let cl = &coarse.lines;
         let fl = &fine_space.lines;
         // How many coarse cells `steps` fine cells span at most, per axis.
         let mut reach = 1;
@@ -940,7 +952,7 @@ impl Outer {
         let separation = 2 * (reach + 2) + 1;
         let at = |k: usize| {
             let i = self.surface.index[k];
-            ((i / size) % 3, self.space.layout.point(i % size))
+            ((i / size) % 3, coarse.layout.point(i % size))
         };
         let mut colors: HashMap<(usize, [usize; 3]), Vec<usize>> = HashMap::new();
         for k in 0..ns {
@@ -994,7 +1006,7 @@ impl Outer {
                 unit[j] = 1.0;
             }
             let held = self.spread(&unit);
-            let (pulled, _) = self.respond(&local, fine_space, &mut trial, &held);
+            let (pulled, _) = self.respond(&coarse.pool, &local, fine_space, &mut trial, &held);
             let gathered = self.gather(&pulled);
             for (i, &g) in gathered.iter().enumerate() {
                 if g == 0.0 {
@@ -1047,16 +1059,28 @@ impl Outer {
             return Err("the surface's system is not positive".into());
         }
         let colors = colors.len();
-        self.local = Some(Local {
+        let local = Local {
             system,
             diagonal,
             ..local
-        });
-        Ok(format!(
-            "local time steps: {steps} fine steps per coarse step, the surface's system of \
+        };
+        Ok((
+            local,
+            format!(
+                "local time steps: {steps} fine steps per coarse step, the surface's system of \
              {ns} edges and {entries} entries from {colors} probes, symmetric to {:.0e}",
-            asymmetry / largest
+                asymmetry / largest
+            ),
         ))
+    }
+}
+
+impl Outer {
+    /// Steps the coarse grid `steps` fine steps at once (`Coupling::localize`).
+    pub fn localize(&mut self, fine_space: &Space, steps: usize) -> Result<String, String> {
+        let (local, note) = self.coupling.localize(&self.space, fine_space, steps)?;
+        self.local = Some(local);
+        Ok(note)
     }
 }
 
@@ -1067,7 +1091,7 @@ impl Local {
     }
 
     /// K v.
-    fn apply(&self, pool: &odezva_fdtd::pool::Pool, v: &[f64], out: &mut [f64]) {
+    pub fn apply(&self, pool: &odezva_fdtd::pool::Pool, v: &[f64], out: &mut [f64]) {
         let n = out.len();
         let tasks = Self::tasks(pool, n);
         let at = Shared(out.as_mut_ptr());
@@ -1082,7 +1106,7 @@ impl Local {
     /// K x = b by conjugate gradients from `x`, scaled by K's diagonal,
     /// to 10⁻¹² of b. Each iteration takes two passes over the rows: Kz
     /// with p and q = Kp carried on, then x, r and z.
-    fn solve(&self, pool: &odezva_fdtd::pool::Pool, b: &[f64], x: &mut [f64]) {
+    pub fn solve(&self, pool: &odezva_fdtd::pool::Pool, b: &[f64], x: &mut [f64]) {
         let n = b.len();
         let tasks = Self::tasks(pool, n);
         let mut r = vec![0.0; n];

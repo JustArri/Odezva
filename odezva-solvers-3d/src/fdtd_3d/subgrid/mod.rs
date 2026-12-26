@@ -27,7 +27,7 @@ mod place;
 #[cfg(test)]
 mod tests;
 
-pub(super) use place::{boxed, grids, outer, output_points, reach, refuse, surrounded};
+pub(super) use place::{Refusal, boxed, grids, outer, output_points, reach, refuse, surrounded};
 
 /// A structured grid's edge voltages and face fluxes, with their masses:
 /// arrays over its nodes, an edge or face named by its lowest node.

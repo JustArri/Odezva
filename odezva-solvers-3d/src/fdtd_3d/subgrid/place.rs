@@ -4,7 +4,11 @@ use super::super::{
     edges::Edges,
     medium::Materials,
     space::{Space, SpaceSettings, time_step},
-    subgrid::{boxes::Child, cluster::Planned, coupling::Outer},
+    subgrid::{
+        boxes::Child,
+        cluster::{Planned, Tree},
+        coupling::Outer,
+    },
 };
 use crate::{
     data::{
@@ -394,85 +398,169 @@ fn put_back<T>(list: &mut Vec<T>, aside: Vec<(usize, T)>) {
     }
 }
 
-/// The solver's grid on `lines` and its boxes, each on its lines: every
-/// grid steps at the finest one's time step (`courant` of its limit), the
-/// grid holds none of the boxes' features, and a box holds its own wires
-/// and the sheets that reach it.
+/// Why grids could not be built, and the box that could not, if one.
+pub(in super::super) struct Refusal {
+    pub why: String,
+    pub planned: Option<Box<Planned>>,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self { why, planned: None }
+    }
+}
+
+/// The solver's grid on `lines` and its boxes, each on its lines, each
+/// holding none of its boxes' features; a box holds its own wires and the
+/// sheets that reach it. Every grid steps at the finest one's time step
+/// (`courant` of its limit), or with `local` each at its own: the grid at
+/// its limit, a box at as many steps per parent step as its limit asks.
 pub(in super::super) fn grids(
     input: &SolverInput,
     lines: [Line; 3],
-    planned: Vec<(Planned, [Line; 3])>,
+    trees: Vec<Tree>,
     materials: &mut Materials,
     settings: &SpaceSettings,
-    courant: f64,
-) -> Result<(Space, Vec<Child>), String> {
-    let dt = planned
-        .iter()
-        .map(|(_, lines)| time_step(lines, materials, courant))
-        .fold(time_step(&lines, materials, courant), f64::min);
-    let scaled = |lines: &[Line; 3], materials: &Materials| {
-        courant * dt / time_step(lines, materials, courant)
-    };
-    let mut spaces = Vec::with_capacity(planned.len());
-    for (box_planned, box_lines) in &planned {
-        let reaches = |b: &[f64; 6]| {
-            (0..3).all(|a| b[a] <= box_planned.span[a].1 && box_planned.span[a].0 <= b[a + 3])
-        };
-        let sheets_aside = {
-            let bounds: Vec<[f64; 6]> = materials.resistive.iter().map(|s| s.bounds).collect();
-            set_aside(&mut materials.resistive, |k| reaches(&bounds[k]))
-        };
-        let wires_aside = set_aside(&mut materials.wires, |k| box_planned.wires.contains(&k));
-        let courant = scaled(box_lines, materials);
-        let space = Space::new(input, box_lines.clone(), materials, settings, courant);
-        put_back(&mut materials.resistive, sheets_aside);
-        put_back(&mut materials.wires, wires_aside);
-        spaces.push(space?);
-    }
-    let boxed = |list: fn(&Planned) -> &Vec<usize>, k: usize| {
-        planned
+    (courant, local): (f64, bool),
+) -> Result<(Space, Vec<Child>), Refusal> {
+    let own = time_step(&lines, materials, courant);
+    let dt = match local {
+        true => own,
+        false => trees
             .iter()
-            .any(|(planned, _)| list(planned).contains(&k))
+            .flat_map(Tree::all)
+            .map(|tree| time_step(&tree.lines, materials, courant))
+            .fold(own, f64::min),
     };
+    let planned: Vec<&Planned> = trees.iter().map(|tree| &tree.planned).collect();
+    let grid = build(
+        input,
+        lines,
+        &planned,
+        None,
+        materials,
+        settings,
+        (courant, dt),
+    )?;
+    let children = trees
+        .into_iter()
+        .map(|tree| child(input, tree, &grid, materials, settings, (courant, local)))
+        .collect::<Result<_, _>>()?;
+    Ok((grid, children))
+}
+
+/// A grid on `lines` at time step `dt`, without the features of
+/// `children`; a box's (`own`) with its own wires and the sheets that reach
+/// it.
+fn build(
+    input: &SolverInput,
+    lines: [Line; 3],
+    children: &[&Planned],
+    own: Option<&Planned>,
+    materials: &mut Materials,
+    settings: &SpaceSettings,
+    (courant, dt): (f64, f64),
+) -> Result<Space, String> {
+    let boxed = |list: fn(&Planned) -> &Vec<usize>, k: usize| {
+        children.iter().any(|planned| list(planned).contains(&k))
+    };
+    let reaches = |b: &[f64; 6]| {
+        own.is_none_or(|own| (0..3).all(|a| b[a] <= own.span[a].1 && own.span[a].0 <= b[a + 3]))
+    };
+    let bounds: Vec<[f64; 6]> = materials.resistive.iter().map(|s| s.bounds).collect();
     let objects_aside = set_aside(&mut materials.objects, |k| !boxed(|p| &p.objects, k));
     let nodes_aside = set_aside(&mut materials.object_nodes, |k| !boxed(|p| &p.objects, k));
-    let sheets_aside = set_aside(&mut materials.resistive, |k| !boxed(|p| &p.sheets, k));
-    let wires_aside = set_aside(&mut materials.wires, |k| !boxed(|p| &p.wires, k));
-    let courant = scaled(&lines, materials);
-    let grid = Space::new(input, lines, materials, settings, courant);
+    let sheets_aside = set_aside(&mut materials.resistive, |k| {
+        !boxed(|p| &p.sheets, k) && reaches(&bounds[k])
+    });
+    let wires_aside = set_aside(&mut materials.wires, |k| {
+        !boxed(|p| &p.wires, k) && own.is_none_or(|own| own.wires.contains(&k))
+    });
+    let courant = courant * dt / time_step(&lines, materials, courant);
+    let space = Space::new(input, lines, materials, settings, courant);
     put_back(&mut materials.objects, objects_aside);
     put_back(&mut materials.object_nodes, nodes_aside);
     put_back(&mut materials.resistive, sheets_aside);
     put_back(&mut materials.wires, wires_aside);
-    let grid = grid?;
-    let mut children = Vec::with_capacity(spaces.len());
-    for space in spaces {
-        if (space.dt / grid.dt - 1.0).abs() > 1e-9 {
-            return Err("a box steps at another time step than the grid".into());
-        }
-        let mut origin = [0; 3];
-        let mut extent = [0; 3];
-        for a in 0..3 {
-            let line = &grid.lines[a];
-            let tolerance = 1e-9 * (line.nodes[line.last] - line.nodes[line.first]);
-            let at = |x: f64| {
-                line.nodes
-                    .iter()
-                    .position(|&node| (node - x).abs() <= tolerance)
-                    .ok_or_else(|| "a box's face lies off the grid's lines".to_owned())
-            };
-            let nodes = &space.lines[a].nodes;
-            let (first, last) = (at(nodes[0])?, at(nodes[nodes.len() - 1])?);
-            origin[a] = first;
-            extent[a] = last - first;
-        }
-        children.push(Child::new(
-            space,
-            &grid,
-            (origin, extent),
-            (&materials.values, materials.background),
-            Vec::new(),
-        )?);
+    let space = space?;
+    if (space.dt / dt - 1.0).abs() > 1e-9 {
+        return Err("a box steps at another time step than its parent".into());
     }
-    Ok((grid, children))
+    Ok(space)
+}
+
+/// Box `tree` inside `parent`, with its boxes: at its parent's time step,
+/// or with `local` at as many steps per parent step as its limit asks.
+fn child(
+    input: &SolverInput,
+    tree: Tree,
+    parent: &Space,
+    materials: &mut Materials,
+    settings: &SpaceSettings,
+    (courant, local): (f64, bool),
+) -> Result<Child, Refusal> {
+    let own = tree.planned.clone();
+    let refuse = |why: String| {
+        let mm = |(low, high): (f64, f64)| format!("{:.1}–{:.1}", low * 1e3, high * 1e3);
+        Refusal {
+            why: format!(
+                "the box over x {}, y {}, z {} mm: {why}",
+                mm(own.span[0]),
+                mm(own.span[1]),
+                mm(own.span[2])
+            ),
+            planned: Some(Box::new(own.clone())),
+        }
+    };
+    let steps = match local {
+        true => (parent.dt / time_step(&tree.lines, materials, courant) - 1e-9)
+            .ceil()
+            .max(1.0) as usize,
+        false => 1,
+    };
+    let dt = parent.dt / steps as f64;
+    let planned: Vec<&Planned> = tree.children.iter().map(|tree| &tree.planned).collect();
+    let space = build(
+        input,
+        tree.lines,
+        &planned,
+        Some(&tree.planned),
+        materials,
+        settings,
+        (courant, dt),
+    )
+    .map_err(refuse)?;
+    let children = tree
+        .children
+        .into_iter()
+        .map(|tree| child(input, tree, &space, materials, settings, (courant, local)))
+        .collect::<Result<_, _>>()?;
+    let mut origin = [0; 3];
+    let mut extent = [0; 3];
+    for a in 0..3 {
+        let line = &parent.lines[a];
+        let tolerance = 1e-9 * (line.nodes[line.last] - line.nodes[line.first]);
+        let at = |x: f64| {
+            line.nodes
+                .iter()
+                .position(|&node| (node - x).abs() <= tolerance)
+                .ok_or_else(|| "a box's face lies off its parent's lines".to_owned())
+        };
+        let nodes = &space.lines[a].nodes;
+        let (first, last) = (
+            at(nodes[0]).map_err(refuse)?,
+            at(nodes[nodes.len() - 1]).map_err(refuse)?,
+        );
+        origin[a] = first;
+        extent[a] = last - first;
+    }
+    Child::new(
+        space,
+        parent,
+        (origin, extent),
+        (&materials.values, materials.background),
+        steps,
+        children,
+    )
+    .map_err(refuse)
 }

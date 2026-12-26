@@ -7,13 +7,31 @@ use super::super::medium::Materials;
 use odezva_fdtd::grid::Line;
 
 /// A planned box: its span per axis, m, and the features it takes, by
-/// index into the materials' objects, sheets and wires.
-#[derive(Debug, Clone)]
+/// index into the materials' objects, sheets and wires, its boxes'
+/// included.
+#[derive(Debug, Clone, Default)]
 pub(in super::super) struct Planned {
     pub span: [(f64, f64); 3],
     pub objects: Vec<usize>,
     pub sheets: Vec<usize>,
     pub wires: Vec<usize>,
+}
+
+/// A planned box with its lines and its own boxes.
+#[derive(Debug, Clone)]
+pub(in super::super) struct Tree {
+    pub planned: Planned,
+    pub lines: [Line; 3],
+    pub children: Vec<Tree>,
+}
+
+impl Tree {
+    /// Every box of the tree, this one first.
+    pub fn all(&self) -> Vec<&Tree> {
+        std::iter::once(self)
+            .chain(self.children.iter().flat_map(Tree::all))
+            .collect()
+    }
 }
 
 /// A feature no larger than this many of the grid's cells along each axis
@@ -61,7 +79,9 @@ impl Planned {
 /// `near` (m, in the background) with `ratio` fine cells to a grid cell at
 /// most, each box reaching `margin` of the grid's cells past its features,
 /// keeping `avoid` (the parts' and outputs' points) on the grid,
-/// and inside `inside` (the grid's span per axis less two cells).
+/// and inside `inside` (the grid's span per axis less two cells); with
+/// `within`, of its features only; none of the features `refused` names.
+#[allow(clippy::too_many_arguments)]
 pub(in super::super) fn plan(
     materials: &Materials,
     lines: &[Line; 3],
@@ -70,6 +90,8 @@ pub(in super::super) fn plan(
     margin: f64,
     avoid: &[[f64; 3]],
     inside: [(f64, f64); 3],
+    within: Option<&Planned>,
+    refused: &Planned,
 ) -> Vec<Planned> {
     if ratio < 2 {
         return Vec::new();
@@ -120,8 +142,14 @@ pub(in super::super) fn plan(
         sheets: Vec::new(),
         wires: Vec::new(),
     };
+    let objects =
+        |k: &usize| within.is_none_or(|p| p.objects.contains(k)) && !refused.objects.contains(k);
+    let sheets =
+        |k: &usize| within.is_none_or(|p| p.sheets.contains(k)) && !refused.sheets.contains(k);
+    let wires =
+        |k: &usize| within.is_none_or(|p| p.wires.contains(k)) && !refused.wires.contains(k);
     for (k, (_, bounds, material)) in materials.objects.iter().enumerate() {
-        if materials.media[*material].pec {
+        if materials.media[*material].pec && objects(&k) {
             consider(
                 *bounds,
                 Planned {
@@ -131,7 +159,12 @@ pub(in super::super) fn plan(
             );
         }
     }
-    for (k, sheet) in materials.resistive.iter().enumerate() {
+    for (k, sheet) in materials
+        .resistive
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| sheets(k))
+    {
         consider(
             sheet.bounds,
             Planned {
@@ -140,7 +173,7 @@ pub(in super::super) fn plan(
             },
         );
     }
-    for (k, wire) in materials.wires.iter().enumerate() {
+    for (k, wire) in materials.wires.iter().enumerate().filter(|(k, _)| wires(k)) {
         let mut b = [
             f64::INFINITY,
             f64::INFINITY,
@@ -192,10 +225,50 @@ pub(in super::super) fn plan(
         boxes.swap_remove(j);
         boxes[i] = union;
     }
-    // A box that holds a part's or an output's point, or reaches the
-    // grid's faces, leaves its features on the grid.
+    // A box whose surface would cut a conductor, sheet or wire it does not
+    // hold, holds a part's or an output's point, or reaches the grid's
+    // faces, leaves its features on the grid.
+    let reaches = |planned: &Planned, b: &[f64; 6]| {
+        (0..3).all(|a| b[a] < planned.span[a].1 && planned.span[a].0 < b[a + 3])
+    };
+    let wire_bounds = |wire: &super::super::medium::Wire| {
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for point in &wire.points {
+            for a in 0..3 {
+                b[a] = b[a].min(point[a] - wire.radius);
+                b[a + 3] = b[a + 3].max(point[a] + wire.radius);
+            }
+        }
+        b
+    };
+    let cuts =
+        |planned: &Planned| {
+            materials
+                .objects
+                .iter()
+                .enumerate()
+                .any(|(k, (_, bounds, material))| {
+                    materials.media[*material].pec
+                        && !planned.objects.contains(&k)
+                        && reaches(planned, bounds)
+                })
+                || materials.resistive.iter().enumerate().any(|(k, sheet)| {
+                    !planned.sheets.contains(&k) && reaches(planned, &sheet.bounds)
+                })
+                || materials.wires.iter().enumerate().any(|(k, wire)| {
+                    !planned.wires.contains(&k) && reaches(planned, &wire_bounds(wire))
+                })
+        };
     boxes.retain(|planned| {
-        !avoid.iter().any(|&point| planned.holds(point))
+        !cuts(planned)
+            && !avoid.iter().any(|&point| planned.holds(point))
             && (0..3).all(|a| planned.span[a].0 >= inside[a].0 && planned.span[a].1 <= inside[a].1)
     });
     boxes

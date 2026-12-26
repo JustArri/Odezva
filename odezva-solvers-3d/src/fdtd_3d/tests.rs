@@ -7626,21 +7626,25 @@ fn dipole_run(project: &mut Project, ratio: &str, steps: &str) -> Results<Array>
             .with("level_db", "-50")
             .with("subgrid_ratio", ratio)
             .with("subgrid_margin", "2")
+            .with("cells_per_radius", "4")
             .with_choice("subgrid_steps", steps)
             .with_diagnostic("mesh"),
     )
     .unwrap()
 }
 
-/// A small conducting sphere beside the fed dipole's feed asks for cells
-/// finer than the grid's over the ratio: it goes to a box of its own, the
-/// grid meshed without its lines, and the dipole matches as with the
-/// sphere on the fully fine grid, well within the sphere's own effect. The
-/// fully fine grid's lines through the sphere change the dipole's cells
-/// too, so that effect is the sphere's against an invisible one (ε 1.0001)
-/// with the same lines.
-#[test]
-fn a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine() {
+/// Conducting spheres (center in mm, radius) beside the fed dipole's feed,
+/// subgridded at ratio 3 with each of `steps` and the run's notes holding
+/// `note`, against the fully fine grid: the largest change of S11 through
+/// the boxes with each, the spheres' own effect, and the change leaving
+/// them out. The fully fine grid's lines through the spheres
+/// change the dipole's cells too, so that effect is the spheres' against
+/// invisible ones (ε 1.0001) with the same lines.
+fn spheres_beside_the_dipole(
+    spheres: &[([&str; 3], &str)],
+    steps: &[&str],
+    note: &str,
+) -> (Vec<f64>, f64, f64) {
     let with = |kind: Option<&str>| {
         let mut project = fed_dipole();
         if let Some(epsilon_r) = kind {
@@ -7648,16 +7652,18 @@ fn a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine() {
                 "pec" => PEC,
                 _ => material(&mut project, epsilon_r, "0"),
             };
-            project
-                .create_object(ObjectInput::new(
-                    "sphere",
-                    id,
-                    Shape::Sphere {
-                        center: point("100", "80", "100"),
-                        radius: "8".into(),
-                    },
-                ))
-                .unwrap();
+            for (k, ([x, y, z], radius)) in spheres.iter().enumerate() {
+                project
+                    .create_object(ObjectInput::new(
+                        &format!("sphere {k}"),
+                        id,
+                        Shape::Sphere {
+                            center: point(x, y, z),
+                            radius: (*radius).into(),
+                        },
+                    ))
+                    .unwrap();
+            }
         }
         project
     };
@@ -7671,26 +7677,69 @@ fn a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine() {
     let fine = s(&dipole_run(&mut with(Some("pec")), "0", "shared"));
     let ghost = s(&dipole_run(&mut with(Some("1.0001")), "0", "shared"));
     let bare = s(&dipole_run(&mut with(None), "3", "shared"));
-    let sub = dipole_run(&mut with(Some("pec")), "3", "shared");
-    eprintln!("notes: {:?}", sub.warnings);
-    assert!(
-        sub.warnings.iter().any(|w| w.starts_with("boxed: 1 box ")),
-        "{:?}",
-        sub.warnings
-    );
-    let sub = s(&sub);
-    // The sphere's own effect, apart from its lines'.
     let size = gap(&fine, &ghost);
-    let worst = gap(&sub, &fine);
     let ignored = gap(&bare, &fine);
+    let mut worst = Vec::new();
+    for steps in steps {
+        let started = std::time::Instant::now();
+        let sub = dipole_run(&mut with(Some("pec")), "3", steps);
+        eprintln!(
+            "{steps} steps, {:.1} s: {:?}",
+            started.elapsed().as_secs_f64(),
+            sub.warnings
+        );
+        assert!(
+            sub.warnings.iter().any(|w| w.starts_with(note)),
+            "{:?}",
+            sub.warnings
+        );
+        worst.push(gap(&s(&sub), &fine));
+    }
     eprintln!(
-        "the sphere moves S11 by up to {size:.4}; boxed off the fully fine grid by {worst:.4}, \
+        "the spheres move S11 by up to {size:.4}; boxed off the fully fine grid by {worst:.4?}, \
          left out by {ignored:.4}"
     );
-    assert!(
-        worst < size / 3.0 && worst < ignored / 3.0,
-        "{worst} against {size}, {ignored}"
+    (worst, size, ignored)
+}
+
+/// A small conducting sphere beside the fed dipole's feed asks for cells
+/// finer than the grid's over the ratio: it goes to a box of its own, the
+/// grid meshed without its lines, and the dipole matches as with the
+/// sphere on the fully fine grid, well within the sphere's own effect.
+#[test]
+fn a_small_sphere_beside_the_dipole_goes_to_a_box_and_scatters_as_fully_fine() {
+    let (worst, size, ignored) = spheres_beside_the_dipole(
+        &[(["100", "80", "100"], "8")],
+        &["shared", "local"],
+        "boxed: 1 box ",
     );
+    for worst in worst {
+        assert!(
+            worst < size / 3.0 && worst < ignored / 3.0,
+            "{worst} against {size}, {ignored}"
+        );
+    }
+}
+
+/// A smaller sphere just above it asks for cells finer than its box's over
+/// the ratio: it goes to a box inside that box, with local steps (shared
+/// steps agree, 0.0098 against 0.0097, but take seven times as long).
+/// The second level's surface adds its own interpolation, 0.0098 off the
+/// fully fine grid against the single box's 0.0073: within half the
+/// spheres' effect and a third of leaving them out.
+#[test]
+fn a_smaller_sphere_beside_it_goes_to_a_box_inside_its_box() {
+    let (worst, size, ignored) = spheres_beside_the_dipole(
+        &[(["100", "80", "100"], "8"), (["100", "80", "116"], "1.5")],
+        &["local"],
+        "boxed: 2 boxes in 2 levels ",
+    );
+    for worst in worst {
+        assert!(
+            worst < size / 2.0 && worst < ignored / 3.0,
+            "{worst} against {size}, {ignored}"
+        );
+    }
 }
 
 #[test]
