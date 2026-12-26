@@ -131,6 +131,18 @@ any cell in the extent, conductors not counted. `cell_materials` gives
 each cell's material id, at its center, as runs of `[id, count, …]`
 with x fastest, then y, then z: what the GUI's mesh view fills.
 
+With subgridding these describe the fine box, and the answer adds the
+coarse grid around it: `coarse_cells`, per axis
+`coarse_extent_<axis>_start` and `_end`, and the arrays `coarse_<axis>`.
+Boxes add `box_points` and `boxes`, per box its level (1 in the fine
+box, 2 in a box) and its line counts along x, y and z, parents before
+their boxes; `box_<axis>` holds their lines and `box_materials` their
+cells' materials as `cell_materials` does, one box after another. The
+mesh shows boxes as a run on the CPU builds them; on the GPU a run keeps
+the fully fine mesh. The GUI's mesh plane steps through every grid's
+lines: the coarse grid fainter, each box's lines and section over its
+parent's.
+
 ## Materials
 
 Each component takes its material at its own point and, where its dual
@@ -522,7 +534,8 @@ spans the dielectrics too, so that the background surrounds the model.
 Waveguide ports, energy balances, monitors of the whole domain,
 periodic faces and a conducting or varying background are refused: the
 coarse grid does not carry them yet.
-The mesh answer gives the fine box's mesh.
+The mesh answer gives the fine box's mesh with the coarse grid around it
+([Mesh](#mesh)).
 
 Inside the fine box, a compact conductor, resistive sheet or thin wire,
 no larger than 4 of the box's cells across, whose mesh would be finer
