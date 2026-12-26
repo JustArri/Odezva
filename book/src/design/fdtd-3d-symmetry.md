@@ -152,10 +152,14 @@ against 1.42 s on an RTX 3090; at 25 cells, 80.7 s against 86.3 s and
 1.83 s against 2.30 s. The grid's work halves, the time less: these
 grids are small, and the GPU's steps are bound by their dispatches.
 With the energy balance and monitors recorded too, the parts take as
-long as the runs alone: the balance's loss terms are read and
-transformed at every lossy point of the whole grid each step, a third
-of each run's time here, and every run of the group sums the parts'
-losses point by point, quadratic terms that do not fold.
+long as the runs alone (18.0 s against 17.7 s): the balance reads its
+terms at every face and lossy point of the whole grid each step, about
+a fifth of each run's time here, and every run of the group sums the
+parts' terms point by point, quadratic terms that do not fold. The
+balance's reads run on the pool, which halves them (its 10,672 face
+terms took 1.39 s of a run alone read one by one, 0.73 s on the pool);
+a step's reads take about as long as the pool's threads take to wake,
+so more threads gain nothing.
 
 ## Still to come
 
@@ -167,10 +171,10 @@ losses point by point, quadratic terms that do not fold.
   Conformal Non-uniform Mesh" (IVEC 2023); the group-theory bookkeeping
   for joining parts back, in "Symmetry-Induced Decoupling of
   Electromagnetic Integral Operators" (IEEE TAP 2026).
-- **The balance's losses.** Its loss terms are read one point at a
-  time and transformed per point on every lossy point of the whole
-  grid, half runs included; a half run alone could keep the points
-  below its planes, each counted with its images, and the reads could
-  run in parallel.
+- **The balance in half runs.** Its face and loss terms are read and
+  transformed at every point of the whole grid, half runs included; a
+  half run alone could keep the terms below its planes, each counted
+  with its images, for about a tenth of its time where the balance is
+  recorded.
 - **Memory.** The half runs keep the whole arrays; arrays of the half
   would halve the memory too, at the cost of a Space built per part.
