@@ -290,7 +290,19 @@ impl Fields {
     /// Component `component` at point `index` of its array.
     #[inline]
     pub fn at(&self, component: Component, index: usize) -> f64 {
-        self.get(component.index() * self.size + index)
+        let (index, sign) = match &self.mirror {
+            Some(mirror) => mirror.fold(component, index),
+            None => (index, 1.0),
+        };
+        sign * self.raw(component, index)
+    }
+
+    /// Component `component` at point `index` of its array as stored,
+    /// unfolded.
+    #[inline]
+    pub fn raw(&self, component: Component, index: usize) -> f64 {
+        let index = component.index() * self.size + index;
+        arrays!(&self.storage, arrays => arrays.f[index].wide())
     }
 
     #[inline]
@@ -521,15 +533,30 @@ impl<T: Real> Arrays<T> {
         let layout = space.layout;
         let size = layout.size();
         if let Some(mirror) = mirror {
+            let strides = layout.strides();
             for component in Component::H {
                 let base = component.index() * size;
+                // Each axis' points mapped to where the fold reads them,
+                // and the sign it takes, so that no point is folded whole.
+                let images: [Vec<(usize, f64)>; 3] = std::array::from_fn(|axis| {
+                    (0..layout.s[axis])
+                        .map(|p| mirror.fold_along(component, axis, p))
+                        .collect()
+                });
                 for (plane, _) in &mirror.planes {
-                    if component.lattice()[plane.axis] != Lattice::Cell {
+                    let axis = plane.axis;
+                    if component.lattice()[axis] != Lattice::Cell {
                         continue;
                     }
-                    for (target, _) in plane_pairs(&layout, plane.axis, plane.p, plane.p) {
-                        let (source, sign) = mirror.fold(component, target);
-                        self.f[base + target] = T::of(sign) * self.f[base + source];
+                    let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+                    let (source, sign) = images[axis][plane.p];
+                    let (target, source) = (plane.p * strides[axis], source * strides[axis]);
+                    for (i, &(i_source, i_sign)) in images[a].iter().enumerate() {
+                        for (j, &(j_source, j_sign)) in images[b].iter().enumerate() {
+                            let at = target + i * strides[a] + j * strides[b];
+                            let from = source + i_source * strides[a] + j_source * strides[b];
+                            self.f[base + at] = T::of(sign * i_sign * j_sign) * self.f[base + from];
+                        }
                     }
                 }
             }

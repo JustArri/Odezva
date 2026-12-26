@@ -74,6 +74,25 @@ impl Mirror {
         (index, sign)
     }
 
+    /// [`Mirror::fold`] along `axis` alone: where point `p` of
+    /// `component` on that axis is read from, and the sign it takes.
+    pub fn fold_along(&self, component: Component, axis: usize, p: usize) -> (usize, f64) {
+        for &(plane, parity) in &self.planes {
+            if plane.axis != axis {
+                continue;
+            }
+            let m = plane.p;
+            let image = match component.lattice()[axis] {
+                Lattice::Node => (p > m).then(|| 2 * m - p),
+                Lattice::Cell => (p >= m).then(|| 2 * m - 1 - p),
+            };
+            if let Some(q) = image {
+                return (q, Self::sign(component, axis, parity));
+            }
+        }
+        (p, 1.0)
+    }
+
     /// Where a half run's points of `lattice` along `axis` end: past the
     /// plane's node, before its first cell above; `None` without a plane.
     pub fn end(&self, axis: usize, lattice: Lattice) -> Option<usize> {
