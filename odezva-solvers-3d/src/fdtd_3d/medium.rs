@@ -597,7 +597,15 @@ impl Materials {
             let place = item.at - thinned.iter().filter(|t| t.at < item.at).count();
             self.objects.insert(place, item.object);
             self.object_nodes.insert(place, item.nodes);
-            self.wires.retain(|wire| wire.id != item.wire.id);
+            // Copies of one node share its id (a board's holes do): the
+            // wire is this cylinder's by its points too.
+            if let Some(k) = self
+                .wires
+                .iter()
+                .position(|wire| wire.id == item.wire.id && wire.points == item.wire.points)
+            {
+                self.wires.remove(k);
+            }
         }
         self.bins = std::sync::OnceLock::new();
     }
