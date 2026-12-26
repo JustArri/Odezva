@@ -70,6 +70,12 @@ The run keeps the whole arrays and steps only the half below the planes.
   across a plane costs its share. Each tap's images are found at its
   first sample, per parity; runs with incident waves interpolate every
   point.
+- **Folded once.** A fold costs two integer divisions per plane, so
+  what is read at every step from a fixed list is folded once: H's
+  first cells above a plane take their sources from each axis' images
+  in turn, and the energy balance's face and loss terms keep their
+  folded indices per parity. Only reads that move (elements, walls,
+  points interpolated afresh) fold as they go.
 
 On a GPU the same holds, with three additions, since the kernels read
 the arrays directly rather than through a fold:
@@ -151,15 +157,16 @@ stepping against 34.8 s for the two runs alone on 32 threads, and 1.45 s
 against 1.42 s on an RTX 3090; at 25 cells, 80.7 s against 86.3 s and
 1.83 s against 2.30 s. The grid's work halves, the time less: these
 grids are small, and the GPU's steps are bound by their dispatches.
-With the energy balance and monitors recorded too, the parts take as
-long as the runs alone (18.0 s against 17.7 s): the balance reads its
-terms at every face and lossy point of the whole grid each step, about
-a fifth of each run's time here, and every run of the group sums the
-parts' terms point by point, quadratic terms that do not fold. The
-balance's reads run on the pool, which halves them (its 10,672 face
-terms took 1.39 s of a run alone read one by one, 0.73 s on the pool);
-a step's reads take about as long as the pool's threads take to wake,
-so more threads gain nothing.
+With the energy balance and monitors recorded too, the parts took as
+long as the runs alone (18.0 s against 17.7 s at 12 cells per
+wavelength). Two things ate their gain: filling H's first cells above
+each plane folded every point, two planes per part, and the balance's
+10,672 face terms and lossy points were folded at every read, twice
+the reads of a whole run. With both folded once, the stepping loops
+take 14.4 s for the parts against 7.8 s for each run alone and 13.2 s
+for a whole run. The balance's reads run on the pool, which halves
+them; a step's reads take about as long as the pool's threads take to
+wake, so more threads gain nothing.
 
 ## Still to come
 
