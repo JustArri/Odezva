@@ -633,7 +633,9 @@ corner, not the domain's, so the far field's phase moved with the box
   face; the coupling's surface edges inside the PML would need its
   stretched terms. Projects with waveguide ports run on the full mesh.
 - **Energy balances, monitors of the whole domain, periodic faces**:
-  refused as before.
+  not carried either; such a model runs on the full mesh with a note.
+  (Until the merge with dev these failed the run: a test of mirrored
+  ports with an energy balance found it.)
 - **Plane waves' and far fields' boxes on the coarse grid**: they lie
   in the fine box, which then spans the dielectrics; moving them out
   would shrink the box on scattering models.

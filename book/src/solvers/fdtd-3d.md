@@ -558,8 +558,9 @@ A plane wave's signal is its value where it reaches the domain's
 nearest corner, as without subgridding, so a far field's phase does not
 move with the box.
 Waveguide ports, energy balances, monitors of the whole domain,
-periodic faces and a conducting or varying background are refused: the
-coarse grid does not carry them yet.
+periodic faces and a conducting or varying background leave the model
+on the full mesh (`not subgridded: subgridding does not take … yet`):
+the coarse grid does not carry them yet.
 The mesh answer gives the fine box's mesh with the coarse grid around it
 ([Mesh](#mesh)).
 
