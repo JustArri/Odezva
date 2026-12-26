@@ -2210,6 +2210,16 @@ What did not scale was the recording: a whole-box monitor read every
 point through the fold. Check the load (`uptime`) before and after
 timing, and time the pieces (update, recording) rather than the loop.
 
+## A whole run on another mesh
+
+The first test of waveguide ports in quarter runs compared them against
+a run with symmetry off and found S off by 10⁻²: wrong walls, it
+seemed, or a port read that did not fold. The monitors gave it away,
+with 4368 nodes in one and 5103 in the other: symmetry off also meshes
+without the mirrored lines, so the two runs stood on different grids.
+A test of a half run compares it against the whole grid of the same
+mesh (`tests::WHOLE`), where it agrees to 10⁻¹³.
+
 ## Thin cylinders that shared an id
 
 **Symptom.** None seen in a run; found reading the code while checking

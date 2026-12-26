@@ -2717,10 +2717,12 @@ impl<'a> Problem<'a> {
         }))
     }
 
-    /// The planes a run steps below: those every drive, each a discrete
-    /// port's or a source's sheet, lies on, where its field is even.
-    /// Bloch-periodic runs, ferrites, a model with waveguide ports and,
-    /// on a GPU, nonlinear materials step the whole grid.
+    /// The planes a run steps below, each with its part's parity: those
+    /// every drive mirrors through. A discrete port's or a source's sheet
+    /// lying on a plane drives the even part; a waveguide port's mode
+    /// whose port the plane cuts drives the part its own shape has, even
+    /// or odd. Bloch-periodic runs, ferrites and, on a GPU, nonlinear
+    /// materials step the whole grid.
     fn mirror(
         &self,
         drivers: &[Driver],
@@ -2732,30 +2734,42 @@ impl<'a> Problem<'a> {
             || (gpu && general.nonlinear())
             || bloch
             || general.ferrite_points() > 0
-            || !self.ports.modes.is_empty()
             || drivers.is_empty()
         {
             return None;
         }
+        #[cfg(test)]
+        if tests::WHOLE.get() {
+            return None;
+        }
+        let parity = |plane: &symmetry::Plane, driver: &Driver| match driver.launch {
+            Launch::Sheet(sheet, _) => {
+                let element = &self.edges.elements.list[sheet];
+                let on = |at: f64| {
+                    let line = &self.space.lines[plane.axis];
+                    let length = line.nodes[line.nodes.len() - 1] - line.nodes[0];
+                    (at - plane.at).abs() <= 1e-9 * length
+                };
+                (on(element.position[plane.axis])
+                    && element.end.is_some_and(|end| on(end[plane.axis])))
+                .then_some(1.0)
+            }
+            Launch::Port(k) => {
+                let mode = &self.ports.modes[k];
+                mode.parity(&self.ports.planes[mode.plane], plane.axis, plane.p)
+            }
+            Launch::Wave(_) => None,
+        };
         let planes: Vec<_> = self
             .planes
             .iter()
-            .filter(|plane| {
-                drivers.iter().all(|driver| match driver.launch {
-                    Launch::Sheet(sheet, _) => {
-                        let element = &self.edges.elements.list[sheet];
-                        let on = |at: f64| {
-                            let line = &self.space.lines[plane.axis];
-                            let length = line.nodes[line.nodes.len() - 1] - line.nodes[0];
-                            (at - plane.at).abs() <= 1e-9 * length
-                        };
-                        on(element.position[plane.axis])
-                            && element.end.is_some_and(|end| on(end[plane.axis]))
-                    }
-                    _ => false,
-                })
+            .filter_map(|plane| {
+                let first = parity(plane, &drivers[0])?;
+                drivers[1..]
+                    .iter()
+                    .all(|driver| parity(plane, driver) == Some(first))
+                    .then_some((*plane, first))
             })
-            .map(|&plane| (plane, 1.0))
             .collect();
         (!planes.is_empty()).then(|| symmetry::Mirror::new(planes, self.space.layout))
     }

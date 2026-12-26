@@ -43,7 +43,7 @@ impl Mirror {
 
     /// The sign `component` takes from its image across a plane normal to
     /// `axis` in the part of `parity`: E is a vector, H a pseudovector.
-    fn sign(component: Component, axis: usize, parity: f64) -> f64 {
+    pub fn sign(component: Component, axis: usize, parity: f64) -> f64 {
         let normal = component.axis() == axis;
         if component.electric() == normal {
             -parity
