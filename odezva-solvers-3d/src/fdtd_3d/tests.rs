@@ -7588,6 +7588,177 @@ fn microstrip_port_warnings(half: f64) -> Vec<String> {
     run_setup(&mut project, setup).unwrap().warnings
 }
 
+/// The S-matrix and notes of an air microstrip 2 mm wide, 1 mm over an
+/// electric floor, with an open stub 10 mm long off its middle, ported on
+/// both x faces over 40 × 20 mm, its sheets meshed in 0.5 mm cells, run
+/// by `solver`; `subgrid` as `Subgrid::subgrid` takes it.
+fn stub_line(solver: &str, subgrid: &str) -> (Vec<f64>, Vec<Complex>, Vec<String>) {
+    use crate::data::{
+        geometry::Axis,
+        node::{NodeInput, NodeKind},
+    };
+    let mut project = project_in(
+        ("30", "60", "30"),
+        Boundary::Open,
+        Boundary::Open,
+        ("2", "12"),
+    );
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut sheets = Vec::new();
+    for (name, (x0, y0), (x1, y1)) in [
+        ("strip", ("0", "29"), ("30", "31")),
+        ("stub", ("14", "31"), ("16", "41")),
+    ] {
+        sheets.push(
+            project
+                .create_node(NodeInput::new(
+                    name,
+                    NodeKind::Sheet {
+                        axis: Axis::Z,
+                        at: "1".into(),
+                        material: Some(PEC),
+                        profile: Shape::Box {
+                            min: Point::new(Some(x0.into()), Some(y0.into()), None),
+                            max: Point::new(Some(x1.into()), Some(y1.into()), None),
+                            bevels: Vec::new(),
+                        },
+                        thickness: None,
+                    },
+                ))
+                .unwrap(),
+        );
+    }
+    for (name, face) in [("in", Face::XMin), ("out", Face::XMax)] {
+        project
+            .create_excitation(ExcitationInput {
+                placing: Default::default(),
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    direction: None,
+                    face,
+                    region: Some(crate::data::excitation::PortRegion::Rectangle(Region {
+                        min: Point {
+                            anchor: None,
+                            x: None,
+                            y: Some("10".into()),
+                            z: Some("0".into()),
+                        },
+                        max: Point {
+                            anchor: None,
+                            x: None,
+                            y: Some("50".into()),
+                            z: Some("20".into()),
+                        },
+                    })),
+                    modes: vec![Mode::Eigenmode {
+                        voltage: None,
+                        current: None,
+                        system: None,
+                        number: 1,
+                    }],
+                    reference_impedance: None,
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    s_parameters(&mut project);
+    let mut setup = full_mesh(solver)
+        .with("cells_per_wavelength", "20")
+        .subgrid(subgrid)
+        .with("subgrid_margin", "2")
+        .with_choice("stop", "duration")
+        .with("duration", "4");
+    if solver == "fdtd_3d" {
+        setup = setup.with_choice("subgrid_steps", "shared");
+    }
+    let mut rule = crate::data::setup::MeshRule::over(sheets);
+    rule.step = Some("0.5".to_owned());
+    setup.mesh_rules.push(rule);
+    let results = match solver {
+        "fdtd_3d" => run_setup(&mut project, setup),
+        _ => run_on(&mut project, setup, &Fdtd3dGpu),
+    }
+    .unwrap();
+    let (frequencies, _, s) = s_matrix(&results);
+    (frequencies, s, results.warnings)
+}
+
+#[test]
+fn a_subgridded_line_ported_on_its_faces_matches_as_on_the_full_mesh() {
+    // The fine box reaches both ports' faces through the PML and the
+    // floor it stands on; its sides cross the x faces' PML.
+    let started = std::time::Instant::now();
+    let (frequencies, full, _) = stub_line("fdtd_3d", "0");
+    let full_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let (_, sub, notes) = stub_line("fdtd_3d", "3");
+    let sub_time = started.elapsed();
+    eprintln!("notes: {notes:?}; {sub_time:.1?} against {full_time:.1?}");
+    assert!(
+        notes.iter().any(|n| n.starts_with("subgridded")),
+        "{notes:?}"
+    );
+    let worst = full
+        .iter()
+        .zip(&sub)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    // S21 at its dip, the stub's quarter wave.
+    let s21 = |s: &[Complex]| {
+        (0..frequencies.len())
+            .map(|k| s[4 * k + 2])
+            .collect::<Vec<_>>()
+    };
+    let dip = |s: &[Complex]| {
+        let s21 = s21(s);
+        let k = (0..s21.len())
+            .min_by(|&i, &j| s21[i].abs().total_cmp(&s21[j].abs()))
+            .unwrap();
+        (frequencies[k], s21[k].abs())
+    };
+    eprintln!(
+        "S apart by up to {worst:.4}; S21 dip full {:?}, subgridded {:?}",
+        dip(&full),
+        dip(&sub)
+    );
+    assert!(worst < 0.003, "S apart by {worst}");
+}
+
+#[test]
+fn the_gpu_steps_a_box_through_the_pml_as_the_cpu_does() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let (_, cpu, _) = stub_line("fdtd_3d", "3");
+    let (_, gpu, notes) = stub_line("fdtd_3d_gpu", "3");
+    assert!(
+        notes.iter().any(|n| n.starts_with("subgridded")),
+        "{notes:?}"
+    );
+    let worst = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!("notes: {notes:?}; the GPU's S apart from the CPU's by up to {worst:.2e}");
+    assert!(worst < 2e-3, "S apart by {worst}");
+}
+
 #[test]
 fn a_port_warns_of_power_by_its_walls_by_their_distance_not_by_its_nodes() {
     // ±8 mm around a strip 2 mm wide leaves the mode's power far from the

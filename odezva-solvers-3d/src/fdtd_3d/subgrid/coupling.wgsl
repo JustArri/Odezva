@@ -7,6 +7,9 @@
 @group(0) @binding(3) var<storage, read> weight: array<f32>;
 @group(0) @binding(4) var<storage, read_write> before: array<f32>;
 @group(0) @binding(5) var<storage, read_write> pull: array<f32>;
+// In the PML, the stretched groups' ψ: the surface's, then the hanging
+// edges'.
+@group(0) @binding(6) var<storage, read_write> psi: array<f32>;
 
 {CONSTANTS}
 
@@ -30,6 +33,16 @@ fn sums(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var j = list[H_FACE_START_AT + id.x]; j < list[H_FACE_START_AT + id.x + 1u]; j++) {
             sum += weight[H_FACE_W_AT + j] * ff[list[H_FACE_AT + j]];
         }
+        for (var g = list[H_GROUP_START_AT + id.x]; g < list[H_GROUP_START_AT + id.x + 1u]; g++) {
+            var part = 0.0;
+            for (var j = list[H_GFACE_START_AT + g]; j < list[H_GFACE_START_AT + g + 1u]; j++) {
+                part += weight[H_GFACE_W_AT + j] * ff[list[H_GFACE_AT + j]];
+            }
+            part *= weight[H_GI_AT + g];
+            let p = weight[H_GB_AT + g] * psi[NGS + g] + weight[H_GC_AT + g] * part;
+            psi[NGS + g] = p;
+            sum += part + p;
+        }
         pull[id.x] = sum;
     }
 }
@@ -42,6 +55,16 @@ fn surface(@builtin(global_invocation_id) id: vec3<u32>) {
         var sum = 0.0;
         for (var j = list[S_FACE_START_AT + id.x]; j < list[S_FACE_START_AT + id.x + 1u]; j++) {
             sum += weight[S_FACE_W_AT + j] * cf[list[S_FACE_AT + j]];
+        }
+        for (var g = list[S_GROUP_START_AT + id.x]; g < list[S_GROUP_START_AT + id.x + 1u]; g++) {
+            var part = 0.0;
+            for (var j = list[S_GFACE_START_AT + g]; j < list[S_GFACE_START_AT + g + 1u]; j++) {
+                part += weight[S_GFACE_W_AT + j] * cf[list[S_GFACE_AT + j]];
+            }
+            part *= weight[S_GI_AT + g];
+            let p = weight[S_GB_AT + g] * psi[g] + weight[S_GC_AT + g] * part;
+            psi[g] = p;
+            sum += part + p;
         }
         for (var j = list[S_LINK_START_AT + id.x]; j < list[S_LINK_START_AT + id.x + 1u]; j++) {
             sum += weight[S_LINK_W_AT + j] * pull[list[S_LINK_AT + j]];
