@@ -505,7 +505,10 @@ box inside a coarse grid instead ([design](../design/fdtd-3d-subgridding.md)):
    sheets, wires, elements and discrete ports, and the outputs' points
    and regions, widened by `subgrid_margin` cells of the background's
    size. Inside it the fine lines stay. Dielectrics may reach outside
-   it.
+   it. A face whose padding is automatic is padded at least
+   `subgrid_margin` + 2 · `subgrid_ratio` + 2 background cells, room for
+   the margin, two coarse cells and one more; padding set by hand stays
+   as set, and where it leaves no room the run notes `not subgridded: …`.
 2. The coarse grid groups the box's lines, up to `subgrid_ratio` fine
    cells per coarse cell and no larger than the background's cell, so
    each coarse line inside the box is a fine line too; outside it, it
